@@ -59,6 +59,7 @@ and reported as degraded — the robot keeps running (only the face is mandatory
 | `power/` | — | `ctx.power`: the battery, read from an RP2040-Zero monitor's JSON lines on a USB serial port (stdlib termios, no pyserial; `firmware/battery_monitor/`). Percent, charging, temperature, time left; low / empty / hot alarms, the gentle low-battery line, the goodbye and clean power-off. Quiet and "not fitted" without a monitor. See docs/POWER.md section 8. |
 | `mirror/` | — | `ctx.mirror`: a phone's screen on LittleBot's screen when a grown-up asks (voice tools in `skills/mirror.py`, the dashboard's Phone mirroring card). iPhone: UxPlay (AirPlay receiver "LittleBot", full screen, software H.264) runs only while asked for and stops after `mirror.wait_seconds` with no phone; its log lines say when mirroring starts and stops. Android: a phone paired once (`adb pair`) is found with adb (mDNS, `adb connect`) and shown with scrcpy, which exits when the phone goes. Takes `Resource.SCREEN` like the browser view (a game or video wins), never the speaker. See docs/MIRRORING.md. |
 | `nanit/` | — | `ctx.nanit`: the Nanit baby camera's live picture on the screen when a grown-up asks (voice tools in `skills/nanit.py`, the dashboard's Baby camera card). An unofficial bridge (indiefan/home_assistant_nanit, pinned, built and signed in by `scripts/setup_nanit.sh`, run as the user unit `littlebot-nanit`, 200 MB cap) keeps the camera sending to its RTMP server on port 1935; ffplay plays `rtmp://127.0.0.1:1935/local/<uid>` full screen, retries until the picture comes (20 s), closes after `nanit.max_minutes`. LittleBot never reads the bridge's sign-in, only `data/nanit/cameras.json` (names, uids). Takes `Resource.SCREEN` at mirroring's priority, never the speaker. See docs/NANIT.md. |
+| `doorcam/` | — | `ctx.doorcam`: the Aosu door camera's live view on the screen (voice tools in `skills/doorcam.py`, the dashboard's Door camera card, and by itself on a `doorbell.event`). Aosu has no stream to read, so the paired Android phone with the Aosu app is worked through mirroring's adb (fixed commands only: wake, open a PIN-less lock screen, `monkey` the app, `uiautomator dump` + tap the camera's name, then HOME / back to sleep) and shown through mirroring's scrcpy (a session labelled "door camera"). Off until the parent's switch; closes after 45 s (alert) / 5 min (asked). See docs/DOORBELL.md. |
 | `dashboard/` | — | FastAPI + vanilla JS parent dashboard; setup-code first run, scrypt passwords, server-side sessions, CSRF tokens, localhost-only by default. |
 | `safety/` | — | `AgePolicy` (video/cloud gates, reply length), `PrivacyManager`, AI content validation. |
 | `app/behaviours.py` | — | Reactive glue in one place: state → face, faces → gaze, person arrives → greeting / wake, idle → sleepy → sleep. |
@@ -109,6 +110,13 @@ the screen → the phone stops (or "stop mirroring", STOP, a video or game) → 
 priority 45) → `ffplay rtmp://127.0.0.1:1935/local/<uid>` → "Input #0" = the picture → "close the camera" (or STOP,
 a video or game, the stream ending, 30 minutes) → ffplay exits → the face is back. No picture in 20 s → it closes
 and the voice says why.
+
+**Door camera**
+The doorbell rings → the Android phone's MacroDroid posts Aosu's notification to `/hooks/doorbell/<secret>` →
+`skills/doorbell.py` says it and publishes `doorbell.event` → `doorcam` (allowed? nobody talking, screen free, phone
+not in use) → `mirror.find_phone(door_camera.phone)` → adb: wake, unlock (no PIN), open Aosu → `mirror.begin(...,
+label="door camera")` (scrcpy, lease priority 45) → tap the camera's name → 45 s (or "close the door camera", STOP,
+a video or game) → mirroring stops → the phone back to what it showed, and to sleep if LittleBot woke it.
 
 **STOP**
 Dashboard STOP / keyboard X → `robot.stop_all()` → `system.stop_all` event, motion cancel, audio cut,

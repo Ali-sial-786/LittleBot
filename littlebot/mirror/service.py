@@ -5,10 +5,14 @@ Public API (``ctx.mirror``; used by the voice's tools, littlebot/skills/mirror.p
     await mirror.start(kind, *, source="voice") -> {"ok", "kind", "state", "error", "detail", "already"}
         kind "iphone": UxPlay, the AirPlay receiver called LittleBot, opens and waits for an iPhone ("waiting");
         "android": a paired Android phone on the Wi-Fi is connected with adb and scrcpy shows it ("showing").
+    await mirror.begin("android", source=..., serial=..., label=...)   one phone adb is connected to, for another
+        feature (``label``: the door camera, littlebot/doorcam), shown like any Android phone
     await mirror.stop(reason) -> bool                 mirroring off, the program exited (True if it was on)
     mirror.stop_mirroring(reason) -> bool             the same from any thread or a bus callback (doesn't wait)
     await mirror.pair(address, code) -> {"ok", "error", "detail", "guid", "connected"}   Android, once per phone
     await mirror.forget(guid) -> bool                 a paired phone off LittleBot's list
+    await mirror.find_phone(prefer) -> serial | None  a paired phone on the Wi-Fi, connected (``prefer``: only that one)
+    await mirror.adb(*args) -> (exit code, output)    one of adb's short commands (the door camera's taps)
     mirror.status(), mirror.check(kind), mirror.active, mirror.installed()
 
 Error codes: "unavailable" (the config switch, no screen), "disabled" (the parent's switch), "not_installed",
@@ -49,7 +53,8 @@ parent's switch, its process exiting, the dashboard's Stop, ``stop_mirroring``, 
 
 Logs: one INFO line per open, per phone starting to mirror, and per close (the kind, the source, the reason; never
 what the programs print, which is at DEBUG). Bus: ``mirror.started`` {kind, source}, ``mirror.showing`` {kind},
-``mirror.stopped`` {kind, reason}; ``screen.keep_awake`` {kind: "mirror"} every 30 s while a phone shows.
+``mirror.stopped`` {kind, reason}, each with ``label`` too for a session another feature started;
+``screen.keep_awake`` {kind: "mirror"} every 30 s while a phone shows.
 """
 
 from __future__ import annotations
@@ -224,6 +229,7 @@ class _Session:
     started: float
     state: str = "starting"  # starting | waiting (iPhone: the receiver is open) | showing
     serial: str = ""  # Android: the phone adb talks to
+    label: str = ""  # another feature's session ("door camera"), "" for mirroring asked for itself
     handle: Any = None
     lease: Lease | None = None
     ended: bool = False
@@ -370,10 +376,15 @@ class MirrorService(Service):
         s = self._session
         return s is not None and not s.ended
 
-    async def begin(self, kind: str, *, source: str = "voice") -> dict[str, Any]:
-        """Start mirroring a phone of ``kind`` ("iphone" | "android"); see the module docstring."""
+    async def begin(self, kind: str, *, source: str = "voice", serial: str | None = None,
+                    label: str = "") -> dict[str, Any]:
+        """Start mirroring a phone of ``kind`` ("iphone" | "android"); see the module docstring.
+
+        ``serial`` (Android): exactly that phone, which adb must be connected to already (``find_phone``), else
+        "no_phone". ``label``: another feature's session (the door camera), told apart in the status and the bus."""
         self._bind_loop()
         source = str(source or "voice")[:20]
+        label = str(label or "")[:30]
         k = self.kind_of(kind)
         why = self.check(k or "")
         if why is not None:
@@ -382,16 +393,16 @@ class MirrorService(Service):
         async with self._start_lock:
             s = self._session
             if s is not None and not s.ended:
-                if s.kind == k:
+                if s.kind == k and s.label == label and (not serial or s.serial == serial):
                     return self._ok(s, already=True)
                 await self.astop("switching phones")
             if k == "iphone":
                 return await self._start_iphone(source)
-            return await self._start_android(source)
+            return await self._start_android(source, serial=serial or None, label=label)
 
-    def _new_session(self, kind: str, source: str) -> _Session:
+    def _new_session(self, kind: str, source: str, label: str = "") -> _Session:
         self._ids += 1
-        s = _Session(id=self._ids, kind=kind, source=source, started=self._clock())
+        s = _Session(id=self._ids, kind=kind, source=source, started=self._clock(), label=label)
         with self._lock:
             self._session = s
         return s
@@ -419,12 +430,15 @@ class MirrorService(Service):
         self._publish(STARTED, {"kind": "iphone", "source": source})
         return self._ok(s)
 
-    async def _start_android(self, source: str) -> dict[str, Any]:
-        serial = await self._find_phone()
+    async def _start_android(self, source: str, *, serial: str | None = None, label: str = "") -> dict[str, Any]:
+        if serial:
+            serial = serial if serial in await self._wifi_devices() else None
+        else:
+            serial = await self._find_phone()
         if not serial:
             return self._fail("no_phone" if self.phones() else "not_paired", kind="android")
         await self._make_room()
-        s = self._new_session("android", source)
+        s = self._new_session("android", source, label)
         s.serial = serial
         if not self._take_screen(s):
             self._drop(s)
@@ -446,8 +460,8 @@ class MirrorService(Service):
             return self._fail("failed", kind="android", log_it=False)
         self._spawn(s, self._read(s))
         self._spawn(s, self._exit_watch(s))
-        log.info("mirror: an Android phone is on the screen (from %s)", source)
-        self._publish(STARTED, {"kind": "android", "source": source})
+        log.info("mirror: an Android phone is on the screen (from %s%s)", source, f", {label}" if label else "")
+        self._publish(STARTED, self._labelled(s, {"kind": "android", "source": source}))
         self._showing(s)
         return self._ok(s)
 
@@ -502,7 +516,7 @@ class MirrorService(Service):
 
     def _showing(self, s: _Session) -> None:
         s.state, s.shown_at = "showing", self._clock()
-        self._publish(SHOWING, {"kind": s.kind})
+        self._publish(SHOWING, self._labelled(s, {"kind": s.kind}))
         self._publish(KEEP_AWAKE, {"kind": "mirror"})
         self._spawn(s, self._keep_awake(s))
 
@@ -577,11 +591,38 @@ class MirrorService(Service):
         _, out = await self._adb("devices")
         return [serial for serial, state in A.parse_devices(out) if state == "device" and A.is_wifi(serial)]
 
-    async def _find_phone(self) -> str | None:
-        """A paired phone on the Wi-Fi that adb is connected to (connecting it first), or None."""
+    async def find_phone(self, prefer: str = "") -> str | None:
+        """The adb serial of a paired phone on the Wi-Fi (connected first); ``prefer``: only that paired phone (its
+        guid or address). None when none answers. For the door camera (littlebot/doorcam)."""
+        self._bind_loop()
+        return await self._find_phone(prefer)
+
+    async def adb(self, *args: str, timeout: float = ADB_TIMEOUT_S) -> tuple[int, str]:
+        """One of adb's short commands (an argv list, never a shell on this side): (exit code, output)."""
+        return await self._adb(*[str(a) for a in args], timeout=timeout)
+
+    def phone(self, key: str) -> dict[str, Any] | None:
+        """The paired phone whose guid or address is ``key``, else None."""
+        key = str(key or "").strip()
+        return next((p for p in self.phones() if key and key in (p.get("guid"), p.get("address"))), None)
+
+    async def _find_phone(self, prefer: str = "") -> str | None:
+        """A paired phone on the Wi-Fi that adb is connected to (connecting it first), or None. ``prefer``: only
+        that paired phone (its guid or address), never another one."""
+        want = self.phone(prefer) if prefer else None
+        if prefer and want is None:
+            log.info("mirror: that phone isn't paired (any more)")
+            return None
+        guids = {str(p.get("guid") or "") for p in self.phones()} - {""}
+
+        def pick(devices: list[str]) -> str | None:
+            if want is not None:
+                return next((d for d in devices if _is_phone(d, want)), None)
+            return next((d for d in devices if any(d.startswith(g) for g in guids)), devices[0] if devices else None)
+
         await self._adb("start-server", timeout=15.0)
-        found = await self._wifi_devices()
-        if not found:
+        serial = pick(await self._wifi_devices())
+        if serial is None:
             _, out = await self._adb("mdns", "services")
             offered = A.parse_mdns(out)
             if not offered:  # Debian's adb has no mDNS: looked for here instead
@@ -590,21 +631,25 @@ class MirrorService(Service):
                 except Exception:  # noqa: BLE001 - no Wi-Fi, no zeroconf: nothing found
                     log.debug("mirror: looking for phones on the Wi-Fi failed", exc_info=True)
                     offered = []
-            guids = {str(p.get("guid") or "") for p in self.phones()} - {""}
+            if want is not None:
+                offered = [o for o in offered if _is_phone(o[0], want) or _is_phone(o[1], want)]
             offered.sort(key=lambda o: not any(o[0].startswith(g) for g in guids))  # the paired ones first
+            joined = ""
             for _name, address in offered[:MAX_PHONES]:
                 if A.check_address(address) is None:
                     continue
                 _, said = await self._adb("connect", address)
                 if A.connected(said):
                     log.info("mirror: connected to a paired Android phone on the Wi-Fi")
+                    joined = address
                     break
-            found = await self._wifi_devices()
-        if not found:
+            devices = await self._wifi_devices()
+            serial = pick(devices)
+            if serial is None and want is not None and joined in devices:
+                serial = joined  # the wanted phone, by its name on the Wi-Fi (its address changed since pairing)
+        if serial is None:
             log.info("mirror: no paired Android phone answered on the Wi-Fi")
-            return None
-        guids = {str(p.get("guid") or "") for p in self.phones()} - {""}
-        return next((d for d in found if any(d.startswith(g) for g in guids)), found[0])
+        return serial
 
     async def pair(self, address: Any, code: Any, *, name: str = "") -> dict[str, Any]:
         """Pair an Android phone once (Wireless debugging → Pair device with pairing code)."""
@@ -664,7 +709,7 @@ class MirrorService(Service):
         seconds = max(0.0, self._clock() - s.started)
         self._last = {"kind": s.kind, "reason": s.reason, "seconds": round(seconds, 1), "at": time.time()}
         log.info("mirror: %s stopped (%s) after %.0f s", s.kind, s.reason, seconds)
-        self._publish(STOPPED, {"kind": s.kind, "reason": s.reason})
+        self._publish(STOPPED, self._labelled(s, {"kind": s.kind, "reason": s.reason}))
         self._schedule_teardown(s)
         return True
 
@@ -752,7 +797,7 @@ class MirrorService(Service):
         s = self._session
         if s is not None and not s.ended:
             now = self._clock()
-            out.update({"active": True, "kind": s.kind, "state": s.state, "source": s.source,
+            out.update({"active": True, "kind": s.kind, "state": s.state, "source": s.source, "label": s.label,
                         "seconds": round(max(0.0, now - s.started), 1)})
             if s.state == "waiting":
                 out["waits_left"] = round(max(0.0, self._wait_s - (now - s.started)), 1)
@@ -787,6 +832,10 @@ class MirrorService(Service):
         except Exception:  # noqa: BLE001
             log.debug("publish %s failed", topic, exc_info=True)
 
+    @staticmethod
+    def _labelled(s: _Session, data: dict[str, Any]) -> dict[str, Any]:
+        return {**data, "label": s.label} if s.label else data
+
     def _ok(self, s: _Session, *, already: bool = False) -> dict[str, Any]:
         self.last_error = None
         return {"ok": True, "kind": s.kind, "state": s.state, "error": None, "detail": "", "already": already}
@@ -799,6 +848,13 @@ class MirrorService(Service):
             self.last_error = code
             log.info("mirror: %s not started (%s)", kind or "phone", code)
         return {"ok": False, "kind": kind, "state": None, "error": code, "detail": detail, "already": False}
+
+
+def _is_phone(serial: str, phone: dict[str, Any]) -> bool:
+    """Whether an adb serial (or a name / "ip:port" on the Wi-Fi) is this paired phone: its guid starts it
+    ("adb-R5CT-abc123._adb-tls-connect._tcp"), or it is the phone's address with a port."""
+    guid, address = str(phone.get("guid") or ""), str(phone.get("address") or "")
+    return bool(guid and serial.startswith(guid)) or bool(address and serial.startswith(address + ":"))
 
 
 __all__ = ["ERRORS", "INSTALL", "KINDS", "OWNER", "PRIORITY", "SHOWING", "STARTED", "STOPPED", "MirrorService",

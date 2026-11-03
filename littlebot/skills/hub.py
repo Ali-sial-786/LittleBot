@@ -35,6 +35,7 @@ SKILLS: tuple[tuple[str, str], ...] = (
     ("littlebot.skills.doorbell", "Doorbell"),
     ("littlebot.skills.mirror", "Mirror"),
     ("littlebot.skills.nanit", "NanitCamera"),
+    ("littlebot.skills.doorcam", "DoorCamera"),
     ("littlebot.games.voice.skill", "VoiceGames"),
 )
 

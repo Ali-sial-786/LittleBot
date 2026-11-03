@@ -146,6 +146,15 @@ def build_defaults(cfg: LittleBotConfig) -> dict[str, Any]:
         # the Nanit baby camera on the screen when asked (littlebot/nanit), and whether its sound plays
         "nanit.enabled": True,
         "nanit.sound": cfg.nanit.sound,
+        # the Aosu door camera on the screen (littlebot/doorcam): LittleBot opens the Aosu app on a paired Android
+        # phone and mirrors it, so it is off until a parent switches it on; whether a door alert opens it by itself
+        # and for which kinds; which paired phone has the app ("" = the one that answers: its guid or address); and
+        # the camera's name in the app to open when none is named ("" = the app as it opens)
+        "door_camera.enabled": False,
+        "door_camera.auto": True,
+        "door_camera.auto_events": ["doorbell", "person", "package"],
+        "door_camera.phone": "",
+        "door_camera.camera": "",
         # fast decision models (littlebot/decide): the provider (off | jev | openai | claude) and each feature's mode
         # (off | shadow | on); {} = the config's decide.modes / decide.default_mode
         "decide.provider": cfg.decide.provider,

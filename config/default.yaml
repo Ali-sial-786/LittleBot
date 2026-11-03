@@ -177,6 +177,17 @@ nanit:
   max_minutes: 30          # the view closes by itself after this long; 0 = never
   start_timeout_seconds: 20  # the picture must start by then, else it closes and says why
 
+door_camera:
+  # The Aosu doorbell / camera's live view on LittleBot's screen (docs/DOORBELL.md): the Android phone with the
+  # Aosu app opens its live view and that phone is mirrored (phone mirroring, Android). Off until the parent's
+  # switch on the dashboard (Assistant page, Door camera) is on.
+  enabled: true
+  app_package: com.glazero.android   # the Aosu app
+  auto_seconds: 45         # a view opened by a door alert closes by itself after this long
+  max_minutes: 5           # ...and one asked for after this long (battery cameras run down while watched)
+  app_start_seconds: 3     # the app gets this long to open before LittleBot taps the camera's name on it
+  taps: []                 # taps when no camera's name is found: [[x, y], ...] as parts of the phone's screen
+
 power:
   # The battery (docs/POWER.md section 8): an RP2040-Zero battery monitor on a USB port. Without one
   # LittleBot behaves exactly as on mains power. Low / shutdown levels are dashboard settings.
