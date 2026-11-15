@@ -223,6 +223,16 @@ capture:
   buffer_enabled: true     # false: off whatever the dashboard says
   buffer_minutes: 3
   buffer_dir: /dev/shm/littlebot-buffer   # a RAM disk (tmpfs), never the SD card
+door_camera:
+  # The Aosu doorbell / camera's live view on LittleBot's screen (docs/DOORBELL.md): the Android phone with the
+  # Aosu app opens its live view and that phone is mirrored (phone mirroring, Android). Off until the parent's
+  # switch on the dashboard (Assistant page, Door camera) is on.
+  enabled: true
+  app_package: com.glazero.android   # the Aosu app
+  auto_seconds: 45         # a view opened by a door alert closes by itself after this long
+  max_minutes: 5           # ...and one asked for after this long (battery cameras run down while watched)
+  app_start_seconds: 3     # the app gets this long to open before LittleBot taps the camera's name on it
+  taps: []                 # taps when no camera's name is found: [[x, y], ...] as parts of the phone's screen
 
 power:
   # The battery (docs/POWER.md section 8): an RP2040-Zero battery monitor on a USB port. Without one

@@ -278,6 +278,38 @@ async def test_android_found_on_the_wifi_when_adb_has_no_mdns(env: Env) -> None:
     assert "--serial=192.168.1.23:41235" in env.launcher.proc.argv
 
 
+async def test_find_phone_with_a_preferred_phone_never_takes_another(env: Env) -> None:
+    # The door camera's phone (littlebot/doorcam): only that paired phone, even when another one answers first.
+    env.ctx.settings.set("mirror.android_phones", [
+        {"guid": "adb-OTHER-zzz", "address": "192.168.1.40", "name": "Ali's S24", "paired_at": 1},
+        {"guid": "adb-R5CT-abc123", "address": "192.168.1.23", "name": "Door phone", "paired_at": 2}])
+    env.adb.mdns = ("List of discovered mdns services\nadb-OTHER-zzz\t_adb-tls-connect._tcp\t192.168.1.40:40001\n"
+                    "adb-R5CT-abc123\t_adb-tls-connect._tcp\t192.168.1.23:41235\n")
+    assert await env.svc.find_phone("adb-R5CT-abc123") == "192.168.1.23:41235"
+    assert [c for c in env.adb.commands() if c[0] == "connect"] == [["connect", "192.168.1.23:41235"]]
+    assert await env.svc.find_phone("adb-NOT-paired") is None
+    env.adb.devices = "List of devices attached\n192.168.1.40:40001\tdevice\n"  # only the other one is connected
+    env.adb.mdns = "List of discovered mdns services\n"
+    assert await env.svc.find_phone("192.168.1.23") is None  # by address too; not the other phone
+    assert env.svc.phone("192.168.1.23")["name"] == "Door phone" and env.svc.phone("") is None
+
+
+async def test_a_labelled_session_on_one_phone(env: Env) -> None:
+    env.pair()
+    serial = await env.svc.find_phone("adb-R5CT-abc123")
+    res = await env.svc.begin("android", source="auto", serial=serial, label="door camera")
+    assert res["ok"] and "--serial=192.168.1.23:41235" in env.launcher.proc.argv
+    st = env.svc.status()
+    assert st["label"] == "door camera" and st["source"] == "auto"
+    assert env.topics(STARTED)[-1] == {"kind": "android", "source": "auto", "label": "door camera"}
+    mine = await env.svc.start("android", source="dashboard")  # someone's own mirroring: a new session
+    assert mine["ok"] and not mine["already"] and env.svc.status()["label"] == ""
+    assert env.topics(STOPPED)[-1] == {"kind": "android", "reason": "switching phones", "label": "door camera"}
+    assert (await env.svc.adb("version"))[0] == 0 and env.adb.commands()[-1] == ["version"]
+    gone = await env.svc.begin("android", serial="192.168.1.99:5555", label="door camera")
+    assert not gone["ok"] and gone["error"] == "no_phone"  # not connected: never another phone instead
+
+
 async def test_android_touch_control_from_the_config() -> None:
     e = Env(touch_control=True)
     argv = e.svc.scrcpy_command("192.168.1.23:41235")

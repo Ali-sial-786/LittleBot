@@ -19,6 +19,9 @@ important needs the screen. Then the face comes back.
 It also stops by itself when LittleBot goes to sleep, a video, game or activity starts, or the parent's switch
 goes off.
 
+The Aosu door camera uses the Android part too: LittleBot opens the camera's live view in the Aosu app on a paired
+phone and shows that phone (see [DOORBELL.md](DOORBELL.md#the-door-camera-on-littlebots-screen)).
+
 ## Setting up (once)
 
 ### 1. Install the programs

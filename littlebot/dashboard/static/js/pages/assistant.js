@@ -8,6 +8,7 @@ import { androidPanel } from './android_panel.js';
 import { callsPanel } from './calls_panel.js';
 import { calendarPanel } from './calendar_panel.js';
 import { doorbellPanel } from './doorbell_panel.js';
+import { doorcamPanel } from './doorcam_panel.js';
 import { mirrorPanel } from './mirror_panel.js';
 import { nanitPanel } from './nanit_panel.js';
 import { voiceSetupPanel } from './voice_setup_panel.js';
@@ -202,6 +203,7 @@ export default {
     const setup = voiceSetupPanel(app); // what listens, compares, thinks and speaks; the Cartesia voice
     const spotify = spotifySection(app);
     const doorbell = doorbellPanel(app); // doorbell and camera alerts (doorbell_panel.js)
+    const doorcam = doorcamPanel(app); // the Aosu door camera's live view through a mirrored phone (doorcam_panel.js)
     const calendars = calendarPanel(app); // each person's calendar and phone (calendar_panel.js)
     const mirror = mirrorPanel(app); // a phone's screen on LittleBot's screen (mirror_panel.js)
     const nanit = nanitPanel(app); // the Nanit baby camera on LittleBot's screen (nanit_panel.js)
@@ -272,6 +274,7 @@ export default {
         spotify.el,
         calendars.el,
         doorbell.el,
+        doorcam.el,
         mirror.el,
         nanit.el,
         android.el,
@@ -315,6 +318,6 @@ export default {
     }
     refresh();
     timer = setInterval(refresh, 4000);
-    return { destroy() { clearInterval(timer); setup.destroy(); doorbell.destroy(); calendars.destroy(); mirror.destroy(); nanit.destroy(); android.destroy(); calls.destroy(); wakeClips.destroy(); } };
+    return { destroy() { clearInterval(timer); setup.destroy(); doorbell.destroy(); doorcam.destroy(); calendars.destroy(); mirror.destroy(); nanit.destroy(); android.destroy(); calls.destroy(); wakeClips.destroy(); } };
   },
 };

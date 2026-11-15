@@ -69,7 +69,7 @@ class Mirror(Skill):
             st = svc.status() if svc is not None else {}
         except Exception:  # noqa: BLE001
             return ""
-        if not st.get("active"):
+        if not st.get("active") or st.get("label"):  # (the door camera says its own: littlebot/skills/doorcam.py)
             return ""
         phone = "an iPhone" if st.get("kind") == "iphone" else "an Android phone"
         if st.get("state") == "waiting":

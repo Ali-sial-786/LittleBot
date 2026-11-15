@@ -867,6 +867,34 @@ class CallsConfig(_Section):
     # (setting ``calls.contacts``) starts from this.
     contacts: dict[str, str] = Field(default_factory=dict)
     extra_args: list[str] = Field(default_factory=list)  # more Chromium switches
+class DoorCameraConfig(_Section):
+    """The Aosu doorbell / camera's live view on LittleBot's screen (littlebot/doorcam, docs/DOORBELL.md): Aosu has
+    no stream LittleBot can read, so the Android phone with the Aosu app opens its live view (adb) and that phone's
+    screen is mirrored (littlebot/mirror, scrcpy). By voice, from the dashboard, or by itself on a door alert.
+
+    The parent's switch (``door_camera.enabled``, dashboard Assistant page) starts off: LittleBot works that phone.
+    ``enabled: false`` here switches the feature off whatever the parent chose."""
+
+    enabled: bool = True
+    app_package: str = Field(default="com.glazero.android",  # the Aosu app (Google Play: "aosu", AosuLife)
+                             pattern=r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
+    # A view opened by a door alert closes by itself after this long; one asked for after max_minutes. Battery
+    # cameras run down while their live view is open.
+    auto_seconds: float = Field(default=45.0, ge=10.0, le=600.0)
+    max_minutes: float = Field(default=5.0, ge=1.0, le=60.0)
+    # After the app opens it gets this long before LittleBot looks for the camera's name on its screen to tap.
+    app_start_seconds: float = Field(default=3.0, ge=0.5, le=20.0)
+    # Taps when no camera's name can be found on the app's screen: [x, y] as parts of the phone's screen
+    # (0.5, 0.3 = the middle, a third of the way down), one after the other. [] = none (the app as it opens).
+    taps: list[tuple[float, float]] = Field(default_factory=list, max_length=5)
+
+    @field_validator("taps")
+    @classmethod
+    def _taps_on_the_screen(cls, v: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        for x, y in v:
+            if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                raise ValueError("each tap is [x, y] with both between 0 and 1 (parts of the phone's screen)")
+        return v
 
 
 class PowerConfig(_Section):
@@ -1108,6 +1136,7 @@ class LittleBotConfig(BaseModel):
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     android: AndroidConfig = Field(default_factory=AndroidConfig)
     calls: CallsConfig = Field(default_factory=CallsConfig)
+    door_camera: DoorCameraConfig = Field(default_factory=DoorCameraConfig)
     decide: DecideConfig = Field(default_factory=DecideConfig)
     power: PowerConfig = Field(default_factory=PowerConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)
