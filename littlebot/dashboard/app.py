@@ -3,7 +3,8 @@
 Security layers applied here (details in docs/modules/dashboard.md):
 
 * an outermost ASGI guard (:class:`RequestGuard`) that runs before routing and
-  before any body byte is read: ``Host`` allowlist (400, DNS-rebinding defence),
+  before any body byte is read: requests through Tailscale Funnel refused (403: never on the public internet,
+  littlebot/dashboard/remote.py), ``Host`` allowlist (400, DNS-rebinding defence),
   request-body caps (413: 64 KB, 16 KB under ``/player``, 50 MB for a wake word recording's upload;
   ``Content-Length`` is
   checked up front and chunked bodies are cut off while streaming) and the
@@ -36,6 +37,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from littlebot.core.context import RobotContext
 from littlebot.dashboard.auth import CSRF_HEADER, SESSION_COOKIE, AuthManager, current_client
 from littlebot.dashboard.deps import DashState
+from littlebot.dashboard.remote import FUNNEL_HEADER
 from littlebot.dashboard.routes.wake_clip_routes import MAX_UPLOAD_BYTES, UPLOAD_PATH
 
 log = logging.getLogger("littlebot.dashboard")
@@ -91,6 +93,9 @@ DEFAULT_PLAYER_MAX_BODY_BYTES = 16 * 1024
 UNKNOWN_HOST_MESSAGE = ("Unknown host name. Open the dashboard at the address LittleBot shows in its "
                         "console (or add this name to dashboard.allowed_hosts).\n")
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+FUNNEL_HEADER_B = FUNNEL_HEADER.encode("latin-1")  # ASGI header names are lower-case bytes
+FUNNEL_MESSAGE = ("LittleBot's dashboard is never on the public internet. This request came through Tailscale "
+                  "Funnel: switch Funnel off on the robot (tailscale funnel reset). Use the Tailscale app instead.\n")
 # Paths served by other modules' routers that set their own security headers (/share: a photo or video for a
 # phone, littlebot/dashboard/routes/capture_routes.py).
 EXTERNAL_PREFIXES = ("/player", "/share/")
@@ -263,6 +268,7 @@ class RequestGuard:
         self.dash = dash
         self.max_body = int(max_body)
         self.player_max_body = int(player_max_body)
+        self._funnel_logged = False
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -277,6 +283,16 @@ class RequestGuard:
             elif key == b"content-length":
                 length = value
         host = hosts[0] if len(hosts) == 1 else (None if not hosts else "")  # several Host headers: refuse
+        if any(key == FUNNEL_HEADER_B for key, _v in scope.get("headers") or ()):
+            # tailscale serve marks requests that came through Funnel (the public internet): never answered,
+            # whatever Tailscale's settings looked like at the last check (littlebot/dashboard/remote.py)
+            if not self._funnel_logged:
+                self._funnel_logged = True
+                log.warning("dashboard: a request through Tailscale Funnel (the public internet) was refused; "
+                            "switch Funnel off on the robot: tailscale funnel reset")
+            await _apply_headers(path, PlainTextResponse(FUNNEL_MESSAGE, status_code=403,
+                                                         headers={"Cache-Control": "no-store"}))(scope, receive, send)
+            return
         if not self.dash.hosts.allowed(host, scope.get("server")):
             self.dash.hosts.note_rejected(host)
             await _unknown_host(path)(scope, receive, send)

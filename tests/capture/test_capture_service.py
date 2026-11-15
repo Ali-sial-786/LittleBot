@@ -496,6 +496,53 @@ async def test_send_to_phone_sends_only_the_link(env, monkeypatch: pytest.Monkey
     assert JPEG not in repr(sent).encode()  # never the photo itself
 
 
+async def test_send_to_phone_away_from_home(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With Tailscale working (docs/REMOTE.md) the link opens at the .ts.net address, and an "At home" button
+    carries the home Wi-Fi one, for a phone without Tailscale."""
+    from littlebot.skills import push as push_mod
+
+    sent: list[dict[str, Any]] = []
+
+    async def fake_send(self: Any, title: str, message: str, **kw: Any) -> bool:
+        sent.append({"title": title, "message": message, **kw})
+        return True
+
+    monkeypatch.setattr(push_mod.Push, "blocked_reason", lambda self, to=None: None)
+    monkeypatch.setattr(push_mod.Push, "send", fake_send)
+    monkeypatch.setattr(push_mod.Push, "topic", lambda self, pid=None: "littlebot-x")
+    e = await env()
+    item_id = (await e.svc.take_photo(countdown=0, show=False))["item"]["id"]
+    e.svc.base_urls = lambda: (["https://littlebot.tail1234.ts.net", "http://192.168.2.112:8765",  # type: ignore[method-assign]
+                                "http://127.0.0.1:8765"], True)
+    res = await e.svc.send_to_phone(item_id)
+    msg = sent[-1]
+    assert res["ok"] and msg["click"].startswith("https://littlebot.tail1234.ts.net/share/")
+    assert "Tailscale" in msg["message"] and "home Wi-Fi" not in msg["message"]
+    (label, home), = msg["more"]
+    assert label == "At home" and home.startswith("http://192.168.2.112:8765/share/")
+
+
+def test_base_urls_put_tailscale_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from littlebot.dashboard.remote import RemoteInfo
+
+    ctx = make_test_context(dashboard={"lan_access": True})
+    try:
+        info = RemoteInfo(installed=True, state="Running", name="littlebot.tail1234.ts.net", serving=True, problem=None)
+        dash = SimpleNamespace(urls=["http://192.168.2.112:8765/", "http://127.0.0.1:8765/"],
+                               remote=SimpleNamespace(info=info))
+        ctx.extras["robot"] = SimpleNamespace(dashboard=SimpleNamespace(dash=dash))
+        svc = SimpleNamespace(ctx=ctx, _remote_url=CaptureService._remote_url)
+        bases, reachable = CaptureService.base_urls(svc)  # type: ignore[arg-type]
+        assert bases == ["https://littlebot.tail1234.ts.net", "http://192.168.2.112:8765", "http://127.0.0.1:8765"]
+        assert reachable
+        dash.remote.info = RemoteInfo(problem="not_serving")
+        assert CaptureService.base_urls(svc)[0][0] == "http://192.168.2.112:8765"  # type: ignore[arg-type]
+    finally:
+        ctx.db.close()
+
+
 async def test_show_share_code_puts_a_qr_card_up(env) -> None:
     e = await env(screen=True)
     item_id = (await e.svc.take_photo(countdown=0, show=False))["item"]["id"]

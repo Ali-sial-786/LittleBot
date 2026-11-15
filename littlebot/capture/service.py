@@ -747,9 +747,16 @@ class CaptureService(Service):
                 urls = dashboard_urls(resolve_bind_host(cfg), int(cfg.port))
         if not urls:
             urls = [f"http://127.0.0.1:{int(cfg.port)}/"]
-        outside = [u for u in urls if (urlsplit(u).hostname or "") not in ("127.0.0.1", "localhost", "::1")]
-        inside = [u for u in urls if u not in outside]
-        return [u.rstrip("/") for u in outside + inside], lan and bool(outside)
+        from littlebot.dashboard.remote import link_bases  # noqa: PLC0415
+        # Tailscale's https://<robot>.ts.net/ first while it works (docs/REMOTE.md): it opens away from home too
+        bases, reachable, _away = link_bases(urls, self._remote_url(dash), lan=lan)
+        return bases, reachable
+
+    @staticmethod
+    def _remote_url(dash: Any) -> str:
+        remote = getattr(dash, "remote", None)
+        info = getattr(remote, "info", None)
+        return str(getattr(info, "url", "") or "")
 
     def share(self, item_id: str, *, hours: float | None = None) -> dict[str, Any]:
         """A link to one photo or video for a phone (an existing one still valid for an hour or more is reused)."""
@@ -827,11 +834,17 @@ class CaptureService(Service):
         if self.cfg.push_attach:
             attach = f"{base}/file" if item.kind == "photo" else f"{base}/thumb"
         hours = float(self.cfg.share_hours)
-        message = (f"Taken {_when(item.taken_at)}. Tap to open it and save it (on your home Wi-Fi; the link works "
-                   f"for {hours:g} hours).")
+        away = base.startswith("https://") and base.split("/")[2].endswith(".ts.net")
+        # away from home (Tailscale): an "At home" button too, with the home Wi-Fi address, for a phone without it
+        home = next((u for u in link["urls"][1:] if (urlsplit(u).hostname or "") not in ("127.0.0.1", "localhost", "::1")
+                     and not u.startswith("https://")), None) if away else None
+        where = "with Tailscale on, at home or away" if away else "on your home Wi-Fi"
+        message = (f"Taken {_when(item.taken_at)}. Tap to open it and save it ({where}; the link works for "
+                   f"{hours:g} hours).")
         ok = await push.send(f"A {what} from LittleBot", message, tags=("camera",) if what == "photo" else
                              ("movie_camera",), to=to, click=base, attach=attach,
-                             filename=f"littlebot-{item.id}.jpg" if attach else None)
+                             filename=f"littlebot-{item.id}.jpg" if attach else None,
+                             more=[("At home", home)] if home else None)
         if not ok:
             return self._fail("push_failed", f"The phone notification didn't go ({push.last_error}).", url=base)
         where = "family" if to is None or not push.topic(to) else "own"

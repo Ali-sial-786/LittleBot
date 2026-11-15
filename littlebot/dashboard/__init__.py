@@ -72,6 +72,10 @@ class DashboardService(Service):
         self.port = self._sock.getsockname()[1]
         self.dash.bind_host, self.dash.port = self.host, self.port
         self.dash.urls = await asyncio.to_thread(dashboard_urls, self.host, self.port)
+        # Away from home: watch Tailscale's serve settings (read only; cancelled with the other tasks at stop)
+        self.dash.remote.port = self.port
+        if self.dash.remote.mode != "off":
+            self.dash.spawn(self.dash.remote.run(), name="remote")
 
         # proxy_headers=False: otherwise uvicorn trusts X-Forwarded-For from 127.0.0.1, and any local
         # (or DNS-rebinding) client could pick a fresh "client IP" per request to dodge the rate limits.

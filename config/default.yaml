@@ -323,6 +323,10 @@ dashboard:
   allowed_hosts: []      # extra names the dashboard answers to, e.g. [littlebot.home] (localhost works on any port);
                          # localhost, 127.0.0.1, this machine's hostname(.local) and (with lan_access)
                          # its LAN IPs are always allowed - other Host names get 400 (DNS rebinding)
+  # Away from home through Tailscale (docs/REMOTE.md; set up with scripts/setup_tailscale.sh): the dashboard stays
+  # here and `tailscale serve` passes on requests from your own Tailscale devices, at https://<robot>.<tailnet>.ts.net
+  remote: auto           # auto: answer that name while serve points here and Funnel is off | off: never
+  remote_check_seconds: 60   # how often LittleBot reads Tailscale's settings (read only)
 
 activities:
   time_scale: 1.0

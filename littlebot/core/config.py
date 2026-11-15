@@ -1079,6 +1079,12 @@ class DashboardConfig(_Section):
     # Always allowed: localhost / 127.0.0.1 / ::1, this machine's hostname and <hostname>.local and,
     # with lan_access, its LAN IP addresses. Anything else gets 400 (DNS-rebinding protection).
     allowed_hosts: list[str] = Field(default_factory=list)
+    # Away from home through Tailscale (littlebot/dashboard/remote.py, docs/REMOTE.md): the dashboard stays on
+    # 127.0.0.1 and `tailscale serve` passes on requests from the family's own Tailscale devices. auto: answer the
+    # robot's <name>.ts.net while serve points at this port and Funnel is off; off: never.
+    remote: Literal["auto", "off"] = "auto"
+    remote_check_seconds: float = Field(default=60.0, ge=10.0, le=3600.0)  # how often Tailscale's state is read
+    tailscale_command: str = Field(default="tailscale", min_length=1, max_length=300)
 
 
 class ActivitiesConfig(_Section):

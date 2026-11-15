@@ -87,6 +87,10 @@ LIVE_VIEW_QUALITY = 60
 LIVE_VIEW_IDLE = 3.0  # a viewer that has not asked for a frame for this long has gone
 LIVE_VIEW_MAX_AGE = 1.0  # an older frame is never handed out
 LIVE_VIEW_MAX_VIEWERS = 4
+# Data saver (a phone away from home, docs/REMOTE.md): a viewer asking for ``small`` gets its own 640 px copy at up to
+# 10 frames a second (~25 KB each: ~0.25 MB/s instead of ~4.5), encoded only while such a viewer watches.
+LIVE_VIEW_SMALL_WIDTH = 640
+LIVE_VIEW_SMALL_FPS = 10.0
 
 
 class PhotoUnavailable(Exception):
@@ -110,6 +114,7 @@ class _Viewer:
     started: float
     last_seen: float
     frames: int = 0
+    small: bool = False  # Data saver: the 640 px copy at up to LIVE_VIEW_SMALL_FPS
 
 
 def _clamp01(v: float) -> float:
@@ -199,6 +204,8 @@ class VisionService(Service):
         # live view (guarded by _lock): who watches, the newest small JPEG (bytes, seq, taken at), who waits
         self._viewers: dict[str, _Viewer] = {}
         self._view_frame: tuple[bytes, int, float] | None = None
+        self._view_small: tuple[bytes, int, float] | None = None  # the Data saver copy (same seq as its full frame)
+        self._small_next = 0.0
         self._view_seq = 0
         self._view_waiters: list[tuple[str, concurrent.futures.Future[Any]]] = []
         self._view_next = 0.0
@@ -553,13 +560,14 @@ class VisionService(Service):
 
     # ------------------------------------------------------------ live view
     async def live_view_frame(self, viewer: str, *, after: int = 0, label: str = "",
-                              timeout: float = 2.0) -> tuple[bytes, int]:
+                              timeout: float = 2.0, small: bool = False) -> tuple[bytes, int]:
         """Live view (the parent dashboard's Camera page): ``(jpeg, seq)`` of a frame newer than ``after``.
 
         Each call registers or refreshes ``viewer`` (``label`` names it in the log, e.g. the dashboard
         and its address). While anyone is registered the vision thread encodes the frames it reads
         anyway (see the module docstring); the newest is returned at once when it is newer than
-        ``after`` and fresh, else this waits up to ``timeout`` for the next one. Nothing is kept for
+        ``after`` and fresh, else this waits up to ``timeout`` for the next one. ``small``: Data saver,
+        the 640 px copy at up to ``LIVE_VIEW_SMALL_FPS`` (a viewer may switch between calls). Nothing is kept for
         the caller. Raises ``PhotoUnavailable``: camera_off | no_camera | paused (a video plays) |
         busy (too many viewers) | timeout | unavailable | stopped (``stop_live_view`` meanwhile)."""
         self._check_live_view()
@@ -574,10 +582,13 @@ class VisionService(Service):
                     raise PhotoUnavailable("stopped", "this live view was stopped")
                 if len(self._viewers) >= LIVE_VIEW_MAX_VIEWERS:
                     raise PhotoUnavailable("busy", f"{LIVE_VIEW_MAX_VIEWERS} devices are already watching")
-                v = self._viewers[viewer] = _Viewer(label or "a viewer", now, now)
+                v = self._viewers[viewer] = _Viewer(label or "a viewer", now, now, small=bool(small))
+                self._view_new = True
+            if v.small != bool(small):
+                v.small = bool(small)
                 self._view_new = True
             v.last_seen = now
-            frame = self._view_frame
+            frame = self._view_small if v.small else self._view_frame
             if frame is not None and frame[1] > after and now - frame[2] <= LIVE_VIEW_MAX_AGE:
                 v.frames += 1
             else:
@@ -618,7 +629,7 @@ class VisionService(Service):
             waiting = [f for vid, f in self._view_waiters if vid == str(viewer)]
             self._view_waiters = [(vid, f) for vid, f in self._view_waiters if vid != str(viewer)]
             if not self._viewers:
-                self._view_frame = None
+                self._view_frame = self._view_small = None
         for fut in waiting:
             _reject(fut, PhotoUnavailable("stopped", "the live view was stopped"))
         if v is not None:
@@ -664,12 +675,12 @@ class VisionService(Service):
     def _end_live_view(self, reason: str, code: str) -> None:
         """Everyone stops watching now (privacy off, camera lost, video, vision stopped): drop the frame,
         answer waiting callers with ``PhotoUnavailable(code)``. No-op when nobody watches."""
-        if not self._viewers and not self._view_waiters and self._view_frame is None:
+        if not self._viewers and not self._view_waiters and self._view_frame is None and self._view_small is None:
             return
         with self._lock:
             gone, self._viewers = list(self._viewers.values()), {}
             waiters, self._view_waiters = self._view_waiters, []
-            self._view_frame = None
+            self._view_frame = self._view_small = None
         for _vid, fut in waiters:
             _reject(fut, PhotoUnavailable(code, reason))
         for v in gone:
@@ -685,51 +696,80 @@ class VisionService(Service):
                     if vid not in waiting and now - v.last_seen > LIVE_VIEW_IDLE]
             left = [self._viewers.pop(vid) for vid in gone]
             if not self._viewers:
-                self._view_frame = None
+                self._view_frame = self._view_small = None
         for v in left:
             self._live_view_changed(v, reason="stopped asking for frames")
 
     def _live_view_status(self, now: float) -> dict[str, Any]:
         n = len(self._viewers)
+        small = sum(1 for v in self._viewers.values() if v.small)
         return {"viewers": n, "fps": round(self._view_rate.rate(now), 1) if n else 0.0,
                 "encode_ms": round(self._view_ms, 1) if n and self._view_ms is not None else None,
                 "frame_kb": round(self._view_bytes / 1024, 1) if n and self._view_bytes else None,
-                "max_fps": self.live_view_fps, "width": self.live_view_width}
+                "max_fps": self.live_view_fps, "width": self.live_view_width,
+                "small_viewers": small, "small_width": LIVE_VIEW_SMALL_WIDTH,
+                "small_max_fps": min(LIVE_VIEW_SMALL_FPS, self.live_view_fps)}
 
     def _refresh_live_view(self, frame: Any, now: float) -> None:
         """Vision thread, after detection: encode ``frame`` for the live view when one is due."""
         if not self._viewers or now < self._view_next:
             return
         self._view_next = self._advance(self._view_next, 1.0 / self.live_view_fps, now)
-        t0 = time.perf_counter()
-        cv2 = get_cv2()
-        try:
-            h, w = frame.shape[:2]
-            # smaller than the camera's picture: bilinear (~1/5 of INTER_AREA's cost, which uses 2 threads)
-            vw = self.live_view_width
-            img = frame if w <= vw else cv2.resize(frame, (vw, max(1, round(h * vw / w))), interpolation=cv2.INTER_LINEAR)
-            if _looks_dim(img):  # cheap check on a few pixels first; brighten_if_dark decides exactly
-                img = brighten_if_dark(img)
-            ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), LIVE_VIEW_QUALITY])
-            del img
-        except Exception:  # noqa: BLE001 - the live view must never break vision
-            ok, buf = False, None
-        if not ok:
+        with self._lock:
+            want_full = any(not v.small for v in self._viewers.values())
+            want_small = any(v.small for v in self._viewers.values())
+        want_small = want_small and now >= self._small_next
+        if not (want_full or want_small):
             return
-        data = buf.tobytes()
-        del buf
+        if want_small:
+            self._small_next = self._advance(self._small_next, 1.0 / min(LIVE_VIEW_SMALL_FPS, self.live_view_fps), now)
+        t0 = time.perf_counter()
+        full = self._encode_view(frame, self.live_view_width) if want_full else None
+        small = self._encode_view(frame, LIVE_VIEW_SMALL_WIDTH) if want_small else None
+        if full is None and small is None:
+            return
         with self._lock:
             if not self._viewers or not self._camera_allowed:  # everyone left / privacy flipped meanwhile
                 return
             self._view_seq += 1
             seq = self._view_seq
-            self._view_frame = (data, seq, now)
-            waiters, self._view_waiters = self._view_waiters, []
+            if full is not None:
+                self._view_frame = (full, seq, now)
+            if small is not None:
+                self._view_small = (small, seq, now)
+            served, kept = [], []
+            for vid, fut in self._view_waiters:  # each waiter gets its own size, or keeps waiting for it
+                v = self._viewers.get(vid)
+                data = small if v is not None and v.small else full
+                (served if data is not None else kept).append((fut, data))
+            self._view_waiters = [(vid, fut) for vid, fut in self._view_waiters
+                                  if any(fut is f for f, _d in kept)]
         self._view_rate.tick(now)
         self._view_ms = (time.perf_counter() - t0) * 1000.0
-        self._view_bytes = len(data)
-        for _vid, fut in waiters:
+        if full is not None:
+            self._view_bytes = len(full)
+        for fut, data in served:
             _resolve(fut, (data, seq))
+
+    def _encode_view(self, frame: Any, width: int) -> bytes | None:
+        """One live-view JPEG of ``frame`` at most ``width`` px wide (None if it can't be made)."""
+        cv2 = get_cv2()
+        try:
+            h, w = frame.shape[:2]
+            # smaller than the camera's picture: bilinear (~1/5 of INTER_AREA's cost, which uses 2 threads)
+            img = frame if w <= width else cv2.resize(frame, (width, max(1, round(h * width / w))),
+                                                      interpolation=cv2.INTER_LINEAR)
+            if _looks_dim(img):  # cheap check on a few pixels first; brighten_if_dark decides exactly
+                img = brighten_if_dark(img)
+            ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), LIVE_VIEW_QUALITY])
+            del img
+        except Exception:  # noqa: BLE001 - the live view must never break vision
+            return None
+        if not ok:
+            return None
+        data = buf.tobytes()
+        del buf
+        return data
 
     # ------------------------------------------------------------ frame sinks (recording a video)
     def add_frame_sink(self, owner: str, fn: Callable[[Any, float], None], fps: float = 30.0) -> None:

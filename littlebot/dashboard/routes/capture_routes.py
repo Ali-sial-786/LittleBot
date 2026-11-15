@@ -299,7 +299,7 @@ a.save {{ display: block; text-align: center; padding: 14px; border-radius: 12px
 {media}
 <a class="save" href="{base}/file?download=1" download="{name}">Save</a>
 <p class="hint">{hint}</p>
-<p class="hint">This link works on your home Wi-Fi only, and stops working after a while.</p>
+<p class="hint">This link works on your home Wi-Fi (or with Tailscale on, away from home), and stops working after a while.</p>
 </main></body></html>"""
     return HTMLResponse(page, headers=SHARE_HEADERS)
 

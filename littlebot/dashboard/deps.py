@@ -26,6 +26,7 @@ from littlebot.core.context import RobotContext
 from littlebot.core.events import Event, Subscription, Topics
 from littlebot.core.state import RobotState
 from littlebot.dashboard.auth import AuthManager, Session, log_setup_code
+from littlebot.dashboard.remote import RemoteAccess
 from littlebot.safety.policy import age_group_label
 
 log = logging.getLogger("littlebot.dashboard")
@@ -62,6 +63,8 @@ class DashState:
         self.bind_host: str | None = None
         self.port: int | None = None
         self.urls: list[str] = []
+        # Away from home through Tailscale (littlebot/dashboard/remote.py): read by HostAllowlist and the links
+        self.remote = RemoteAccess(cfg)
         self.hosts = HostAllowlist(self)
         # Parent alerts (e.g. the brain heard "I'm hurt"): category labels only, never the child's words.
         self._alerts: collections.deque[dict[str, Any]] = collections.deque(maxlen=20)
@@ -254,7 +257,8 @@ class DashState:
             "follow_faces": settings.get("vision.follow_faces"),
             "motion_armed": settings.get("motion.physical_armed"),
         }
-        out["dashboard"] = {"lan_access": ctx.config.dashboard.lan_access, "port": self.port or ctx.config.dashboard.port}
+        out["dashboard"] = {"lan_access": ctx.config.dashboard.lan_access, "port": self.port or ctx.config.dashboard.port,
+                            "remote_url": self.remote.info.url or None}
         if not isinstance(out.get("power"), dict):
             from littlebot.dashboard.routes.power_routes import power_view  # noqa: PLC0415
 
@@ -442,7 +446,9 @@ class HostAllowlist:
     * this machine's hostname, its first label and ``<first label>.local``;
     * with ``dashboard.lan_access``: this machine's LAN IP addresses (the address the
       connection actually arrived on, plus ``lan_addresses()`` / the dashboard URLs);
-    * every ``dashboard.allowed_hosts`` entry and the host of ``media.player_base_url``.
+    * every ``dashboard.allowed_hosts`` entry and the host of ``media.player_base_url``;
+    * the robot's Tailscale name (``<robot>.<tailnet>.ts.net``, no port or 443), only while ``tailscale serve``
+      passes it on to this dashboard and Funnel is off (:class:`littlebot.dashboard.remote.RemoteAccess`).
 
     Loopback names (``localhost``, ``127.x``, ``::1``) match any port (SSH tunnels). Other
     names given without a port match the dashboard's port or no port; an entry with an
@@ -501,6 +507,9 @@ class HostAllowlist:
             return False
         name, port = parsed
         dash_port = self._dash.port or self._dash.ctx.config.dashboard.port
+        remote = self._dash.remote.name()
+        if remote and name == remote and port in (None, 443):  # through tailscale serve (https on 443)
+            return True
         for allowed_name, allowed_port in self._configured():
             if name == allowed_name and (port == allowed_port if allowed_port is not None
                                          else port in (None, dash_port)):
