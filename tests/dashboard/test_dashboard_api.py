@@ -508,6 +508,57 @@ async def test_audio_endpoints(authed, dctx):
     assert (await authed.post("/api/audio/stop")).status_code == 200
 
 
+async def test_status_has_sound_for_the_top_bar(authed, dctx):
+    """The top bar's volume / microphone chips read ``sound`` from the regular status poll."""
+    s = (await authed.get("/api/status")).json()
+    snd = s["sound"]
+    assert snd["available"] is True
+    assert snd["volume"] == 0.5 and snd["muted"] is False
+    assert snd["max_volume"] == dctx.config.audio.speaker.max_volume
+    assert snd["input_gain_min"] == 0.5 and snd["input_gain_max"] == 4.0
+    assert snd["mic_enabled"] is True and snd["listening"] is False
+    assert snd["mic_level"] is None  # the fake audio service keeps no level
+    assert "alerts" in s and "server_time" in s  # nothing pushed out by the status size cap
+
+
+async def test_sound_follows_changes_made_elsewhere(authed, dctx):
+    """Voice commands / the robot's own screen change the volume through the audio service: the poll follows."""
+    dctx.audio.set_volume(0.3)
+    dctx.audio.mic_level = 0.12
+    dctx.settings.set("audio.input_gain", 2.0, source="voice")
+    snd = (await authed.get("/api/status")).json()["sound"]
+    assert snd["volume"] == 0.3 and snd["input_gain"] == 2.0 and snd["mic_level"] == 0.12
+    dctx.audio.set_volume(0.0)
+    assert (await authed.get("/api/status")).json()["sound"]["muted"] is True
+    dctx.privacy.set(microphone_enabled=False)
+    snd = (await authed.get("/api/status")).json()["sound"]
+    assert snd["mic_enabled"] is False and snd["mic_level"] is None
+
+
+async def test_audio_settings_returns_sound(authed, dctx):
+    r = (await authed.put("/api/audio/settings", json={"volume": 0.95})).json()
+    assert r["settings"] == {"volume": 0.8}
+    assert r["sound"]["volume"] == 0.8 and r["sound"]["max_volume"] == dctx.config.audio.speaker.max_volume
+    r = (await authed.put("/api/audio/settings", json={"volume": 0})).json()
+    assert r["sound"]["muted"] is True
+    r = (await authed.put("/api/audio/settings", json={"input_gain": 1.5})).json()
+    assert r["sound"]["input_gain"] == 1.5
+    assert (await authed.get("/api/status")).json()["sound"]["input_gain"] == 1.5
+    assert (await authed.put("/api/audio/settings", json={"volume": 1.5})).status_code == 422
+
+
+async def test_sound_without_audio_service(dctx):
+    dctx.audio = None
+    dctx.settings.set("audio.volume", 0.4, source="test")
+    app = create_app(dctx)
+    async with make_client(app) as c:
+        await do_setup(c, app)
+        snd = (await c.get("/api/status")).json()["sound"]
+        assert snd["available"] is False and snd["volume"] == 0.4
+        r = (await c.put("/api/audio/settings", json={"volume": 1.0})).json()
+        assert r["settings"]["volume"] <= dctx.config.audio.speaker.max_volume
+
+
 async def test_vision_endpoints(authed, dctx, fakes):
     info = (await authed.get("/api/vision")).json()
     assert info["status"]["camera"] == "ok" and info["follow_faces"] is True
