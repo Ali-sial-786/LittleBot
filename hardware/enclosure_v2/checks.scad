@@ -28,17 +28,23 @@ module speaker_s() { translate([-spk_w/2 + s, spk_y + s, spk_z + s]) cube([spk_w
 module torso_electronics_s() { head_servo_s(); arm_servos_s(); speaker_s(); mic_s(); }
 
 // --- head electronics (head coordinates) ---
-// screen + Pi stack, cooler, plugs (littlebot_v2.scad), shrunk by s
-module stack_s() { screen_dummy(s); pi_dummy(s); cooler_dummy(s); stack_plugs(s); }
+// the screen (no longer on the Pi) and the cables plugged into it (littlebot_v2.scad), shrunk by s
+module screen_s() { screen_dummy(s); screen_plugs(s); }
+// the camera: board, lens, lens holder with its screw ears, and on the BACK the 5-pin socket with its plug and the
+// wires' bend (owner's photos, 2026-11-03); the board's back components (up to 1.5 mm) and the holder's screw heads
 module camera_s() {
-    translate([-cam_board/2 + s, cam_board_y + s, cam_z - cam_board/2 + s]) cube([cam_board - 2*s, 1.6 - 2*s, cam_board - 2*s]);
+    translate([-cam_board/2 + s, cam_board_y + s, cam_z - cam_board/2 + s]) cube([cam_board - 2*s, cam_pcb_t - 2*s, cam_board - 2*s]);
     translate([0, cam_board_y, cam_z]) rotate([90, 0, 0]) cylinder(d = 14, h = cam_board_y - pod_y0 - 2.2 - 0.3);    // lens
-    translate([-6, cam_board_y - 10, cam_z - 16]) cube([16, 10, 8]);                                                     // 5-pin connector + plug (lens side)
+    translate([-7.5 + s, cam_board_y - 6, cam_z - 7.5 + s]) cube([15 - 2*s, 6 - s, 15 - 2*s]);                          // lens holder
+    translate([-12.5 + s, cam_board_y - 2.5, cam_z - 3 + s]) cube([25 - 2*s, 2.5 - s, 6 - 2*s]);                         // its screw ears
+    translate([-14, cam_board_y + cam_pcb_t, cam_z - 14]) cube([28, 1.5, 28]);                                          // parts on the back
+    translate([cam_conn[0] - cam_conn_box[0]/2 - 0.5, cam_board_y + cam_pcb_t, cam_z - 16 + cam_conn[1] - cam_conn_box[1]/2 - 0.5])
+        cube([cam_conn_box[0] + 1, cam_plug, cam_conn_box[1] + 1]);                                                     // 5-pin socket + plug
 }
 
 // --- base electronics (robot coordinates) ---
-module bank_s()  { translate([-bat_w/2 + 1 + s, bat_y1 - 1 - 96 + s, base_z0 + base_floor_t + s]) cube([bat_w - 2 - 2*s, 96 - 2*s, 26 - 2*s]); }
-module pca_s()   { translate([pca_x0, pca_y0, base_z0 + base_floor_t + bat_h + 2.5 + pca_standoff + s]) cube([pca_l, pca_w, 12]); }   // board + headers/plugs
+// the Pi 5 on the UPS HAT (E), lying on its side, with everything plugged into it; the PCA9685; the charging socket
+module base_electronics_s() { ups_stack(s); ups_plugs(s); pca_floor(s); usbc_socket(s); }
 module sonar_s() { translate([-22.5, 12 - bezel_t + s, front_z + 4 - 10]) cube([45, 1.6 + 4, 20]);           // board + parts on its back
                    translate([-5.5, 12 - bezel_t + s, front_z + 4 - 10]) cube([11, 1.6 + 20, 4.5]);       // header + straight dupont plug
                    for (k = [-1, 1]) translate([k * sonar_sp/2, -bezel_t + 0.5, front_z + 4]) rotate([-90, 0, 0]) cylinder(d = 16, h = 12); }
@@ -47,11 +53,11 @@ module wheels_s() { for (k = [-1, 1]) translate([k * wheel_x, wheel_y, wheel_d/2
 
 // --- moving assemblies ---
 module rotate_about_neck(a) { translate([0, neck_y, 0]) rotate(a) translate([0, -neck_y, 0]) children(); }
-module head_all() { place_head() { head_shell(); head_back(); visor(); pi_carrier(); ear(); mirror([1, 0, 0]) ear(); camera_pod(); } }
+module head_all() { place_head() { head_shell(); head_back(); visor(); screen_clamp(); ear(); mirror([1, 0, 0]) ear(); camera_pod(); pod_bar(); } }
 module moving_neck() { place_torso() translate([0, neck_yt, 0]) rotate(head_angle) translate([0, -neck_yt, 0]) {
     translate([0, neck_yt, torso_h + s]) coupler(); translate([0, neck_yt, gear_z0]) ring_gear(); } }
 module arms_at(a) { for (k = [-1, 1]) place_arm(k, a); }
-module base_parts() { base_shell(); base_floor(false); translate([0, 0, base_z0 + base_floor_t + bat_h]) shelf(); }
+module base_parts() { base_shell(); base_floor(false); stack_keeper(); pca_clamp(0); pca_clamp(1); }
 
 if (check == "electronics_vs_torso")  intersection() { torso_shell(); torso_electronics_s(); }
 if (check == "electronics_overlap")   place_torso() union() {
@@ -67,45 +73,99 @@ if (check == "gears_mesh_clear")      intersection() { translate([0, pinion_yt, 
 if (check == "back_cover_vs_torso")   intersection() { torso_shell(); translate([0, s, 0]) translate([-46 + clr, torso_d - torso_wall, 0]) torso_back(); }
 if (check == "neck_vs_torso")         intersection() { place_torso() torso_shell(); moving_neck(); }
 if (check == "head_vs_torso")         intersection() { place_torso() torso_shell(); translate([0, 0, s]) rotate_about_neck(head_angle) head_all(); }
-// the screen + Pi stack and everything plugged into it vs the head, visor (ribs, posts) and Pi carrier
-if (check == "stack_vs_head")         intersection() { place_head() union() { head_shell(); visor(); pi_carrier(); camera_pod(); translate([0, cam_board_y - 2.5, cam_z]) camera_bracket(); }
-                                                       place_head() stack_s(); }
-// the Pi's M2.5 screws (heads on the component side) clear the screen, its socket and the cooler
-if (check == "pi_screws_clear")       place_head() intersection() { pi_screws(); union() { screen_dummy(); cooler_dummy(); pbox(7.13, 57.93, 50.02, 55.0, 0, 8.57); pbox(69.5, pi_l + 3, 2, 54, 0, 15.8); } }
-// parts of the stack don't run into each other (plugs, HDMI adapter, SD card, cooler vs Pi)
-if (check == "stack_internal")        place_head() union() {
-    intersection() { screen_dummy(s); union() { pi_dummy(s); stack_plugs(s); } }
-    intersection() { pi_dummy(s); union() { stack_plugs(s); cooler_dummy(s); } }
-    intersection() { cooler_dummy(s); stack_plugs(s); }
-    intersection() { hdmi_zone(s); union() { for (z = [29.1, 47.0]) pbox(pi_l + 3, pi_l + 28, z - 7, z + 7, 0, 15.8, s); pbox(11.2 - 6.25, 11.2 + 6.25, -31, -0.5, -2.15, 5.35, s); } } }
-// INFO (parts compatibility, not the enclosure): the Active Cooler under the screen, from the drawings
-if (check == "info_cooler_vs_screen") place_head() intersection() { screen_dummy(s); cooler_dummy(s); }
-if (check == "camera_vs_head")        intersection() { place_head() union() { head_shell(); camera_pod(); translate([0, cam_board_y - 2.5, cam_z]) camera_bracket(); } place_head() camera_s(); }
-if (check == "bracket_vs_pod")        intersection() { place_head() union() { head_shell(); camera_pod(); } place_head() translate([0, cam_board_y - 2.5, cam_z]) camera_bracket(); }
+// the screen and the cables plugged into it vs the head, the visor (ribs, posts), the screen clamp and the camera
+if (check == "screen_vs_head")        intersection() { place_head() union() { head_shell(); visor(); screen_clamp(); camera_pod(); pod_bar(); place_cam_bracket() camera_bracket(); }
+                                                       place_head() screen_s(); }
+// the stack's plugs don't run into each other or into the stack (the jumpers sit on the GPIO pins by design)
+if (check == "ups_internal")          union() {
+    for (i = [0:5]) intersection() { ups_plug(i, s); union() { for (j = [0:5]) if (j != i) ups_plug(j, s); } }
+    intersection() { union() { for (i = [0:4]) ups_plug(i, s); } ups_stack(s); }
+    intersection() { ups_plug(5, s); difference() { ups_stack(s); pi_box(7.13, 57.93, 50.02, 55.0, 0, 8.57); } }
+    intersection() { pca_floor(s); union() { ups_stack(s); ups_plugs(s); usbc_socket(s); } }
+    intersection() { usbc_socket(s); union() { ups_stack(s); ups_plugs(s); } } }
+if (check == "camera_vs_head")        intersection() { place_head() union() { head_shell(); camera_pod(); pod_bar(); place_cam_bracket() camera_bracket(); } place_head() camera_s(); }
+// the board sliding down into the bracket (2026-11-06): everything on it but its edges (the slots, ribs and hooks take
+// those) must pass the bracket on the way in, from 40 mm above to its place. Bracket coordinates.
+module cam_parts_local() {
+    translate([-14, cam_pcb_t, -14]) cube([28, 1.5, 28]);                                                         // parts on the back
+    translate([cam_conn[0] - cam_conn_box[0]/2 - 0.5, cam_pcb_t, -16 + cam_conn[1] - cam_conn_box[1]/2 - 0.5])
+        cube([cam_conn_box[0] + 1, cam_conn_box[2], cam_conn_box[1] + 1]);                                        // the 5-pin socket
+    translate([-7.5, -6, -7.5]) cube([15, 6, 15]);                                                                 // lens holder
+    translate([-12.5, -2.5, -3]) cube([25, 2.5, 6]);                                                              // its screw ears
+    rotate([90, 0, 0]) cylinder(d = 14, h = 20);                                                                  // lens
+}
+if (check == "camera_insert")         intersection() { camera_bracket(); hull() { cam_parts_local(); translate([0, 0, 40]) cam_parts_local(); } }
+if (check == "bracket_vs_pod")        intersection() { place_head() union() { head_shell(); camera_pod(); pod_bar(); } place_head() place_cam_bracket() camera_bracket(); }
 if (check == "head_parts_overlap")    place_head() union() {
     intersection() { head_shell(); translate([0, -s, 0]) visor(); }
     intersection() { head_shell(); translate([0, s, 0]) head_back(); }
     intersection() { head_shell(); for (k = [-1, 1]) translate([k * s, 0, 0]) mirror([k < 0 ? 1 : 0, 0, 0]) ear(); }
     intersection() { head_shell(); translate([0, 0, s]) camera_pod(); }
-    intersection() { union() { head_shell(); camera_pod(); } pi_carrier(); }
-    intersection() { visor(); translate([0, s, 0]) pi_carrier(); } }
+    intersection() { union() { head_shell(); camera_pod(); } translate([0, 0, -s]) pod_bar(); }
+    intersection() { union() { head_shell(); camera_pod(); pod_bar(); } screen_clamp(); }
+    intersection() { visor(); translate([0, s, 0]) screen_clamp(); } }
 if (check == "torso_vs_base")         intersection() { base_shell(); translate([0, 0, s]) place_torso() torso_shell(); }
 if (check == "base_parts_overlap")    union() {
     intersection() { base_shell(); translate([0, 0, -s]) base_floor(false); }
-    intersection() { base_floor(false); translate([0, 0, base_z0 + base_floor_t + bat_h + s]) shelf(); }
-    intersection() { base_shell(); translate([0, 0, base_z0 + base_floor_t + bat_h]) shelf(); }
     intersection() { union() { base_shell(); base_floor(false); } for (k = [-1, 1]) translate([k * s, 0, 0]) place_well_cover(k) well_cover(); }
     intersection() { union() { base_shell(); base_floor(false); } translate([0, -s, 0]) place_front_plate() port_plate(front_w, front_h, "sonar"); }
     intersection() { union() { base_shell(); base_floor(false); } translate([0, -s, 0]) place_front_plate() port_plate(front_w, front_h, "blank"); }
     intersection() { union() { base_shell(); base_floor(false); } translate([0, s, 0]) place_rear_plate() port_plate(rear_w, rear_h, "rear"); } }
-if (check == "electronics_vs_base")   intersection() { union() { base_parts(); place_torso() torso_shell(); }
-    union() { bank_s(); pca_s(); } }
+// the stack, its plugs (up through the cable hole into the torso), the PCA9685 and the charging socket vs the
+// base, its floor, the keeper and the PCA9685 clamps (the stack touches the V-grooves and the clamps the board by design), the plates and the torso
+if (check == "electronics_vs_base")   intersection() { union() { base_parts(); place_torso() torso_shell(); place_rear_plate() port_plate(rear_w, rear_h, "rear_usb");
+    place_front_plate() port_plate(front_w, front_h, "blank"); for (k = [-1, 1]) place_well_cover(k) well_cover(); }
+    base_electronics_s(); }
+// the charging cable (a USB-C extension) from the UPS's USB-C to its socket behind the rear plate: clear of the
+// printed parts (base, floor, torso and its back cover, rear plate) and of everything else in the base
+if (check == "charge_cable_clear")    intersection() { charge_cable(s); union() { base_parts(); place_torso() { torso_shell(); translate([-46 + clr, torso_d - torso_wall, 0]) torso_back(); }
+    place_rear_plate() port_plate(rear_w, rear_h, "rear_usb"); ups_stack(s); for (i = [0, 1, 3, 4, 5]) ups_plug(i, s); pca_floor(s); usbc_socket(s); } }
+// every cable route (littlebot_v2.scad hw_cables(), without its plugs) clear of the printed parts and the other electronics:
+// the body's cables (base, torso, up the neck) and the head's (from the neck to the screen and the camera)
+if (check == "cables_body")           intersection() { union() { for (c = hw_cables()) if (c[2] != "head") cable_route(c, s); }
+    union() { base_parts(); place_rear_plate() port_plate(rear_w, rear_h, "rear_usb"); place_front_plate() port_plate(front_w, front_h, "blank");
+        for (k = [-1, 1]) place_well_cover(k) well_cover(); ups_stack(s); pca_floor(s); usbc_socket(s); place_head() head_shell();
+        place_torso() { torso_shell(); translate([-46 + clr, torso_d - torso_wall, 0]) torso_back(); translate([0, neck_yt, torso_h + s]) coupler();
+            translate([0, neck_yt, gear_z0]) ring_gear(); translate([0, pinion_yt, gear_z0]) rotate(7.5) pinion();
+            translate([0, pinion_yt, hs_tab_top - sv_tab_t - frame_t]) servo_frame(); torso_electronics_s(); } } }
+if (check == "cables_head")           intersection() { union() { for (c = hw_cables()) if (c[2] == "head") cable_route(c, s); }
+    place_head() union() { head_shell(); head_back(); visor(); screen_clamp(); ear(); mirror([1, 0, 0]) ear(); camera_pod(); pod_bar();
+        place_cam_bracket() camera_bracket(); screen_dummy(s); camera_s(); } }
 if (check == "sonar_vs_base")         intersection() { union() { base_parts(); place_front_plate() port_plate(front_w, front_h, "sonar"); } sonar_s(); }
 if (check == "wheels_vs_mobile_base") intersection() { union() { base_shell(); base_floor(true); place_torso() torso_shell(); } wheels_s(); }
 if (check == "arms_vs_torso")         intersection() { place_torso() torso_shell(); arms_at(arm_angle); }
 if (check == "arms_vs_base")          intersection() { base_shell(); arms_at(arm_angle); }
 if (check == "arms_vs_head")          intersection() { rotate_about_neck(head_angle) head_all(); arms_at(arm_angle); }
 if (check == "arms_vs_neck")          intersection() { place_torso() translate([0, neck_yt, torso_h]) cylinder(r = coupler_r + 1, h = bearing_h + coupler_h); arms_at(arm_angle); }
+// the servo frame's collars round the torso's solid pillars, its plate on their ends (touching)
+if (check == "frame_vs_torso")        intersection() { torso_shell(); translate([0, pinion_yt, hs_tab_top - sv_tab_t - frame_t]) servo_frame(); }
+// the keeper and the floor's rail and bosses round the stack's clear plate, and the PCA9685's clamps (run with plate
+// variants: -D ups_plate_t=1.4 / 3.2, -D 'ups_plate=[88,55]' / [90,58])
+if (check == "stack_mount")           intersection() { union() { base_floor(false); stack_keeper(); pca_clamp(0); pca_clamp(1); } union() { ups_stack(s); pca_floor(s); } }
+
+// --- screws (littlebot_v2.scad hw_screws()): every M3 screw and servo screw in the printed parts, as assembled ---
+module printed_parts() {
+    base_parts(); for (k = [-1, 1]) place_well_cover(k) well_cover();
+    place_front_plate() port_plate(front_w, front_h, "blank"); place_rear_plate() port_plate(rear_w, rear_h, "rear_usb");
+    place_torso() { torso_shell(); translate([-46 + clr, torso_d - torso_wall, 0]) torso_back(); translate([0, neck_yt, torso_h]) coupler();
+        translate([0, neck_yt, gear_z0]) ring_gear(); translate([0, pinion_yt, gear_z0]) rotate(7.5) pinion();
+        translate([0, pinion_yt, hs_tab_top - sv_tab_t - frame_t]) servo_frame(); }
+    place_head() { head_shell(); head_back(); visor(); screen_clamp(); ear(); mirror([1, 0, 0]) ear(); camera_pod(); pod_bar(); place_cam_bracket() camera_bracket(); }
+}
+module electronics_all() { base_electronics_s(); charge_cable(s); place_torso() torso_electronics_s(); place_head() { screen_s(); camera_s(); }
+    for (c = hw_cables()) cable_route(c, s); }
+function screw_checked(sc) = sc[2] == 3 || sc[1] == "servo screws";        // horn screws, the arms' centre screws, the UPS kit's: not ours
+module along(sc) { v = sc[6] / norm(sc[6]); translate(sc[5]) rotate([0, acos(v[2]), atan2(v[1], v[0])]) children(); }
+// core: thinner than any pilot hole (2.7 / 1.8), so it only meets plastic a screw would have to force its way through
+module screw_core(sc) { along(sc) translate([0, 0, 0.05]) cylinder(d = sc[2] == 3 ? 2.3 : 1.4, h = sc[3] - 0.05, $fn = 12); }
+// thread: the ring between the pilot hole and the screw's diameter = where it cuts its thread
+module screw_thread(sc) { along(sc) difference() { cylinder(d = sc[2], h = sc[3], $fn = 12); translate([0, 0, -1]) cylinder(d = sc[2] == 3 ? 2.75 : 1.85, h = sc[3] + 2, $fn = 12); } }
+// head (button: 1.9 d x 0.55 d), shrunk 0.15 mm so a head bearing on a face doesn't count
+module screw_head(sc) { along(sc) translate([0, 0, -0.55 * sc[2]]) translate([0, 0, 0.15]) cylinder(d = 1.9 * sc[2] - 0.3, h = 0.55 * sc[2] - 0.3, $fn = 16); }
+if (check == "screws_forced")         intersection() { union() { for (sc = hw_screws()) if (screw_checked(sc)) screw_core(sc); } printed_parts(); }
+if (check == "screws_thread")         intersection() { union() { for (sc = hw_screws()) if (screw_checked(sc)) screw_thread(sc); } printed_parts(); }
+if (check == "screw_heads")           intersection() { union() { for (sc = hw_screws()) if (screw_checked(sc)) screw_head(sc); } union() { printed_parts(); electronics_all(); } }
+
 // Self-test: this MUST report an overlap (proves the checks can fail).
 if (check == "selftest_must_fail")    intersection() { torso_shell(); translate([50, 50, 40]) cube(10); }
 

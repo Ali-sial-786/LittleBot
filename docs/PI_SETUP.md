@@ -132,7 +132,7 @@ opencv-python-headless, pydantic-core, psutil), so nothing is compiled, versions
 the development machine, and an `apt upgrade` can never break the app's Python packages.
 The installer passes `--only-binary` for numpy / pygame-ce / OpenCV (and for PyAV, pylibsrtp,
 cryptography and google-crc32c in the live-voice step) so that, if a wheel is ever missing, pip
-fails within seconds instead of compiling for an hour and running a 2 GB Pi out of memory.
+fails within seconds instead of compiling for an hour and running the Pi out of memory.
 
 `--system-opencv` instead uses Debian's `python3-opencv` (+ `opencv-data` for the Haar
 cascade files) through a `--system-site-packages` venv. Choose it only if the pip
