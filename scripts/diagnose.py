@@ -654,7 +654,7 @@ def check_config(r: Report, ctx: Ctx) -> None:
         r.add(S, "volume_ceiling", "PASS", f"volume={vol} max_volume={vmax}")
     priv = res.get("privacy", {})
     r.add(S, "privacy_defaults", "INFO",
-          f"camera={priv.get('camera_enabled')} mic={priv.get('microphone_enabled')} cloud={priv.get('cloud_enabled')} ai.provider={res.get('ai', {}).get('provider')}")
+          f"camera={priv.get('camera_enabled')} mic={priv.get('microphone_enabled')} cloud={priv.get('cloud_enabled')} voice={res.get('assistant', {}).get('pipeline', 'auto')}")
 
 
 def check_power(r: Report, ctx: Ctx) -> None:

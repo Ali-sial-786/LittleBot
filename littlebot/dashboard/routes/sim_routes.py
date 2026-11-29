@@ -1,8 +1,7 @@
-"""Simulator: inject speech, caregiver answers and camera events without real devices."""
+"""Simulator: inject speech for activities, caregiver answers and camera events without real devices."""
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,48 +9,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from littlebot.core.events import Topics
 from littlebot.dashboard.deps import DashState, get_dash
 from littlebot.dashboard.models import CameraSimBody, RespondBody, SpeechSimBody
-from littlebot.dashboard.scrub import scrub
 
 router = APIRouter(prefix="/api/sim", tags=["simulator"])
-
-BRAIN_TIMEOUT_SECONDS = 30.0
-
-
-def _activity_wants_speech(dash: DashState) -> bool:
-    ctx = dash.ctx
-    try:
-        if ctx.activities is not None and ctx.activities.status().get("running"):
-            return True
-        if ctx.audio is not None and ctx.audio.status().get("listening"):
-            return True
-    except Exception:  # noqa: BLE001
-        return False
-    return False
 
 
 @router.post("/speech")
 async def speech(body: SpeechSimBody, dash: DashState = Depends(get_dash)) -> dict[str, Any]:
-    """Pretend the child said something.
-
-    ``route``: ``microphone`` feeds the text to the audio input (satisfies a pending
-    listen(), e.g. inside an activity); ``brain`` runs a conversation turn;
-    ``auto`` picks the microphone while an activity is running or LittleBot is
-    listening, otherwise the conversation engine.
-    """
-    ctx = dash.ctx
-    route = body.route
-    if route == "auto":
-        route = "microphone" if (_activity_wants_speech(dash) or ctx.brain is None) else "brain"
-    if route == "microphone":
-        dash.need("audio").inject_utterance(body.text)
-        return {"ok": True, "route": "microphone", "reply": None}
-    brain = dash.need("brain")
-    try:
-        result = await asyncio.wait_for(
-            brain.handle_utterance(body.text, source="simulated", speak=body.speak), BRAIN_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError as e:
-        raise HTTPException(status_code=504, detail="LittleBot took too long to answer.") from e
-    return {"ok": True, "route": "brain", **scrub(dict(result or {}))}
+    """Pretend the child said something: the words go to the audio input, as if heard by the microphone (they
+    answer a pending listen(), e.g. inside an activity). The AI voice is tried with the wake word or the Assistant
+    page's typed chat instead."""
+    dash.need("audio").inject_utterance(body.text)
+    return {"ok": True, "route": "microphone", "reply": None}
 
 
 @router.post("/caregiver")

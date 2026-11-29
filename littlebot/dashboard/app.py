@@ -44,8 +44,7 @@ log = logging.getLogger("littlebot.dashboard")
 
 # Parent-facing names for request fields (toasts read "Reply length must be 60 or less").
 FIELD_LABELS = {
-    "max_words": "Reply length", "max_requests_per_hour": "Requests per hour",
-    "max_requests_per_day": "Requests per day", "daily_budget_usd": "Daily budget",
+    "max_words": "Reply length",
     "session_limit_minutes": "Session limit", "daily_limit_minutes": "Daily limit",
     "url": "Link", "title": "Title", "nickname": "Nickname", "birth_month": "Birth month",
     "age_months": "Age", "favourite_animals": "Favourite animals", "favourite_songs": "Favourite songs",

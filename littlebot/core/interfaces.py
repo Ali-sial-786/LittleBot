@@ -273,24 +273,6 @@ class MotionAPI(Protocol):
 
 
 @runtime_checkable
-class BrainAPI(Protocol):
-    async def handle_utterance(self, text: str, *, source: str = "simulated", speak: bool = True) -> dict[str, Any]:
-        """Run one think -> speak turn for an utterance. {reply, provider, filtered, error}"""
-
-    async def converse_once(self) -> dict[str, Any]:
-        """Push-to-talk: listen -> think -> speak. {heard, reply, provider, ...}"""
-
-    def providers(self) -> list[dict[str, Any]]:
-        """{name, configured, available, model}"""
-
-    async def test_provider(self, name: str) -> dict[str, Any]:
-        """{ok, latency_ms, error}"""
-
-    def status(self) -> dict[str, Any]:
-        """{provider, active_provider, cloud_allowed, reason, usage: {...}, last_error, busy}"""
-
-
-@runtime_checkable
 class SystemMonitorAPI(Protocol):
     def status(self) -> dict[str, Any]:
         """{cpu_percent, memory_mb, memory_percent, system_memory_percent,

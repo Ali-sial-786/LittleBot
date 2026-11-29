@@ -75,32 +75,13 @@ audio:
     provider: auto       # auto | mock | vosk | openai
 
 ai:
-  provider: mock         # mock | anthropic | openai  (cloud needs parent opt-in in the dashboard)
-  max_output_tokens: 120
-  max_words: 60          # reply length cap (any age): room for two to four sentences
-  timeout_seconds: 12
-  max_requests_per_hour: 60
-  max_requests_per_day: 200
-  daily_budget_usd: 0.50
-  min_age_months_for_cloud: 0   # 0: cloud AI at any age once a parent switches it on; e.g. 24 for 2 years+
-  store_transcripts: false   # true AND the parent "record history" setting are both needed to keep transcripts
+  # Shared by the AI voice (littlebot/assistant) and GPT-Live. The old push-to-talk voice's keys (ai.provider,
+  # the budget, ...) are gone; a local.yaml that still sets them is fine (they are ignored, with a log note).
+  max_words: 60          # the longest answer for a child (the AI voice keeps grown-ups' answers short by itself)
+  min_age_months_for_cloud: 0   # 0: the cloud brain at any age; e.g. 24 keeps it off until the child is 2
   creator: Ali              # who made LittleBot (the AI knows; null: not said)
   creator_relation: the little one's dad
-  anthropic_model: claude-haiku-5-5   # fast, low-cost current Claude model
-  openai_model: gpt-4o-mini
-  anthropic_effort: low      # low | medium | high (thinking depth on current Claude models)
-  anthropic_thinking: adaptive  # adaptive | disabled (disabled is accepted by Haiku 5.5, not by Opus/Sonnet 5.5)
-  thinking_headroom_tokens: 400  # extra max_tokens so thinking never starves the short reply
-  context_turns: 3           # in-memory only; cleared on stop / sleep / STOP ALL / after context_ttl_seconds
-  context_ttl_seconds: 120
-  max_input_chars: 300
-  listen_timeout_seconds: 8
-  say_didnt_hear: true
-  reply_to_utterance_events: true
   share_child_name: true     # tell the AI the child's nickname (Settings profile); the parent can switch it off
-  share_interests: false     # favourite animals / interests in the cloud prompt only with parent opt-in
-  # price_per_mtok:          # optional overrides of the built-in price estimates (USD per 1M tokens)
-  #   claude-haiku-5-5: [0.10, 0.50]
 
 screens:
   # Info cards on LittleBot's screen while it talks (weather, a word, a recipe step, a timer).

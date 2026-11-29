@@ -18,9 +18,9 @@ def _view(dash: DashState) -> dict[str, Any]:
     return {
         **ctx.privacy.snapshot(),
         "stores_audio": bool(ctx.config.audio.store_recordings),
-        "stores_transcripts": bool(ctx.config.ai.store_transcripts),
-        "history_clearable": any(callable(getattr(getattr(ctx, n, None), "clear_history", None))
-                                 for n in ("activities", "brain")),
+        "stores_transcripts": False,  # nothing keeps what was said (the AI voice's history is in RAM only)
+        "history_clearable": callable(getattr(getattr(ctx, "activities", None), "clear_history", None))
+        or getattr(getattr(ctx, "assistant", None), "history", None) is not None,
     }
 
 
@@ -42,9 +42,9 @@ async def update_privacy(body: PrivacyBody, dash: DashState = Depends(get_dash))
 @router.post("/clear-history")
 async def clear_history(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
     cleared: list[str] = []
-    for name in ("activities", "brain"):
-        svc = getattr(dash.ctx, name, None)
-        fn = getattr(svc, "clear_history", None)
+    assistant = getattr(dash.ctx, "assistant", None)
+    for name, fn in (("activities", getattr(getattr(dash.ctx, "activities", None), "clear_history", None)),
+                     ("assistant", getattr(getattr(assistant, "history", None), "clear", None))):  # its RAM history
         if callable(fn):
             result = fn()
             if inspect.isawaitable(result):

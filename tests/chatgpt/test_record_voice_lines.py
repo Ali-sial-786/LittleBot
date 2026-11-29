@@ -71,8 +71,8 @@ def test_every_kind_of_line_is_collected_activities_for_her_age_first(rctx):
     texts = [x.text for x in lines]
     assert "Tap again, and I'll do my trick!" in texts and "Hi Amara! Let's play peekaboo!" in texts
     assert "Moooo!" in texts  # the peekaboo game's cow (host.say)
-    assert "Hi hi! Wave wave!" in texts  # a scripted greeting, for a baby
-    assert "I didn't hear that. Can you say it again?" in texts and "Let's find a grown-up right now." in texts
+    assert "Let's find a grown-up right now." in texts  # the safety check's fixed lines
+    assert "Hi hi! Wave wave!" not in texts  # the old push-to-talk voice's scripted replies went with it
     assert "Hello! I'm LittleBot. Shall we play?" in texts
     first_older = next(i for i, x in enumerate(lines) if x.group == "activities" and not x.suitable)
     assert all(x.suitable for x in lines[:first_older] if x.group == "activities")

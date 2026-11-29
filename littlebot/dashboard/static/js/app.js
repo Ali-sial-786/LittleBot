@@ -12,7 +12,6 @@ import face from './pages/face.js';
 import camera from './pages/camera.js';
 import games from './pages/games.js';
 import profile from './pages/profile.js';
-import ai from './pages/ai.js';
 import privacy from './pages/privacy.js';
 import motion from './pages/motion.js';
 import devices from './pages/devices.js';
@@ -31,7 +30,6 @@ export const NAV = [
   { id: 'camera', label: 'Camera & drive', icon: 'camera', page: camera, blurb: 'Live view, and drive LittleBot' },
   { id: 'games', label: 'Games', icon: 'star', page: games, blurb: 'Fun games on the robot\'s screen' },
   { id: 'profile', label: 'Child profile', icon: 'user', page: profile, blurb: 'Age, name and favourites' },
-  { id: 'ai', label: 'AI', icon: 'sparkles', page: ai, blurb: 'Optional cloud conversation' },
   { id: 'privacy', label: 'Privacy', icon: 'shield', page: privacy, blurb: 'Camera, microphone, cloud' },
   { id: 'motion', label: 'Motion', icon: 'robot', page: motion, blurb: 'Gestures and emergency stop' },
   { id: 'devices', label: 'Audio & devices', icon: 'speaker', page: devices, blurb: 'Speaker, microphone, camera' },

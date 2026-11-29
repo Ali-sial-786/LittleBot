@@ -7,7 +7,7 @@ JSON result, and the model then answers in words. Ported from WatchGPT's ``Toolb
 is untrusted, so every argument is checked here and a tool never raises (a crash becomes an
 ``error: ...`` result). Results never contain tokens or personal details.
 
-Used by typed / push-to-talk chat (``brain.conversation``, ``mode="chat"``) and by live-voice
+Used by the AI voice and its typed chat (``assistant.session`` / ``assistant.agent``, ``mode="chat"``) and by live-voice
 hand-offs (``chatgpt.live``, ``mode="live"``). Everything runs on the asyncio loop; blocking reads
 (system monitor, Wi-Fi) go to a worker thread.
 

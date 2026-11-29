@@ -35,7 +35,6 @@ SUBSYSTEMS: tuple[tuple[str, str], ...] = (
     ("vision", "littlebot.vision"),
     ("motion", "littlebot.motion"),
     ("media", "littlebot.media"),
-    ("brain", "littlebot.brain"),
     ("activities", "littlebot.activities"),
     ("games", "littlebot.games"),  # on-screen games: draws over the face, uses audio + activities
     ("screens", "littlebot.screens"),  # info cards over the face while the voice talks (a game wins)

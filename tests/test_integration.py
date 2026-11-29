@@ -55,10 +55,10 @@ def robot():
 
 def test_all_subsystems_build_and_report_status(robot: LittleBot):
     ctx = robot.ctx
-    for name in ("face", "audio", "vision", "motion", "media", "brain", "activities"):
+    for name in ("face", "audio", "vision", "motion", "media", "activities"):
         assert getattr(ctx, name) is not None, f"{name} did not build"
     st = robot.status()
-    for name in ("face", "audio", "vision", "motion", "media", "brain", "activities"):
+    for name in ("face", "audio", "vision", "motion", "media", "activities"):
         assert st[name].get("status") != "unavailable", name
         assert "error" != st[name].get("status"), (name, st[name])
     assert st["face"]["expression"] == "neutral"
@@ -130,38 +130,13 @@ def test_camera_face_moves_the_eyes(robot: LittleBot):
     assert wait_until(lambda: any(e.topic == Topics.VISION_PERSON_PRESENT for e in seen), 3)
 
 
-def test_mock_conversation_drives_states_and_speech(robot: LittleBot):
+def test_the_ai_voice_is_the_only_voice(robot: LittleBot):
     ctx = robot.ctx
-    seen = collect(ctx.bus, [Topics.STATE_CHANGED, Topics.BRAIN_REPLY, Topics.AUDIO_SPEECH_STARTED])
-    result = robot.runtime.run(ctx.brain.handle_utterance("what does a cow say?", source="simulated"))
-    assert result["reply"] and result["provider"] == "mock"
-    states = [e.data["new"] for e in seen if e.topic == Topics.STATE_CHANGED]
-    assert "THINKING" in states and "SPEAKING" in states and states[-1] == "IDLE"
-    assert any(e.topic == Topics.BRAIN_REPLY for e in seen)
-    assert any(e.topic == Topics.AUDIO_SPEECH_STARTED for e in seen)
-    st = ctx.brain.status()
-    assert st["active_provider"] == "mock" and st["cloud_allowed"] is False
+    assert getattr(ctx, "brain", None) is None and "brain" not in robot.status()  # the old push-to-talk voice is gone
+    assert ctx.assistant is not None and "assistant" in robot.status()
+    from littlebot.assistant import voice_front
 
-
-def test_push_to_talk_with_simulated_microphone(robot: LittleBot):
-    ctx = robot.ctx
-    threading.Timer(0.2, ctx.audio.inject_utterance, args=("hello littlebot",)).start()
-    result = robot.runtime.run(ctx.brain.converse_once(), timeout=30)
-    assert result.get("heard") == "hello littlebot"
-    assert result.get("reply")
-    assert ctx.state.state == RobotState.IDLE
-
-
-def test_conversation_refused_while_activity_holds_speaker(robot: LittleBot):
-    ctx = robot.ctx
-    lease = ctx.arbiter.acquire("activity:test", ["face", "audio_out"], 50)
-    try:
-        result = robot.runtime.run(ctx.brain.handle_utterance("hi"))
-        assert result.get("error") == "busy"
-    finally:
-        assert lease is not None
-        lease.release()
-
+    assert voice_front(ctx) is not None  # the wake word (and SPACE) start the assistant, or GPT-Live without its keys
 
 def test_video_hides_face_and_face_returns_when_video_ends(robot: LittleBot):
     ctx = robot.ctx
@@ -264,16 +239,16 @@ def test_missing_real_devices_degrade_without_crashing():
 
 
 def test_offline_mode_never_uses_cloud():
-    bot = build_robot(mode="offline", ai={"provider": "anthropic"})
+    bot = build_robot(mode="offline", ai={"provider": "anthropic"})  # an old local.yaml key
     bot.start()
     try:
         ctx = bot.ctx
         with pytest.raises(PermissionError):
             ctx.privacy.set(cloud_enabled=True)
-        ctx.settings.set("ai.enabled", True)
-        st = ctx.brain.status()
-        assert st["active_provider"] == "mock" and st["cloud_allowed"] is False
-        assert "offline" in st["reason"].lower()
+        from littlebot.brain.text_model import cloud_block
+
+        assert cloud_block(ctx) == "offline"  # the AI voice's brain asks no model
+        assert not hasattr(ctx.config.ai, "provider")  # the old voice's key was ignored, not an error
     finally:
         bot.shutdown("test")
 

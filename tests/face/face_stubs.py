@@ -60,14 +60,16 @@ class StubActivities(Recorder):
         return {"running": False}
 
 
-class StubBrain(Recorder):
-    async def converse_once(self) -> dict[str, Any]:
-        self.calls.append(("converse_once", (), {}))
+class StubVoice(Recorder):
+    """The AI voice SPACE starts (``assistant.voice_front``: GPT-Live's ``ctx.live`` when no assistant is set)."""
+
+    async def start_session(self, *, parent_present: bool = False) -> dict[str, Any]:
+        self.calls.append(("start_session", (), {"parent_present": parent_present}))
         await asyncio.sleep(0)
-        return {"heard": None}
+        return {"ok": True}
 
     def status(self) -> dict[str, Any]:
-        return {"provider": "stub"}
+        return {"active": False}
 
 
 class StubRobot:
