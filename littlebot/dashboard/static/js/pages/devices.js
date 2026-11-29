@@ -165,6 +165,8 @@ export default {
           follow.set(st.settings.follow_faces);
           if (st.settings.audio_volume != null) volume.set(st.settings.audio_volume);
         }
+        // the top bar's mic chip (or a voice command) changed the boost: follow it, unless it is being dragged here
+        if (st.sound?.input_gain != null && document.activeElement !== micGain.input) micGain.set(st.sound.input_gain);
       },
     };
   },
