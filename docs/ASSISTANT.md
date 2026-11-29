@@ -73,6 +73,28 @@ wins over both). After an ssh change restart: `systemctl --user restart littlebo
    it's still thinking are added to your question.
 5. "Play a video", "start peekaboo", "go to sleep": it says so, then hands over the screen and speaker.
 
+### In a busy room: whoever asked first is answered
+
+With several people talking (dinner, a party, the TV on), speech-to-text hears everyone and only ends a turn on a
+pause that never comes, so LittleBot used to say nothing (or answer a mash of everyone after 30 s). Now each round
+has one voice holding **the floor** (`assistant.first_speaker`, `littlebot/assistant/floor.py`):
+
+* The first voice heard holds it: the one that said "Hey LittleBot", or the first to talk after an answer. Its
+  loudness at the microphone (whoever talks *to* LittleBot is near it, louder than the room) and its pitch (a
+  child's ~250-450 Hz, a grown-up's ~85-260 Hz) are learned from its first second. With voice recognition on
+  (Who's who, opt-in) its voiceprint too, which tells people apart best.
+* Their turn ends when **their** voice stops (`busy_end_of_turn_ms`, 800 ms; less after a whole sentence, more after
+  "and"/"um"; x1.4 for a child, who pauses more), however much the others go on. Log:
+  `assistant: their voice stopped 560 ms ago, others still talking: their turn ends now`.
+* While it thinks and talks, other people's words are left out (`assistant: 7 words from someone else while it
+  answers the one who asked; left out`), its answer doesn't wait for them to stop, and only the floor holder can
+  talk over it. A child it is answering can interrupt it too (before, children never could). "Stop" and "wait"
+  still work for anyone.
+* Once the answer was said completely the floor is free (`assistant: floor free again (its answer was said)`):
+  whoever talks next is answered next.
+
+`first_speaker: false` goes back to the old way (everyone's words are one turn).
+
 The last 12 exchanges (15 minutes, `history_turns` / `history_minutes`) are kept **in memory only**, so "and
 tomorrow?" works across follow-ups and the next wake word. Nothing is recorded or written anywhere.
 With them goes a short note of what the tools did in the last 4 turns (an instant command such as "send this
@@ -186,6 +208,9 @@ ssh alisial3@littlebot.local "grep -a assistant.turn ~/LittleBot/data/logs/littl
 | `deep_model` | `claude-sonnet-5-5` | think_harder's model (null: off) |
 | `barge_in` | `true` | talk over LittleBot to interrupt it |
 | `end_of_turn_ms` | `650` | without Deepgram: quiet this long ends your turn (shorter after a full sentence, longer after "and", "um") |
+| `first_speaker` | `true` | whoever spoke first is answered, in a busy room too (see "In a busy room") |
+| `floor_level_db` | `12` | their voice: as loud as it was give or take this; people further away are someone else |
+| `busy_end_of_turn_ms` | `800` | busy room: their turn ends this long after their own voice stopped (x1.4 for a child) |
 | `history_turns` / `history_minutes` | `12` / `15` | earlier exchanges sent with each question (RAM only) |
 | `expressions` | `true` | the face follows the brain's mood tags |
 | `card_backup` | `true` | an answer with facts said without a card gets one made from its words (a cheap Haiku call, no wait) |

@@ -129,6 +129,10 @@ assistant:  # the fast voice pipeline (docs/ASSISTANT.md): speech-to-text -> Cla
   follow_up_seconds: 8   # keeps listening this long after an answer: no wake word for the next question
   deep_model: claude-sonnet-5-5   # think_harder: hard questions go to this model while a short line plays
   barge_in: true         # talk over LittleBot to interrupt it (needs echo cancelling, like GPT-Live)
+  first_speaker: true    # the first voice of a round is answered as soon as it stops, even in a busy room; only it
+                         # can talk over the answer; anyone may talk once the answer was said (docs/ASSISTANT.md)
+  floor_level_db: 12     # that voice: as loud as it was, give or take this (people further away are quieter)
+  busy_end_of_turn_ms: 800  # busy room: their turn ends this long after THEIR voice stopped (x1.4 for a child)
 
 skills:  # LittleBot's abilities for both voices (littlebot/skills); each one can be switched off
   persona: warm          # warm | witty | calm | concise | playful (or by voice: "be more concise")

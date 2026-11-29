@@ -517,6 +517,15 @@ class AssistantConfig(_Section):
     # sentence, longer after "and", "um" ...).
     end_of_turn_ms: int = Field(default=650, ge=200, le=3000)
     max_turn_seconds: float = Field(default=30.0, ge=3.0, le=120.0)
+    # Who has the floor (littlebot/assistant/floor.py): the first voice of a round is the one answered as soon as
+    # IT stops, even if others keep talking; others are ignored while LittleBot answers and only that voice can talk
+    # over it; anyone may talk once the answer was said. Their voice: as loud as them, give or take floor_level_db
+    # (people further away are quieter), at their pitch (and voiceprint, with voice recognition on).
+    first_speaker: bool = True
+    floor_level_db: float = Field(default=12.0, ge=3.0, le=30.0)
+    # In a busy room their turn ends this long after THEIR voice stopped (longer after "and", "um"; x1.4 for a
+    # child's voice: children pause more mid-sentence).
+    busy_end_of_turn_ms: int = Field(default=800, ge=300, le=3000)
     # After an answer LittleBot keeps listening this long for a follow-up (no wake word needed), then the
     # session ends. 0: one question per wake word.
     follow_up_seconds: float = Field(default=8.0, ge=0.0, le=60.0)

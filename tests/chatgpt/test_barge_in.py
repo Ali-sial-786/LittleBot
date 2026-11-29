@@ -151,6 +151,26 @@ def test_voice_recognition_makes_a_grown_up_quicker_and_a_child_never():
     assert first_fire(adult, prepare=known(False)) is None  # a child with a low voice: still no
 
 
+def _with_floor(band: tuple[float, float] | None) -> Any:
+    def prepare(det: BargeInDetector, _t: float) -> None:
+        det.floor_band = band
+    return prepare
+
+
+def test_with_a_floor_holder_only_their_voice_talks_over_it_a_child_too():
+    # the assistant answers whoever asked (littlebot/assistant/floor.py): their pitch band decides who may cut in
+    child_band = (300 / 1.4, 300 * 1.4)
+    dad_band = (120 / 1.4, 120 * 1.4)
+    child = ECHO + NOISE + at(voiced(300, 1.2, 0.06, seed=5))
+    dad = ECHO + NOISE + at(voiced(120, 1.0, 0.05))
+    mum = ECHO + NOISE + at(voiced(230, 1.0, 0.05, seed=3))
+    assert first_fire(child) is None  # no floor: the grown-up rule turns a child down ...
+    assert first_fire(child, prepare=_with_floor(child_band)) is not None  # ... but the child it is answering may
+    assert first_fire(dad, prepare=_with_floor(child_band)) is None  # and nobody else then
+    assert first_fire(dad, prepare=_with_floor(dad_band)) is not None
+    assert first_fire(mum, prepare=_with_floor(dad_band)) is None  # another grown-up at another pitch: no
+
+
 def test_a_grown_up_who_didnt_get_through_is_logged_with_why(caplog):
     caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
     assert first_fire(ECHO + NOISE + at(voiced(130, 0.2, 0.05))) is None  # "mm": too short

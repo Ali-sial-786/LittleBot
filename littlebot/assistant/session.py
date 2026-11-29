@@ -13,6 +13,10 @@ a grown-up's voice is heard over it; their first words from speech-to-text confi
 the answer being said is dropped and the new turn answered. "Stop" (the call audio's stop words) quiets it at once.
 Words said while LittleBot is still thinking (before it speaks) are added to the question instead.
 
+Who has the floor (``assistant.first_speaker``, floor.py): the first voice of a round is answered as soon as THAT
+voice stops, even in a busy room with others still talking; other people's turns are ignored while it answers, only
+that voice can talk over it (stop words: anyone), and once the answer was said anyone may talk again.
+
 Take-overs (a video, an activity, sleep) asked for in a turn start once the answer was said and the session has
 handed the speaker, microphone and screen back (``AssistantService`` runs ``run_pending``).
 
@@ -36,6 +40,9 @@ import numpy as np
 from littlebot.assistant import events as ev
 from littlebot.assistant import intents
 from littlebot.assistant.agent import QUIET_TOOLS
+from littlebot.assistant.floor import Floor
+from littlebot.assistant.floor import profile as voice_profile
+from littlebot.assistant.stt.endpoint import pause_needed_ms
 from littlebot.assistant.sentences import Sentence
 from littlebot.assistant.speech import STT_RATE, STTEvent
 from littlebot.assistant.voice_out import VoiceOut
@@ -113,6 +120,9 @@ VOICE_RMS = 0.01  # a 16 kHz chunk this loud is someone talking (the log says ho
 FORCE_END_AFTER_S = 0.45
 LOUD_RMS = 0.05
 EXPRESSION_HOLD_S = 6.0
+FLOOR_IDLE_S = 4.0  # the floor holder said nothing for this long and no answer is coming: anyone may talk
+FLOOR_TALKING_S = 0.6  # the floor holder's voice heard this recently: they are still talking (an answer waits)
+CHILD_PAUSE = 1.4  # a child's voice: children pause longer mid-sentence (busy_end_of_turn_ms x this)
 SORRY = {
     "no_key": "My brain isn't set up yet.",
     "auth_error": "My brain's key was refused. Check it on the dashboard.",
@@ -196,6 +206,11 @@ class VoiceSession:
         self._heard_n = 0
         self._faces: Any = None  # vision.faces.CallFaces while face recognition can look
         self._identifying: asyncio.Task[Any] | None = None  # the voice check of the turn just heard
+        # Who has the floor this round (floor.py): the first voice is the one answered
+        self.floor: Floor | None = Floor(level_db=float(getattr(self.cfg, "floor_level_db", 12.0))) \
+            if getattr(self.cfg, "first_speaker", True) else None
+        self._partial = ""  # the words so far in the turn being heard
+        self._busy_end_at: float | None = None  # their turn was ended by the floor (others still talking) then
 
     # ------------------------------------------------------------ status
     def snapshot(self) -> dict[str, Any]:
@@ -294,6 +309,7 @@ class VoiceSession:
                 from littlebot.audio import dsp  # noqa: PLC0415
 
                 both = np.concatenate([phrase, np.asarray(samples, dtype=np.float32)])
+                self._floor_from_wake(both, rate)
                 # speech-to-text works through it at about real time: the pause after the wake phrase only delays it
                 short = _squeeze_quiet(both, rate, max(float(getattr(self.carry, "quiet_level", 0.0) or 0.0),
                                                        CARRY_QUIET_RMS))
@@ -408,6 +424,9 @@ class VoiceSession:
                 carry.heard(level, len(y) / STT_RATE)  # the wake word still decides on its earcon (EARLY_START)
             if len(y) and self._voices() is not None:
                 self._keep_heard(y)
+            if len(y) and self.floor is not None:
+                self.floor.feed(y, self._now())
+                self._floor_turn_end()
             if len(y) and self.stt is not None:
                 try:
                     await self.stt.feed(y)
@@ -461,6 +480,7 @@ class VoiceSession:
             self._hearing_since = None
             if not self._answering():
                 self._set_phase("listening")
+        self._floor_check(now)
         if self._hearing_since is not None and now - self._hearing_since > self.cfg.max_turn_seconds + HEARING_GRACE_S:
             self._hearing_since = None
             if self.stt is not None:
@@ -482,6 +502,7 @@ class VoiceSession:
             if self._hearing_since is None:
                 self._hearing_since = self._now()
                 self._words_at = None
+                self._floor_turn_started()
             if not self._answering():
                 self._set_phase("hearing")
         elif event.kind == "partial":
@@ -493,8 +514,10 @@ class VoiceSession:
                     audio.barge_in_heard(event.text, False, aside=self._aside_over_voice(event.text))
             if self._hearing_since is None:
                 self._hearing_since = self._now()
+                self._floor_turn_started()
             if event.text.strip():
                 self._words_at = self._now()
+                self._partial = event.text
         elif event.kind == "eager_end_of_turn":
             self._unsure = event.unsure
             self._eager_at = at = self._now()
@@ -532,6 +555,9 @@ class VoiceSession:
                     log.info("assistant: heard %r%s", text[:300],
                              f" (unsure of: {', '.join(self._unsure)})" if self._unsure else "")
             self._eager_at = None
+            self._partial, self._busy_end_at = "", None
+            if self._floor_ignores(text):
+                return
             if text and self._aside(text):
                 return
             if getattr(audio, "interrupted", False) and text:
@@ -604,7 +630,12 @@ class VoiceSession:
         then cut the answer off. On the robot, 2026-11-02: "Hello, bot." was answered over "Can you tell me the
         difference between Google ...". Their turn's end joins both into one question (_start_answer)."""
         began = self._hearing_since
-        return began is not None and (self._words_at is not None or (self._loud_at or 0.0) >= began)
+        talking = began is not None and (self._words_at is not None or (self._loud_at or 0.0) >= began)
+        floor = self.floor
+        if talking and floor is not None and floor.held:
+            # only the voice it is answering is waited for: in a busy room someone is always talking (it never spoke)
+            return floor.holder_quiet_s(self._now()) < FLOOR_TALKING_S
+        return talking
 
     def _echo_of_me(self, text: str, *, short: bool = False, since: float | None = None) -> bool:
         """``text`` is mostly LittleBot's own recent words (its voice leaking back into the microphone), not theirs.
@@ -709,6 +740,8 @@ class VoiceSession:
                 log.info("assistant: %d more words while saying goodbye; ignored", len(_words(text)))
                 return
             self._end_after = None  # more to ask after all: the chat goes on
+        if self.floor is not None:
+            self.floor.answered = True  # the floor is free again once this answer has been said (_floor_check)
         if self._answering():
             voice = self._voice
             if voice is None or (voice.first_audio_at is None and not voice.heard):
@@ -739,8 +772,11 @@ class VoiceSession:
             return
         now = self._now()
         wait = 4 * POLL_S
-        if self._hearing_since is None:
-            quiet_from = max(self._held_at, self._loud_at or 0.0)
+        floor = self.floor
+        by_floor = floor is not None and floor.held and floor.last_own is not None
+        if self._hearing_since is None or (by_floor and not self._still_talking()):
+            # (a busy room: only the floor holder's voice counts, others talking don't hold the answer back)
+            quiet_from = max(self._held_at, (floor.last_own or 0.0) if by_floor else (self._loud_at or 0.0))
             wait = min(quiet_from + self._hold_s, self._held_at + CUT_IN_HOLD_MAX_S) - now
             if wait <= 0.01:
                 self._held = None
@@ -1032,6 +1068,7 @@ class VoiceSession:
         if voices is None:
             return
         claim, self._claim = (self._claim, None) if learn else (None, self._claim)
+        holder = self.floor.holder if self.floor is not None else None  # (whose turn this was)
         try:
             heard = await asyncio.wait_for(voices.analyse(samples, rate, one_voice=learn), IDENTIFY_TIMEOUT_S)
         except asyncio.CancelledError:
@@ -1041,6 +1078,9 @@ class VoiceSession:
             return
         finally:
             del samples
+        if holder is not None and self.floor is not None and self.floor.holder is holder \
+                and getattr(heard, "voiceprint", None) is not None:
+            self.floor.set_voiceprint(heard.voiceprint)  # (the wake phrase's, or the floor holder's turn)
         before = self._tracker().current()
         who = self._tracker().voice(heard)
         if who is not None and (before is None or before.person_id != who.person_id or before.sure != who.sure):
@@ -1365,6 +1405,115 @@ class VoiceSession:
         self._gate = None
         self._held = None
 
+    # ------------------------------------------------------------ who has the floor (floor.py)
+    def _floor_from_wake(self, samples: np.ndarray, rate: int) -> None:
+        """The voice that said "Hey LittleBot" (and what came with it) holds the floor for its first question."""
+        floor = self.floor
+        if floor is None or floor.held:
+            return
+        try:
+            voice = voice_profile(samples, rate, source="wake")
+        except Exception:  # noqa: BLE001 - the floor is learned from their speech instead
+            log.debug("assistant: learning the wake word's voice failed", exc_info=True)
+            return
+        if voice is not None:
+            floor.take(voice, self._now())
+
+    def _floor_turn_started(self) -> None:
+        """A turn started: nobody holding the floor (and no answer on its way), its voice takes it."""
+        floor = self.floor
+        if floor is None:
+            return
+        floor.start_turn()
+        self._partial, self._busy_end_at = "", None
+        if not floor.held and not self._answering():
+            floor.begin(self._now())
+
+    def _floor_ignores(self, text: str) -> bool:
+        """At the end of a turn: True when it is someone else talking while LittleBot answers the floor holder (it
+        is left out). An empty turn from whoever was learned as the holder frees the floor again."""
+        floor = self.floor
+        if floor is None:
+            return False
+        now = self._now()
+        if not text:
+            if not floor.answered and not self._answering() and floor.learning:
+                floor.release("no words")
+            return False
+        if not floor.held:
+            floor.finish_learning_now(now)  # a short turn ("hi"): learned from what there was
+            return False
+        answering = floor.answered or self._answering() or getattr(self.audio, "speaking", False)
+        if not answering or floor.turn_is_holders():
+            return False
+        log.info("assistant: %d words from someone else while it answers the one who asked; left out",
+                 len(text.split()))
+        if self.cfg.log_words:
+            log.info("assistant: left out %r", text[:200])
+        if not self._answering() and not getattr(self.audio, "speaking", False):
+            self._set_phase("listening")
+        return True
+
+    def _floor_turn_end(self) -> None:
+        """A busy room: the floor holder's voice stopped (a pause) while others go on talking, so speech-to-text,
+        which waits for the room to go quiet, would never end their turn. It ends now."""
+        floor = self.floor
+        if floor is None or not floor.held or self._busy_end_at is not None or self.stt is None:
+            return
+        began, words_at = self._hearing_since, self._words_at
+        if began is None or words_at is None or floor.last_own is None or floor.last_own < began - 0.5:
+            return  # no turn of theirs with words being heard
+        now = self._now()
+        if not floor.others_talking(now):
+            return  # a quiet room: speech-to-text's own end of turn is better (it knows when a sentence is done)
+        base = float(getattr(self.cfg, "busy_end_of_turn_ms", 800))
+        need = pause_needed_ms(self._partial, base) / 1000.0
+        if floor.holder is not None and floor.holder.child_like:
+            need *= CHILD_PAUSE
+        quiet = floor.holder_quiet_s(now)
+        if quiet < need:
+            return
+        self._busy_end_at = now
+        log.info("assistant: their voice stopped %d ms ago, others still talking: their turn ends now",
+                 int(quiet * 1000))
+        self._spawn(self.stt.finish())
+
+    def _floor_check(self, now: float) -> None:
+        """The round is over once its answer was said completely (or the holder went quiet with nothing to answer):
+        anyone may take the floor."""
+        floor = self.floor
+        if floor is None or not (floor.held or floor.learning):
+            return
+        audio = self.audio
+        busy = self._answering() or bool(self._unsaid) or self._saying or self._held is not None or \
+            getattr(audio, "speaking", False) or getattr(audio, "interrupted", False)
+        if busy:
+            return
+        if floor.answered:
+            floor.release("its answer was said")
+        elif self._hearing_since is None and floor.holder_quiet_s(now) > FLOOR_IDLE_S:
+            floor.release("they said nothing more")
+        else:
+            return
+        if self._hearing_since is not None:  # someone is talking already: their voice takes the floor
+            floor.start_turn()
+            floor.begin(now)
+
+    def _floor_band(self) -> tuple[float, float] | None:
+        """The floor holder's pitch band, for the barge-in detector (None: nobody's, its own grown-up rule)."""
+        floor = self.floor
+        holder = floor.holder if floor is not None else None
+        return holder.band() if holder is not None else None
+
+    async def _floor_same_voice(self, samples: np.ndarray, rate: int) -> bool | None:
+        """Is the voice talking over LittleBot the floor holder's? By voiceprint (voice recognition on), else None."""
+        floor = self.floor
+        voices = self._voices()
+        if floor is None or voices is None or floor.holder is None or floor.holder.voiceprint is None:
+            return None
+        heard = await voices.analyse(samples, rate, min_speech_s=0.6)
+        return floor.same_voice(getattr(heard, "voiceprint", None))
+
     # ------------------------------------------------------------ barge-in
     def _setup_barge_in(self) -> None:
         setup = getattr(self.audio, "setup_barge_in", None)
@@ -1385,8 +1534,16 @@ class VoiceSession:
             except Exception:  # noqa: BLE001 - stop words are optional
                 log.debug("assistant: no stop words", exc_info=True)
         hooks["voice_said"] = lambda: " ".join((self._voice.heard if self._voice is not None else [])[-2:])
-        with contextlib.suppress(TypeError):
+        if self.floor is not None:  # only the voice it is answering talks over it (floor.py)
+            hooks["floor_band"] = self._floor_band
+            hooks["same_voice"] = self._floor_same_voice
+        try:
             setup(**hooks)
+        except TypeError:  # call audio without the floor's hooks (an older stand-in)
+            hooks.pop("floor_band", None)
+            hooks.pop("same_voice", None)
+            with contextlib.suppress(TypeError):
+                setup(**hooks)
 
     def _barge_in_changed(self, what: str, info: dict[str, Any]) -> None:
         if self._ended.is_set():
