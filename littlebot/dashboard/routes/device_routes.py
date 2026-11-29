@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,6 +14,64 @@ from littlebot.dashboard.models import AudioSettingsBody, FaceSimBody, MicTestBo
 from littlebot.dashboard.scrub import scrub
 
 router = APIRouter(prefix="/api", tags=["devices"])
+
+
+def _bound(field: str, attr: str, default: float) -> float:
+    """``ge`` / ``le`` of an AudioSettingsBody field, so the browser's sliders match what PUT accepts."""
+    for m in AudioSettingsBody.model_fields[field].metadata:
+        v = getattr(m, attr, None)
+        if isinstance(v, (int, float)):
+            return float(v)
+    return default
+
+
+INPUT_GAIN_MIN = _bound("input_gain", "ge", 0.5)
+INPUT_GAIN_MAX = _bound("input_gain", "le", 4.0)
+
+
+def _num(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def sound_view(ctx: Any, audio_status: Any = None) -> dict[str, Any]:
+    """Speaker volume + microphone gain / level for the dashboard's top bar (part of every status poll).
+
+    Cheap: settings and attributes only (``audio_status`` is the audio service's status the poll already
+    has). ``mic_level`` is the RMS of the last chunk the microphone heard; it is only fresh while the robot
+    is listening (the microphone is closed otherwise) and is ``None`` when the audio service has none."""
+    audio = ctx.audio
+    s = ctx.settings
+    st = audio_status if isinstance(audio_status, dict) else {}
+    max_volume = _num(ctx.config.audio.speaker.max_volume)
+    max_volume = 1.0 if max_volume is None else max(0.0, min(1.0, max_volume))
+    volume = _num(st.get("volume"))
+    if volume is None:
+        volume = _num(s.get("audio.volume"))
+    volume = max(0.0, min(max_volume, volume if volume is not None else 0.0))
+    gain = _num(getattr(audio, "input_gain", None)) if audio is not None else None
+    if gain is None:
+        gain = _num(s.get("audio.input_gain"))
+    if gain is None:
+        gain = _num(getattr(ctx.config.audio.microphone, "input_gain", None)) or 1.0
+    level = _num(getattr(audio, "mic_level", None)) if audio is not None else None
+    try:
+        mic_enabled = bool(ctx.privacy.microphone_enabled)
+    except Exception:  # noqa: BLE001 - status never raises
+        mic_enabled = False
+    return {
+        "available": audio is not None,
+        "volume": round(volume, 3),
+        "max_volume": round(max_volume, 3),
+        "muted": volume <= 0.0,
+        "input_gain": round(gain, 3),
+        "input_gain_min": INPUT_GAIN_MIN,
+        "input_gain_max": INPUT_GAIN_MAX,
+        "mic_enabled": mic_enabled,
+        "mic_level": round(max(0.0, min(1.0, level)), 4) if level is not None and mic_enabled else None,
+        "listening": bool(st.get("listening")) and mic_enabled,
+    }
 
 
 # ----------------------------------------------------------------- audio
@@ -42,15 +101,27 @@ async def audio_devices(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
 async def audio_settings(body: AudioSettingsBody, dash: DashState = Depends(get_dash)) -> dict[str, Any]:
     s = dash.ctx.settings
     out: dict[str, Any] = {}
+    audio = dash.ctx.audio
     if body.volume is not None:
-        audio = dash.ctx.audio
-        applied = audio.set_volume(body.volume) if audio is not None else body.volume
+        max_volume = float(dash.ctx.config.audio.speaker.max_volume)
+        applied = audio.set_volume(body.volume) if audio is not None else min(body.volume, max_volume)
         out["volume"] = s.set("audio.volume", float(applied), source="dashboard")
     if body.tts_rate is not None:
         out["tts_rate"] = s.set("audio.tts_rate", float(body.tts_rate), source="dashboard")
     if body.input_gain is not None:
         out["input_gain"] = s.set("audio.input_gain", float(body.input_gain), source="dashboard")
-    return {"ok": True, "settings": out}
+    status = _status_of(audio)
+    return {"ok": True, "settings": out, "sound": sound_view(dash.ctx, status)}
+
+
+def _status_of(audio: Any) -> dict[str, Any] | None:
+    if audio is None:
+        return None
+    try:
+        st = audio.status()
+    except Exception:  # noqa: BLE001
+        return None
+    return st if isinstance(st, dict) else None
 
 
 @router.post("/audio/test-speaker")

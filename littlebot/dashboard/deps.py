@@ -263,6 +263,13 @@ class DashState:
             from littlebot.dashboard.routes.power_routes import power_view  # noqa: PLC0415
 
             out["power"] = power_view(ctx)
+        from littlebot.dashboard.routes.device_routes import sound_view  # noqa: PLC0415
+
+        try:  # the top bar's volume / microphone chips
+            out["sound"] = sound_view(ctx, out.get("audio"))
+        except Exception:  # noqa: BLE001 - one part must never break the whole poll
+            log.exception("sound status failed")
+            out["sound"] = {"available": False}
         out["alerts"] = self.alerts()
         out["server_time"] = time.time()
         return out
