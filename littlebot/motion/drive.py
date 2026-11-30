@@ -1,7 +1,6 @@
-"""Drive base for the wheels phase: a protocol, a simulated base and a placeholder motor-HAT driver.
+"""Drive base for the wheels: a protocol, a simulated base and v5's RP2040 base driver.
 
-Nothing calls this yet (no tool, no activity): it is ready for when wheels are fitted. See
-docs/MOVEMENT.md ("Wheels") for how to wire it to a tool later.
+Used by the dashboard's Camera & drive page and the voice (skills/wheels.py); see docs/MOVEMENT.md ("Wheels").
 
 Layers (like the servos: planning + safety on top of a dumb output stage)
 -------------------------------------------------------------------------
@@ -12,7 +11,7 @@ Layers (like the servos: planning + safety on top of a dumb output stage)
                      ``motion.drive`` events. One asyncio control task runs only while moving.
 * ``WheelDriver``  - the output stage: ``set_velocity(linear_mps, angular_dps)``, ``stop()``,
                      ``close()``, ``describe()``, ``physical``. ``SimulatedWheels`` does no I/O;
-                     ``MotorHatWheels`` is the placeholder for the real motor HAT (TODO list in it).
+                     ``RP2040Wheels`` drives v5's base over the shared ``RP2040Link``.
 * ``MockDrive``    - ``Drive`` on ``SimulatedWheels``: the pose is simulated.
 
 Safety rules

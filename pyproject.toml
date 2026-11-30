@@ -29,7 +29,7 @@ dependencies = [
 vision = ["opencv-python-headless>=4.8,<5"]  # 5.x dropped the bundled Haar detector (our no-download fallback)
 # Real microphone / speaker access via PortAudio (needs the libportaudio2 system package).
 audio = ["sounddevice>=0.4.6"]
-# PCA9685 servo controller over I2C (Raspberry Pi only; physical motion is disabled by default).
+# The UPS HAT's battery gauge over I2C (Raspberry Pi only).
 pi = ["smbus2>=0.4"]
 # Finding a paired Android phone on the Wi-Fi for mirroring (littlebot/mirror/adb.py): Debian's adb has no mDNS.
 # Pure Python; without it Android mirroring only finds a phone adb is already connected to.

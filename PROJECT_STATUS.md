@@ -36,7 +36,7 @@ checked through rendered screenshots.
 | 12 | Eyes follow a detected face | ✅ (simulated faces) | Simulated faces flow through the real vision tracker → behaviours → face gaze (with correct mirroring). Real camera ⛔. |
 | 13 | Mock AI conversation without keys | ✅ | Mock provider, push-to-talk with simulated mic, state transitions LISTENING→THINKING→SPEAKING→IDLE. |
 | 14 | Real AI providers configurable | 🧪 / ⛔ | Anthropic (Messages API, `claude-haiku-5-5`) and OpenAI adapters tested with `httpx.MockTransport` (success, 401, 429, 5xx, timeouts). No API keys here. |
-| 15 | Simulated head and arm movements | ✅ | Register-level PCA9685 mock, gestures, simulator side panel + dashboard SVG. |
+| 15 | Simulated head and arm movements | ✅ | Simulated servos, gestures, simulator side panel + dashboard controls. |
 | 16 | Emergency stop in simulation | ✅ | Keyboard E, dashboard, API; latched until reset; integration-tested. |
 | 17 | Missing devices don't crash the app | ✅ | Real backends with no devices degrade to "unavailable"/simulated; robot keeps working (`test_missing_real_devices_degrade_without_crashing`). |
 | 18 | Automated tests pass | ✅ | 2,562 passed, 2 skipped, 0 failed (see below). |
@@ -55,7 +55,7 @@ checked through rendered screenshots.
 | Vision (`littlebot/vision`) | 🧪 | Detector on sample photos, tracker + presence hysteresis, mirroring, reconnect, privacy release, pause during video, reduced rate while asleep | USB UVC camera, Pi CPU, mirror direction on the assembled robot, gestures (experimental) |
 | Media (`littlebot/media`) | 🧪 / ⛔ | Allowlist parsing, age gate, session/daily limits, official IFrame player page with stubbed YT, kiosk/desktop backends, Chromium cleanup | Real playback (blocked from sandbox), Pi 5 4 GB memory/CPU with Chromium |
 | Brain (`littlebot/brain`, `safety/content.py`) | ✅ (mock) / 🧪 (cloud) | Mock conversations, code-enforced reply validation, PII scrubbing, rate/budget limits, provider gating by age/privacy/offline | Real Anthropic/OpenAI calls (needs a paid API key) |
-| Motion (`littlebot/motion`) | 🧪 | Datasheet-exact PCA9685 register emulation, limits, eased interpolation, gestures, latched e-stop, two-key arming | PCA9685 + MG90S servos, calibration, mechanical safety (**physical motion disabled**) |
+| Motion (`littlebot/motion`) | 🧪 | Limits, eased interpolation, gestures, latched e-stop, two-key arming, the RP2040 base link (wheels + servos) | MG90S servos on the RP2040 base, their ranges, mechanical safety (**physical motion disabled**) |
 | Pi deployment (`scripts/`, `docs/`) | 🛠️ | Shell scripts `bash -n` + shellcheck clean, systemd units verified with `systemd-analyze`, installer dry run, diagnose/perf tools run here | Everything on the actual Pi 5 |
 
 ## Test suite

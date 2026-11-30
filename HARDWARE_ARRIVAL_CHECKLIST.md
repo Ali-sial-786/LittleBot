@@ -7,8 +7,7 @@ into the next development session.
 
 Guides: [docs/PI_SETUP.md](docs/PI_SETUP.md) · [docs/DISPLAY_SETUP.md](docs/DISPLAY_SETUP.md) ·
 [docs/POWER.md](docs/POWER.md) · [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) ·
-[docs/PERFORMANCE.md](docs/PERFORMANCE.md) · [docs/MOTION_SAFETY.md](docs/MOTION_SAFETY.md) (servos;
-calibration format `config/calibration.example.yaml`)
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) · [docs/MOTION_SAFETY.md](docs/MOTION_SAFETY.md) (wheels and servos)
 
 **Ground rules:** power off before plugging anything into the GPIO header · official
 27 W PSU for all bring-up · servos stay disconnected until phase 12 · keep small parts
@@ -159,18 +158,12 @@ calibration format `config/calibration.example.yaml`)
 
 - [ ] Read [docs/MOTION_SAFETY.md](docs/MOTION_SAFETY.md) completely; work through its
       verification checklist parts A-E alongside the steps below
-- [ ] Separate regulated 5-6 V >= 3 A servo supply with an easy-to-reach switch; PCA9685
-      V+ from it, VCC from Pi 3.3 V, **common ground** (POWER.md §5); never from the Pi's 5 V
-- [ ] `scripts/install_pi.sh --enable-i2c`, reboot;
-      `.venv/bin/python scripts/diagnose.py --section i2c --i2c-scan` -> PCA9685 at 0x40
-- [ ] Checklist parts A-C done -> in `config/local.yaml`: `motion.physical_enabled: true`
-      with `motion.backend` **still `mock`** (diagnose.py now says "calibration pending")
-- [ ] Practise first: `.venv/bin/python scripts/calibrate_servos.py --simulate`; then calibrate
-      each joint on hardware as MOTION_SAFETY.md section 5 describes (servo horns detached
-      for the first test). It writes `config/calibration.yaml` (format reference:
-      `config/calibration.example.yaml`)
-- [ ] diagnose.py: `motion_safety` reports "calibration valid; motion still simulated"
-- [ ] Only after checklist part D: `motion.backend: pca9685`; diagnose.py must not FAIL
+- [ ] Servos wired to the RP2040 base (GP14 head, GP15 left arm, GP16 right arm) and its 5 V, as
+      `hardware/enclosure_v5/WIRING.md` shows; never from the Pi's 5 V
+- [ ] `python3 scripts/base_test.py ping` answers; `base_test.py center` with the horns off, then fit them
+- [ ] Each joint's range found and set in `config/local.yaml` as MOTION_SAFETY.md section 6 describes
+- [ ] Only after checklist part D: `motion.servo_output: rp2040` (with `motion.physical_enabled: true`);
+      diagnose.py must not FAIL
       `motion_safety`; a parent arms motion in the dashboard after each start
 - [ ] Re-do the pinch-point and stability checks with the arms/head moving
 
@@ -199,4 +192,4 @@ Remove anything private (Wi-Fi names are not in these outputs; API keys never ar
 11. Physical notes: how the 7" screen is mounted, enclosure temperature, anything that did not fit,
     and the answers you wrote in the blanks above
 12. Servos (phase 13 only): `.venv/bin/python scripts/diagnose.py --section config --section i2c --i2c-scan --json`
-    and the `scripts/calibrate_servos.py` output (`config/calibration.yaml` contains no secrets)
+    and the `motion.servos` ranges you set in `config/local.yaml`

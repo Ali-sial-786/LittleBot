@@ -11,8 +11,7 @@ with its 7" HDMI touch screen (1024x600), USB camera, USB microphone and USB spe
 
 Related guides: [DISPLAY_SETUP.md](DISPLAY_SETUP.md) (screen and touch),
 [POWER.md](POWER.md) (power supply and power bank), [TROUBLESHOOTING.md](TROUBLESHOOTING.md),
-[PERFORMANCE.md](PERFORMANCE.md), and [MOTION_SAFETY.md](MOTION_SAFETY.md) (servos, calibration;
-format reference `config/calibration.example.yaml`).
+[PERFORMANCE.md](PERFORMANCE.md), and [MOTION_SAFETY.md](MOTION_SAFETY.md) (wheels and servos).
 
 ---
 
@@ -235,11 +234,9 @@ Typical edits after running the check scripts:
   device list (more robust than an index, which can change when USB devices move).
 - `camera.device`: `auto` normally finds the USB camera; set an index/path if not.
 - `audio.speaker.max_volume`: lower it if the speaker is loud at close range.
-- Keep `motion.physical_enabled: false` and `motion.backend: mock` - servos come last and
-  follow [MOTION_SAFETY.md](MOTION_SAFETY.md): calibration with `scripts/calibrate_servos.py`
-  runs with `physical_enabled: true` while `backend` is still `mock`, writes
-  `config/calibration.yaml` (format: `config/calibration.example.yaml`), and only then
-  `backend: pca9685`.
+- Keep `motion.physical_enabled: false` and `motion.servo_output: "off"` - the motors come last and
+  follow [MOTION_SAFETY.md](MOTION_SAFETY.md): the wheels need `physical_enabled: true`, the servos also
+  `servo_output: rp2040`, and a parent arms them on the dashboard after every start.
 
 API keys (only if you will use cloud AI) go into `.env`, never into YAML. Cloud AI
 stays off until a parent enables it in the dashboard, even with a key present.

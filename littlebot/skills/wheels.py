@@ -23,7 +23,7 @@ DEFAULT_TURN_DEG = 90.0  # "turn left" with no angle
 
 # Why a move can't start, in words for the voice (Drive's refusal reasons).
 REFUSED = (
-    ("not armed", "my wheels are locked: a grown-up unlocks them on the dashboard (Motion page, arm the motors)."),
+    ("not armed", "my wheels are locked: a grown-up unlocks them on the dashboard (Camera & drive page, arm the motors)."),
     ("emergency stop", "the emergency stop is on: a grown-up resets it on the dashboard."),
     ("disabled", "my wheels are switched off in the settings (motion.drive.enabled)."),
     ("physical motion is switched off", "my wheels are switched off in the settings (motion.physical_enabled)."),
