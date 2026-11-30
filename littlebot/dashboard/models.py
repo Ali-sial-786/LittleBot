@@ -311,18 +311,11 @@ class PersonUpdateBody(Body):
 
 # ----------------------------------------------------------------- AI
 class AISettingsBody(Body):
-    enabled: bool | None = None
-    provider: Literal["mock", "anthropic", "openai", "chatgpt"] | None = None
-    max_words: int | None = Field(default=None, ge=3, le=150)
-    max_requests_per_hour: int | None = Field(default=None, ge=0, le=600)
-    max_requests_per_day: int | None = Field(default=None, ge=0, le=5000)
-    daily_budget_usd: float | None = Field(default=None, ge=0.0, le=20.0)
+    """The AI choices the voices share (the Assistant page's "What the AI may know" card)."""
+
+    enabled: bool | None = None  # the cloud speech voice for activities' spoken lines (audio/service.py)
+    max_words: int | None = Field(default=None, ge=3, le=150)  # the longest answer for a child
     share_child_name: bool | None = None  # send the nickname to the cloud AI (opt-in)
-    share_interests: bool | None = None  # send favourite animals / interests to the cloud AI (opt-in)
-
-
-class ProviderTestBody(Body):
-    provider: Literal["mock", "anthropic", "openai", "chatgpt"]
 
 
 # ----------------------------------------------------------------- privacy
@@ -412,8 +405,7 @@ class VisionSettingsBody(Body):
 
 class SpeechSimBody(Body):
     text: str = Field(min_length=1, max_length=200)
-    route: Literal["auto", "brain", "microphone"] = "auto"
-    speak: bool = True
+    route: Literal["auto", "microphone"] = "auto"  # always the microphone (the old conversation route is gone)
 
     @field_validator("text")
     @classmethod

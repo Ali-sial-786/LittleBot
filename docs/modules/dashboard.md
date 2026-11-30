@@ -26,9 +26,9 @@ is explicitly enabled. Parent-facing instructions: [DASHBOARD_GUIDE.md](../DASHB
   tests: every action has a context-only fallback, e.g. STOP publishes `system.stop_all`,
   cancels motion, stops audio / activity / media, preempts leases and forces `IDLE`).
 * Subsystems are used **only** through `core/interfaces.py` protocols. Any of
-  `ctx.face/audio/vision/motion/media/brain/activities` may be `None`: status shows
+  `ctx.face/audio/vision/motion/media/activities` may be `None`: status shows
   `{"status": "unavailable"}`, actions answer `503` with a friendly message.
-* Optional duck-typed extras: `activities.clear_history()`, `brain.clear_history()`,
+* Optional duck-typed extras: `activities.clear_history()`, `assistant.history.clear()`,
   `media.update_item(id, title=, enabled=)` (rename / allow; otherwise rename = remove + re-add),
   `media.reorder_items(ids)`, and for the Camera page `vision.live_view_frame()` /
   `stop_live_view()` / `watching()` (`littlebot/vision/service.py`; without them the page says
@@ -37,7 +37,7 @@ is explicitly enabled. Parent-facing instructions: [DASHBOARD_GUIDE.md](../DASHB
   as-is at `/player*` **without parent auth** (the player checks its own kiosk token) and
   keeps its own CSP / frame headers (the dashboard only adds `nosniff` + `Referrer-Policy`
   when missing).
-* Bus: the dashboard subscribes to `brain.status` (status `attention` -> parent alert) and
+* Bus: the dashboard subscribes to `brain.status` (status `attention` -> parent alert; the AI voice and GPT-Live publish it) and
   `system.error` (-> warning alert), and to `system.stop_all` to cancel its own background
   tasks (face demo, gestures). It publishes only `system.stop_all` (STOP fallback) and, from
   the simulator when no vision module exists, `vision.faces` / `vision.person_present` /
@@ -183,11 +183,8 @@ same origin) or, failing that, `["url"]` with a localhost host rewritten to the 
 
 | Method | Path | Body | Calls |
 |---|---|---|---|
-| GET | `/api/ai` | | settings `ai.*`, `keys.has_*_key`, models, `brain.status()`, `brain.providers()`, age policy, privacy |
-| PUT | `/api/ai/settings` | `{enabled?, provider? ∈ mock\|anthropic\|openai\|chatgpt, max_words 3..150?, max_requests_per_hour 0..600?, max_requests_per_day 0..5000?, daily_budget_usd 0..20?, share_child_name?, share_interests?}` | enabling in offline mode -> 403 |
-| GET | `/api/ai/providers` | | `brain.providers()` |
-| POST | `/api/ai/test` | `{provider}` | `brain.test_provider()`; cloud provider while privacy cloud is off -> 403 |
-| POST | `/api/ai/push-to-talk` | | `await brain.converse_once()` (45 s timeout -> 504); buttons on the AI and Simulator pages |
+| GET | `/api/ai` | | settings `ai.enabled` / `ai.max_words` / `ai.share_child_name`, `keys.has_*_key`, `usage` (the AI voice's brain requests today and its cap), age policy, privacy |
+| PUT | `/api/ai/settings` | `{enabled?, max_words 3..150?, share_child_name?}` | the Assistant page's "What the AI may know" card; enabling in offline mode -> 403 |
 
 ### ChatGPT sign-in and live voice ([CHATGPT.md](../CHATGPT.md))
 
@@ -208,7 +205,7 @@ Responses carry `{account: {signed_in, email (masked), plan, pending: {user_code
 |---|---|---|---|
 | GET | `/api/privacy` | | `privacy.snapshot()` + `stores_audio`, `stores_transcripts`, `history_clearable` |
 | PUT | `/api/privacy` | `{camera_enabled?, microphone_enabled?, cloud_enabled?, record_history?}` | `privacy.set(**flags)` (publishes `privacy.changed`); cloud in offline mode -> 403 |
-| POST | `/api/privacy/clear-history` | | `activities.clear_history()`, `brain.clear_history()` if present |
+| POST | `/api/privacy/clear-history` | | `activities.clear_history()`, the AI voice's in-memory history (`assistant.history.clear()`) if present |
 | POST | `/api/privacy/stop-interactions` | | same as STOP (`source="privacy"`) |
 
 ### Camera (live view)
@@ -283,7 +280,7 @@ buttons, neutral, gestures).
 
 | Method | Path | Body | Calls |
 |---|---|---|---|
-| POST | `/api/sim/speech` | `{text <= 200, route: auto\|brain\|microphone, speak}` | `auto`: microphone (`audio.inject_utterance`) while an activity runs or audio is listening, else `brain.handle_utterance(text, source="simulated", speak=)` |
+| POST | `/api/sim/speech` | `{text <= 200, route?: auto\|microphone}` | always the microphone (`audio.inject_utterance`): an activity that is listening hears it. The old conversation route is gone |
 | POST | `/api/sim/caregiver` | `{response, prompt_id?}` | `activities.respond()`; 409 if nothing waiting |
 | POST | `/api/sim/camera` | `{event: face\|no_face\|person_left, x, y, size}` | `x, y` = where the child is *as seen facing LittleBot* (screen coordinates, like gaze); calls `vision.simulate_face(1 - x, y, size)` (camera-image coordinates are mirrored) or `simulate_no_face()` (`person_left` follows after the vision module's ~3 s hysteresis); bus events when there is no vision module |
 
@@ -305,7 +302,7 @@ buttons, neutral, gestures).
 
 ## Tests
 
-`tests/dashboard/` (fakes in `dashboard_fakes.py`: activities, media, brain, vision, robot
+`tests/dashboard/` (fakes in `dashboard_fakes.py`: activities, media, vision, robot
 facade; face/audio/motion fakes from `littlebot.testing`):
 
 * `test_dashboard_auth.py` - setup code flow, login, rate limits, sessions (expiry, logout,

@@ -101,7 +101,7 @@ def test_offline_mode_forces_cloud_off_and_ignores_keys():
     cfg = load_config("offline", environ={"OPENAI_API_KEY": "sk-x"}, use_dotenv=False, include_local=False,
                       overrides={"privacy": {"cloud_enabled": True}, "ai": {"provider": "openai"}})
     assert cfg.privacy.cloud_enabled is False
-    assert cfg.ai.provider == "mock"
+    assert not hasattr(cfg.ai, "provider")  # the old voice's ai.provider is ignored, not an error
     assert cfg.openai_api_key is None
 
 

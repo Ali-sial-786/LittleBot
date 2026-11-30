@@ -18,7 +18,7 @@ from littlebot.core.clock import Clock
 from littlebot.core.config import LittleBotConfig, load_config
 from littlebot.core.events import EventBus
 from littlebot.core.interfaces import (
-    ActivityAPI, AudioAPI, BrainAPI, FaceAPI, MediaAPI, MotionAPI, SystemMonitorAPI, VisionAPI,
+    ActivityAPI, AudioAPI, FaceAPI, MediaAPI, MotionAPI, SystemMonitorAPI, VisionAPI,
 )
 from littlebot.core.runtime import AsyncRuntime
 from littlebot.core.settings import Settings, build_defaults, link_config
@@ -45,7 +45,6 @@ class RobotContext:
     vision: VisionAPI | None = None
     motion: MotionAPI | None = None
     media: MediaAPI | None = None
-    brain: BrainAPI | None = None
     activities: ActivityAPI | None = None
     games: Any = None  # on-screen games (littlebot.games.service.GamesService)
     screens: Any = None  # info cards over the face (littlebot.screens.service.ScreenService)

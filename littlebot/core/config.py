@@ -289,41 +289,17 @@ class WakeConfig(_Section):
 
 
 class AIConfig(_Section):
-    provider: Literal["mock", "anthropic", "openai", "chatgpt"] = "mock"
-    anthropic_model: str = "claude-haiku-5-5"
-    openai_model: str = "gpt-4o-mini"
-    timeout_seconds: float = 12.0
-    max_output_tokens: int = 120
-    max_words: int = 60  # validated after generation, independent of the prompt (two to four sentences)
-    max_requests_per_hour: int = 60
-    max_requests_per_day: int = 200
-    daily_budget_usd: float = 0.50
-    min_age_months_for_cloud: int = 0  # below this, scripted responses only (0: any age, the parent decides)
-    store_transcripts: bool = False
+    """The family's AI choices shared by the voices (the assistant, GPT-Live) and the cloud speech voice. The old
+    push-to-talk voice's own keys (``RETIRED_AI_KEYS``) are ignored with a log note when a config still sets them."""
+
+    # The longest answer for a child (the assistant's prompt; safety/policy.py max_reply_words).
+    max_words: int = 60
+    min_age_months_for_cloud: int = 0  # below this the cloud brain and cloud voice stay off (0: any age)
     # Who made LittleBot, told to the AI so it knows (littlebot/brain/identity.py); None: not said.
     creator: str | None = Field(default=None, max_length=40)
     creator_relation: str | None = Field(default=None, max_length=60)  # e.g. "the little one's dad"
-    # --- brain module extensions (see docs/modules/brain.md) ---
-    # Anthropic request tuning. Current Claude models think adaptively by default and
-    # thinking tokens count toward max_tokens, so we ask for low effort and add headroom.
-    anthropic_effort: Literal["low", "medium", "high"] | None = "low"
-    anthropic_thinking: Literal["adaptive", "disabled"] = "adaptive"  # "disabled": Haiku 5.5 only
-    thinking_headroom_tokens: int = 400
-    anthropic_base_url: str = "https://api.anthropic.com"
-    openai_base_url: str = "https://api.openai.com/v1"
-    # Estimated USD per million tokens {model: [input, output]}; overrides the built-in table.
-    price_per_mtok: dict[str, tuple[float, float]] = Field(default_factory=dict)
-    # Tiny in-memory conversation context (never persisted unless store_transcripts).
-    context_turns: int = 3
-    context_ttl_seconds: float = 120.0
-    max_input_chars: int = 300
-    listen_timeout_seconds: float = 8.0
-    say_didnt_hear: bool = True
-    # Reply to audio.utterance events that arrive while LittleBot is idle (not mid-activity).
-    reply_to_utterance_events: bool = True
     # The child's nickname (Settings -> profile) is told to the AI so it can use it; the parent can switch it off.
     share_child_name: bool = True
-    share_interests: bool = False
     # Safety-rule groups (littlebot/safety/content.py BLOCK_RULES) switched off for AI replies: the parent's
     # choice, [] = every rule on. The rules only stop what could harm a small child (e.g. "personal_info").
     relaxed_rules: list[str] = Field(default_factory=list)
@@ -513,6 +489,9 @@ class AssistantConfig(_Section):
     # think_harder: hard questions go to this model (adaptive thinking) while a short line plays. None: off.
     deep_model: str | None = "claude-sonnet-5-5"
     deep_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
+    # A brake on the cloud brain: at most this many requests a day (answers and backup cards; littlebot/assistant/
+    # care.py), then a short "my internet brain is resting until tomorrow". 0 = no cap.
+    max_requests_per_day: int = Field(default=1000, ge=0, le=100000)
     # Turn-taking without a streaming STT: quiet this long after speech ends the turn (shorter after a complete
     # sentence, longer after "and", "um" ...).
     end_of_turn_ms: int = Field(default=650, ge=200, le=3000)
@@ -1398,6 +1377,33 @@ def drop_retired_motion_keys(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "motion": fixed}
 
 
+# The old push-to-talk voice's settings (brain/conversation.py, removed when the AI voice became the only voice). A
+# config/local.yaml (or a LITTLEBOT__AI__... variable) that still sets one is not an error: it is ignored, with one
+# note in the log saying which.
+RETIRED_AI_KEYS = frozenset({
+    "provider", "anthropic_model", "openai_model", "timeout_seconds", "max_output_tokens", "max_requests_per_hour",
+    "max_requests_per_day", "daily_budget_usd", "store_transcripts", "anthropic_effort", "anthropic_thinking",
+    "thinking_headroom_tokens", "anthropic_base_url", "openai_base_url", "price_per_mtok", "context_turns",
+    "context_ttl_seconds", "max_input_chars", "listen_timeout_seconds", "say_didnt_hear", "reply_to_utterance_events",
+    "share_interests",
+})
+
+
+def drop_retired(data: dict[str, Any]) -> dict[str, Any]:
+    """``data`` without the retired ``ai.*`` keys (RETIRED_AI_KEYS), with a log note naming any it had."""
+    ai = data.get("ai") if isinstance(data, dict) else None
+    if not isinstance(ai, dict):
+        return data
+    old = sorted(k for k in ai if k in RETIRED_AI_KEYS)
+    if not old:
+        return data
+    logging.getLogger("littlebot.config").info(
+        "config: ignoring settings of the old push-to-talk voice, which was removed: %s. The AI voice "
+        "(assistant.*, claude.*) is used instead; remove them with scripts/set_config.py --unset to stop this note.",
+        ", ".join(f"ai.{k}" for k in old))
+    return {**data, "ai": {k: v for k, v in ai.items() if k not in RETIRED_AI_KEYS}}
+
+
 def load_config(
     mode: str | Mode | None = None,
     config_file: str | Path | None = None,
@@ -1433,7 +1439,7 @@ def load_config(
         data.pop(name, None)
     data = drop_retired_motion_keys(data)
 
-    cfg = LittleBotConfig.model_validate(data)
+    cfg = LittleBotConfig.model_validate(drop_retired(data))
     if chosen != Mode.OFFLINE:
         from littlebot.core import keys  # noqa: PLC0415 - it uses this module's file helpers
 
@@ -1448,5 +1454,4 @@ def load_config(
     if chosen == Mode.OFFLINE:
         # Offline demo: never touch the network, whatever the overrides say.
         cfg.privacy.cloud_enabled = False
-        cfg.ai.provider = "mock"
     return cfg

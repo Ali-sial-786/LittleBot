@@ -34,8 +34,8 @@ checked through rendered screenshots.
 | 10 | Test microphone and speaker | 🧪 / ⛔ | `scripts/check_audio.py`, dashboard Audio page tests; verified against a fake PortAudio and espeak-ng. No audio devices in this environment. |
 | 11 | Camera detects faces (webcam) | 🧪 / ⛔ | YuNet and Haar detect the face in OpenCV's sample photo; capture/reconnect paths tested with a fake camera driver. No webcam here. |
 | 12 | Eyes follow a detected face | ✅ (simulated faces) | Simulated faces flow through the real vision tracker → behaviours → face gaze (with correct mirroring). Real camera ⛔. |
-| 13 | Mock AI conversation without keys | ✅ | Mock provider, push-to-talk with simulated mic, state transitions LISTENING→THINKING→SPEAKING→IDLE. |
-| 14 | Real AI providers configurable | 🧪 / ⛔ | Anthropic (Messages API, `claude-haiku-5-5`) and OpenAI adapters tested with `httpx.MockTransport` (success, 401, 429, 5xx, timeouts). No API keys here. |
+| 13 | AI conversation | ✅ / 🧪 | The AI voice (`littlebot/assistant`) with scripted test providers: streaming sentences, safety checks, parent alerts, PII scrubbing, the daily cap. The old mock push-to-talk voice was removed (2026-11-29). |
+| 14 | Real AI providers configurable | 🧪 | Claude (`claude-haiku-5-5`, Haiku 4.5) with ChatGPT behind it (`littlebot/brain/text_model.py`); run on a laptop with real keys (`docs/CLAUDE.md`). |
 | 15 | Simulated head and arm movements | ✅ | Simulated servos, gestures, simulator side panel + dashboard controls. |
 | 16 | Emergency stop in simulation | ✅ | Keyboard E, dashboard, API; latched until reset; integration-tested. |
 | 17 | Missing devices don't crash the app | ✅ | Real backends with no devices degrade to "unavailable"/simulated; robot keeps working (`test_missing_real_devices_degrade_without_crashing`). |
@@ -54,7 +54,7 @@ checked through rendered screenshots.
 | Audio (`littlebot/audio`) | 🧪 | 20 synthesised gentle sound effects, melody synth, espeak-ng voice (real), half-duplex, volume ceiling, privacy, device fallback, OpenAI TTS/STT (mock transport) | USB speaker + mic on Pi (PipeWire/ALSA), VAD threshold, real STT (Vosk/OpenAI) |
 | Vision (`littlebot/vision`) | 🧪 | Detector on sample photos, tracker + presence hysteresis, mirroring, reconnect, privacy release, pause during video, reduced rate while asleep | USB UVC camera, Pi CPU, mirror direction on the assembled robot, gestures (experimental) |
 | Media (`littlebot/media`) | 🧪 / ⛔ | Allowlist parsing, age gate, session/daily limits, official IFrame player page with stubbed YT, kiosk/desktop backends, Chromium cleanup | Real playback (blocked from sandbox), Pi 5 4 GB memory/CPU with Chromium |
-| Brain (`littlebot/brain`, `safety/content.py`) | ✅ (mock) / 🧪 (cloud) | Mock conversations, code-enforced reply validation, PII scrubbing, rate/budget limits, provider gating by age/privacy/offline | Real Anthropic/OpenAI calls (needs a paid API key) |
+| AI voice + brain (`littlebot/assistant`, `littlebot/brain`, `safety/content.py`) | 🧪 | Code-enforced reply validation, PII scrubbing, parent alerts, daily cap, gating by age/privacy/offline (`assistant/care.py`) | Real calls on the robot (needs paid API keys) |
 | Motion (`littlebot/motion`) | 🧪 | Limits, eased interpolation, gestures, latched e-stop, two-key arming, the RP2040 base link (wheels + servos) | MG90S servos on the RP2040 base, their ranges, mechanical safety (**physical motion disabled**) |
 | Pi deployment (`scripts/`, `docs/`) | 🛠️ | Shell scripts `bash -n` + shellcheck clean, systemd units verified with `systemd-analyze`, installer dry run, diagnose/perf tools run here | Everything on the actual Pi 5 |
 
@@ -114,7 +114,7 @@ tunnels; rebinding pages never send "localhost"); LAN mode is plain HTTP (truste
 - **YouTube playback is unverified** (sandbox network blocked by YouTube). Chromium on the 4 GB Pi 5 should
   fit (it was expected to be tight on 2 GB); fallbacks are documented in `docs/YOUTUBE_ON_PI.md`.
 - **Speech recognition**: with default settings and no Vosk model or cloud key, real microphone speech
-  is detected but not transcribed (push-to-talk then says it didn't hear). Simulated speech always works.
+  is detected but not transcribed. Simulated speech (the Simulator page) always works.
 - **Gesture (wave) detection** is experimental and off by default.
 - **Display**: the 7" GeeekPi 1024×600 HDMI screen (Nov 2026, replacing the 3.5" MPI3508): cards and games
   draw at its 1024×600, the face at 546×320 scaled up. Its mode, USB touch and current draw are unverified on

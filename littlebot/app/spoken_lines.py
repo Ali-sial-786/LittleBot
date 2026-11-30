@@ -8,8 +8,7 @@ instead of text-to-speech. Sources:
   (the child's nickname, favourite animal...) and every item of the data lists they use
   (``littlebot.activities.lines``);
 * ``game:<id>`` - what the screen games say (``host.say``: the peekaboo animals' noises);
-* ``replies`` - the scripted chat replies and greetings (the offline conversation provider, for the
-  child's age now) and the fixed fallback / safety lines of the conversation;
+* ``replies`` - the safety check's fixed lines (a blocked reply, worrying words);
 * ``robot`` - the "test speech" phrase.
 
 Lines that can't be known in advance (an AI's answer, what the child said, a video title) are not
@@ -71,7 +70,8 @@ def collect(config: Any, settings: Any, *, library: Any = None, only: Iterable[s
     """The fixed lines, without repeats (by normalised text), activities for the child's age first.
 
     ``only``: activity ids and / or groups (``GROUPS``); unknown names raise ``KeyError``.
-    ``all_ages``: the scripted replies of every age, not just the child's age now.
+    ``all_ages``: no longer changes anything (it chose the old voice's scripted replies, removed with it);
+    kept so older callers still work.
     ``for_age``: only the activities that suit the child's age now (plus games, replies, robot)."""
     from littlebot.activities.engine import profile_values  # noqa: PLC0415
     from littlebot.activities.lines import spoken_lines  # noqa: PLC0415
@@ -146,14 +146,11 @@ def _game_lines() -> list[tuple[str, list[str]]]:
 
 
 def _reply_lines(config: Any, profile: dict[str, Any], age: int | None, robot_name: str, all_ages: bool) -> list[str]:
-    from littlebot.brain.conversation import DIDNT_HEAR, ERROR_FALLBACKS  # noqa: PLC0415
-    from littlebot.brain.providers.mock import MockProvider  # noqa: PLC0415
+    """The safety check's fixed lines (a blocked reply, worrying words). The old push-to-talk voice's scripted
+    replies and fallbacks went with it; the AI voice speaks with its own voice (littlebot/assistant)."""
     from littlebot.safety.content import fixed_lines  # noqa: PLC0415
 
-    favourites = [str(a) for a in profile.get("favourite_animals") or []]
-    mock = MockProvider(age_months=lambda: age, robot_name=robot_name, favourite_animals=lambda: favourites)
-    scripted = mock.scripted_lines(("baby", "toddler", "preschool") if all_ages else None)
-    return list(dict.fromkeys([*scripted, *DIDNT_HEAR, *ERROR_FALLBACKS, *fixed_lines()]))
+    return list(dict.fromkeys(fixed_lines()))
 
 
 def _robot_lines() -> list[str]:

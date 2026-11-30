@@ -17,7 +17,7 @@ What doesn't change:
 
 * the **live voice** is always GPT-Live;
 * **camera looks** ("what am I holding?") are always ChatGPT;
-* the typed / push-to-talk chat has its own setting (`ai.provider`, which can already be `anthropic`).
+* the AI voice ([ASSISTANT.md](ASSISTANT.md)) uses this same text model for its brain.
 
 > **Status.** Tested against Anthropic's real API from a laptop (with a real GPT-Live call, 2026-10-29),
 > **not yet on the robot**. Run `scripts/compare_text_models.py` (below) once the key is set to see it work

@@ -8,6 +8,11 @@ is heard by Vosk; LittleBot's own trained wake word model can listen next to it 
   finished → **one** Claude call that talks, uses LittleBot's tools, sets the face and puts a card on the screen →
   a natural streaming voice. It starts talking as soon as the first sentence is written.
 * **GPT-Live** (as before, `littlebot/chatgpt`): ChatGPT's own voice, which hands harder questions to a text model.
+  It is the assistant's fallback while the assistant's keys aren't set.
+
+The assistant is LittleBot's voice. The old built-in push-to-talk voice (the brain's conversation engine, the AI
+page's push-to-talk) was removed on 2026-11-29; its safety checks moved into the assistant (below, "Keeping the
+family safe"). SPACE on the robot's keyboard now starts the assistant like the wake word does.
 
 ## Why a new pipeline
 
@@ -122,6 +127,37 @@ brain is asked, and it says "Let me look." meanwhile. An answer you talked over 
   card holding the details. A sentence of the brain's own plan ("no tools needed, keep it brief") or about its card
   ("I'll put it on the screen") is never said, nor a second "Done, I've..." for an action it already announced.
 
+## Keeping the family safe
+
+`littlebot/assistant/care.py`, used by the brain on every question (moved from the old push-to-talk voice):
+
+* **Worrying words** ("help", "he swallowed a coin", "there's a fire", "a stranger said ..."): what was heard is
+  checked on the robot (`safety.content.classify_child_input`) before the brain is asked. The parents get the
+  dashboard alert "Your child may need you" with **only the category** (swallowed, emergency, stranger, hurt ...),
+  never the words. The brain is told it may be an emergency: calm "get a grown-up right now" for a child, clear
+  first-aid steps and "call emergency services" for a grown-up. If the brain fails, or answers nothing, LittleBot
+  says the gentle grown-up line itself instead of "sorry, try me again". No backup card is made for them.
+* **An answer that urges a grown-up about a hazard** ("Tell a grown-up right now!") alerts the parents the same way.
+* **Personal details stay on the robot**: phone numbers, e-mail and home addresses, long numbers, a school and
+  "my name is ..." are replaced by `[phone]`, `[address]` ... in the question and in the earlier exchanges before
+  they go to the cloud (also the camera's question and the backup card's). The child's nickname too, unless
+  "Share your child's nickname" is on (`ai.share_child_name`). Only the kinds removed are logged.
+* **Children talk to it too**: the prompt describes your child with their real age from the Child profile (and
+  their nickname when shared) and tells the brain that children may talk to it (yours as they grow, and visiting
+  children). When the words sound like a child's (simple words, the child's name, a who-is-talking note saying a
+  child), it answers simply, warmly and in at most `ai.max_words` words (60; "Longest answer to a child" on the
+  Assistant page), keeping grown-up topics for grown-ups.
+* **A minimum age** (`ai.min_age_months_for_cloud`, 0 = any age): under it the brain isn't asked and LittleBot
+  says its internet brain is switched off.
+* **A daily brake**: at most `assistant.max_requests_per_day` (1000) brain requests a day, answers and backup cards
+  together (0 = no cap). Then LittleBot says its internet brain is resting until tomorrow. The count (a number per
+  day, no words) shows on the Assistant page.
+* **"I didn't hear that"**: `care.DIDNT_HEAR` is ready for a turn that ends with no words, but the voice session
+  doesn't say it yet: a wake with no words is usually a false wake, so it stays quiet then.
+  The session's hook for it would be `VoiceSession._on_event`: on an `end_of_turn` with empty text after a real
+  voice (the microphone heard someone louder than `VOICE_RMS` for a while), say `care.DIDNT_HEAR` once and keep
+  listening.
+
 ## Who is talking
 
 Both are opt-in and run on the robot only (only a name reaches the brain, never a voiceprint or a picture):
@@ -206,6 +242,7 @@ ssh alisial3@littlebot.local "grep -a assistant.turn ~/LittleBot/data/logs/littl
 | `pronunciations` | `{Genghis: Jenghis}` | words the voice says wrong, respelled for it (whole words, any case); add your own, e.g. a name |
 | `follow_up_seconds` | `8` | listening after an answer without the wake word (0: one question per wake word) |
 | `deep_model` | `claude-sonnet-5-5` | think_harder's model (null: off) |
+| `max_requests_per_day` | `1000` | the brain's daily brake (answers and backup cards); 0 = no cap |
 | `barge_in` | `true` | talk over LittleBot to interrupt it |
 | `end_of_turn_ms` | `650` | without Deepgram: quiet this long ends your turn (shorter after a full sentence, longer after "and", "um") |
 | `first_speaker` | `true` | whoever spoke first is answered, in a busy room too (see "In a busy room") |
@@ -231,6 +268,11 @@ Change one with `scripts/set_config.py`, e.g.
 | `assistant: no voice for a sentence (...)` | every voice failed for one sentence (it was skipped) |
 | `assistant: the brain failed (timeout)` | no answer in time: LittleBot says sorry; check the internet |
 | `assistant: no speech-to-text is available; GPT-Live answers instead` | no key, no OpenAI key and no Vosk model |
+| `assistant: worrying words heard (category=...)` | the parents were alerted on the dashboard; the brain was told it may be an emergency |
+| `assistant: removed personal info before thinking: phone,email` | what kinds were taken out before the cloud (never the words) |
+| `assistant: the brain was not asked (too_young)` | the child is under `ai.min_age_months_for_cloud` |
+| `assistant: the brain's daily cap (1000 requests) is reached` | raise `assistant.max_requests_per_day`, or wait until tomorrow (4 am) |
+| `config: ignoring settings of the old push-to-talk voice ...` | `config/local.yaml` still has the old `ai.*` keys: harmless; remove them with `scripts/set_config.py --unset` |
 
-Code: `littlebot/assistant/` (service, session, agent, sentences, intents, voice_out, tts/, stt/),
+Code: `littlebot/assistant/` (service, session, agent, care, sentences, intents, voice_out, tts/, stt/),
 `littlebot/skills/`, `littlebot/games/voice/`. Tests: `tests/assistant/`, `tests/skills/`.

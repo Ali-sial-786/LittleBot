@@ -11,8 +11,6 @@ audio:
     provider: auto      # espeak-ng if installed, otherwise silent mock voice
   stt:
     provider: mock
-ai:
-  provider: mock
 privacy:
   cloud_enabled: false
 media:

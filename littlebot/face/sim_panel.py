@@ -168,9 +168,10 @@ class SimPanel:
         spk = _get(audio, "speaker", "status", default=audio.get("status", "-"))
         out.append(("mic", str(mic) + ("  (listening)" if audio.get("listening") else ""), self._health_color(mic)))
         out.append(("speaker", str(spk) + ("  (speaking)" if audio.get("speaking") else ""), self._health_color(spk)))
-        brain = s.get("brain") if isinstance(s.get("brain"), dict) else {}
-        provider = brain.get("active_provider") or brain.get("provider") or brain.get("status") or "-"
-        out.append(("brain", str(provider), TEXT))
+        voice = s.get("assistant") if isinstance(s.get("assistant"), dict) else {}
+        pipeline = {"assistant": "AI voice", "live": "GPT-Live"}.get(str(voice.get("pipeline")),
+                                                                     str(voice.get("status") or "-"))
+        out.append(("voice", pipeline + ("  (talking)" if voice.get("active") else ""), TEXT))
         sysd = s.get("system") if isinstance(s.get("system"), dict) else {}
         cpu, mem, temp = sysd.get("cpu_percent"), sysd.get("memory_mb"), sysd.get("temperature_c")
         parts = []

@@ -38,7 +38,7 @@ SUBSYSTEM_LABELS = {
     "vision": "The camera / vision system",
     "motion": "The motion system",
     "media": "The video player",
-    "brain": "The conversation system",
+    "assistant": "The AI voice",
     "activities": "The activities engine",
     "live": "Live voice",
 }
@@ -47,7 +47,7 @@ SUBSYSTEM_LABELS = {
 ALERT_TTL_SECONDS = 30 * 60
 
 # Subsystems included in the aggregated status, in display order.
-STATUS_SUBSYSTEMS = ("face", "audio", "vision", "motion", "media", "brain", "activities")
+STATUS_SUBSYSTEMS = ("face", "audio", "vision", "motion", "media", "activities")
 
 
 class DashState:
@@ -111,7 +111,7 @@ class DashState:
             category = str(event.get("detail") or "safety")[:40]
             self._add_alert("attention", "Live voice stopped",
                             f"LittleBot cut off the ChatGPT voice and ended the call because what it was saying broke "
-                            f"a safety rule ({category}). You can start a new conversation from the AI page.",
+                            f"a safety rule ({category}). You can start a new conversation from the Assistant page.",
                             f"live_safety:{category}")
         if event.get("status") == "attention":
             category = str(event.get("detail") or "safety")[:40]
