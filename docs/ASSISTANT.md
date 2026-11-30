@@ -178,6 +178,37 @@ Both are opt-in and run on the robot only (only a name reaches the brain, never 
 * **"Do you know who I am?"**: the brain takes a fresh look and puts the face and the voice together (`who_is_here`),
   and never guesses a name.
 
+### The people it knows: their own memories, and chatting
+
+Everyone on **Who's who** (dashboard → Profile) is someone LittleBot knows: the family and regular visitors, such
+as a nephew or niece who comes over often (`littlebot/assistant/people.py`). Tick **A child who talks to
+LittleBot** for a child (not for the little one of the profile, who doesn't talk yet). From a shell:
+`.venv/bin/python scripts/add_person.py Sam "Ali's nephew" --child`.
+
+* **Who it is**: by voice or face as above, or by saying so. "I'm Sam" from someone on the list counts at once,
+  also with voice recognition off, and it holds for the chat. A bare "Sam" in answer to "who's this?" works too
+  (the brain's `talking_with` tool). A child's voice it can't put a name to is asked who it is, once.
+* **Their own memories**: after a chat in which it recognised someone, one small model request reads who said what
+  and keeps what is worth remembering about the people on the list: lasting facts (age, school or daycare,
+  friends, favourite things) and what is going on in their life (a football game on Saturday, a loose tooth).
+  Each is a memory about that person in the Memory skill, on the robot. The next time they talk, the brain is
+  told what it remembers about them and when it was said ("3 days ago"), so it can ask how the game went.
+  Dashboard → Assistant → "What LittleBot remembers" lists every memory with a **Forget** button.
+  `people_memories: false` switches the keeping off (it then only keeps what it is asked to remember).
+* **Just chatting**: when someone it knows is only talking with it, not asking for something, it answers and then
+  asks one easy question to keep the chat going: about their day, school or daycare, friends, or something it
+  remembers. With a child it does this every time they are just talking, and it waits 15 s for their answer
+  (10 s for a grown-up); with a grown-up only when they are clearly in the mood to chat. After a request or a
+  factual question it still just answers.
+* **After a while away**: the first turns of a chat say when they last talked ("a week ago"), so it asks how they
+  have been.
+
+Privacy: nothing is kept from a chat in which nobody was recognised. The words go through the same scrub as any
+question (phone numbers, addresses, long numbers taken out) and the request obeys offline mode, the cloud switch,
+the minimum age and the daily cap. The model is told never to keep addresses, phone numbers, passwords, health or
+money worries, or anything said in confidence. Children are asked about their day, never for a full name, an
+address or where their school is.
+
 ## Skills (both pipelines)
 
 `littlebot/skills`: each skill adds tools and a note to the brain, and GPT-Live's hand-offs get the same tools.
@@ -248,6 +279,7 @@ ssh alisial3@littlebot.local "grep -a assistant.turn ~/LittleBot/data/logs/littl
 | `first_speaker` | `true` | whoever spoke first is answered, in a busy room too (see "In a busy room") |
 | `floor_level_db` | `12` | their voice: as loud as it was give or take this; people further away are someone else |
 | `busy_end_of_turn_ms` | `800` | busy room: their turn ends this long after their own voice stopped (x1.4 for a child) |
+| `people_memories` | `true` | after a chat with someone it recognised, keep what it learned about the people it knows (see "The people it knows") |
 | `history_turns` / `history_minutes` | `12` / `15` | earlier exchanges sent with each question (RAM only) |
 | `expressions` | `true` | the face follows the brain's mood tags |
 | `card_backup` | `true` | an answer with facts said without a card gets one made from its words (a cheap Haiku call, no wait) |

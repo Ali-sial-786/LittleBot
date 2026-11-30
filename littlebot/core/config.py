@@ -505,6 +505,10 @@ class AssistantConfig(_Section):
     # In a busy room their turn ends this long after THEIR voice stopped (longer after "and", "um"; x1.4 for a
     # child's voice: children pause more mid-sentence).
     busy_end_of_turn_ms: int = Field(default=800, ge=300, le=3000)
+    # Each person's own memories (littlebot/assistant/people.py): after a chat with someone it recognised (anyone
+    # on Who's who), one small model request picks out what is worth remembering about the people it knows, kept
+    # on the robot (the Assistant page lists them). False: only what it is asked to remember.
+    people_memories: bool = True
     # After an answer LittleBot keeps listening this long for a follow-up (no wake word needed), then the
     # session ends. 0: one question per wake word.
     follow_up_seconds: float = Field(default=8.0, ge=0.0, le=60.0)

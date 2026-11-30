@@ -144,9 +144,13 @@ function whosWho(app) {
   const name = h('input', { type: 'text', id: 'ww-name', maxlength: 30, autocomplete: 'off', placeholder: 'e.g. Ali' });
   const role = h('input', { type: 'text', id: 'ww-role', maxlength: 30, autocomplete: 'off', placeholder: 'e.g. dad, the baby' });
   const addBtn = h('button', { type: 'submit', class: 'btn primary' }, icon('plus'), h('span', { text: 'Add person' }));
+  // A child who talks to LittleBot (a nephew or niece who visits): it chats with them as with a child, asks about
+  // their day and remembers what they tell it (littlebot/assistant/people.py).
+  const child = h('input', { type: 'checkbox', id: 'ww-child' });
   const addForm = h('form', { class: 'form-grid two mt-2', novalidate: true },
     h('div', { class: 'field' }, h('label', { for: 'ww-name', text: 'Name' }), name),
-    h('div', { class: 'field' }, h('label', { for: 'ww-role', text: 'Who they are' }), role, h('span', { class: 'hint', text: 'A few words, for example "dad", "the baby" or "Amara\'s grandma".' })),
+    h('div', { class: 'field' }, h('label', { for: 'ww-role', text: 'Who they are' }), role, h('span', { class: 'hint', text: 'A few words, for example "dad", "the baby", "Amara\'s grandma" or "Ali\'s nephew".' })),
+    h('div', { class: 'field' }, h('label', { for: 'ww-child' }, child, ' A child who talks to LittleBot'), h('span', { class: 'hint', text: 'LittleBot chats with them as with a child: it asks about their day, school or daycare, and remembers what they tell it.' })),
     h('div', {}, addBtn));
   let state = { people: [], suggested_samples: 5, retake_days: 30 };
 
@@ -239,9 +243,9 @@ function whosWho(app) {
     e.preventDefault();
     if (!name.value.trim()) { toast('Add a name first.', 'error'); name.focus(); return; }
     addBtn.disabled = true;
-    const res = await app.act(() => post('/people', { name: name.value.trim(), role: role.value.trim() }), (r) => `${r.person?.name || 'They'} can now have face samples taken.`);
+    const res = await app.act(() => post('/people', { name: name.value.trim(), role: role.value.trim(), child: child.checked }), (r) => `${r.person?.name || 'They'} can now have face samples taken.`);
     addBtn.disabled = false;
-    if (res) { name.value = ''; role.value = ''; fill(res); }
+    if (res) { name.value = ''; role.value = ''; child.checked = false; fill(res); }
   });
 
   const label = (p) => (p.role ? `${p.name} (${p.role})` : p.name);
@@ -300,12 +304,19 @@ function whosWho(app) {
       },
     });
     forgetVoice.hidden = !p.voice_samples;
+    const isChild = h('input', { type: 'checkbox', 'aria-label': `${p.name} is a child who talks to LittleBot` });
+    isChild.checked = !!p.child;
+    isChild.addEventListener('change', async () => {
+      const res = await app.act(() => put(`/people/${p.id}`, { child: isChild.checked }), isChild.checked ? `LittleBot will chat with ${p.name} as with a child.` : `LittleBot will talk to ${p.name} as to a grown-up.`);
+      if (res) fill(res); else isChild.checked = !!p.child;
+    });
     return h('div', { class: 'media-item' },
       h('div', { class: 'thumb' }, icon('person')),
       h('div', { class: 'info' },
         h('div', { class: 'title', text: label(p) }),
         h('div', { class: 'muted', text: samplesText(p) }),
         h('div', { class: 'muted', text: voiceText(p) }),
+        h('label', { class: 'muted' }, isChild, ' A child who talks to LittleBot'),
         p.needs_new_samples ? h('span', { class: 'badge warn mt-1' }, icon('clock'), 'Time for new samples') : null),
       h('div', { class: 'actions' }, take, again, record, forgetVoice, remove));
   }

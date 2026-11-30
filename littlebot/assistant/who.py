@@ -13,9 +13,14 @@ bit like two people is nobody. Over a conversation there is more to go on, and :
 * **voice and face**: a voice that is closest to the one grown-up in front of the camera, and not far off
   (``FACE_HELP_BELOW``), is them ("by voice and face");
 * **face only**: no voice to go on (voice recognition off, or nothing clear yet) and exactly one grown-up in view:
-  "probably" them, by face.
+  "probably" them, by face;
+* **what they said**: "I'm Sam", or the brain's ``talking_with`` tool (a bare "Sam" to "who's this?"): them, and
+  it stays sure until a voice says otherwise (with voice recognition off nothing else can confirm it, and a child
+  chatting for five minutes is still that child).
 
-The little one is never "who is talking" (the baby doesn't talk in words). Only names and roles leave this module.
+The little one is never "who is talking" (the baby doesn't talk in words); a child who does talk (a visiting
+nephew: "a child who talks to LittleBot" on Who's who) is tracked like anyone, and "grown-up" below means anyone
+but the little one. Only names and roles leave this module.
 """
 
 from __future__ import annotations
@@ -67,6 +72,7 @@ class WhoTracker:
         self._confirmed_at: float | None = None
         self._in_view: list[Any] = []  # vision.faces.Known: the grown-ups in front of the camera now
         self._names: dict[int, tuple[str, str]] = {}  # person_id -> (name, role), from matches and faces
+        self._doubt = False  # a voice since the last confirming turn sounded unlike them
 
     # ------------------------------------------------------------ evidence
     def faces(self, people: Sequence[Any]) -> None:
@@ -105,12 +111,16 @@ class WhoTracker:
             self._set(best_id, current.how, sure=True, now=now)  # consistent with who was talking
         elif current is not None and current.person_id != best_id and best >= self.threshold + SWITCH_DOUBT:
             self._who = dataclasses.replace(current, sure=False)  # sounds more like someone else now
+        elif current is not None:
+            self._doubt = True  # a voice that didn't confirm them: what they said holds no longer than STICKY_S
         return self.current()
 
-    def said(self, person_id: int, name: str, role: str = "") -> Who | None:
-        """They said who they are ("I'm Ali") and the voice didn't say otherwise: them, sure."""
+    def said(self, person_id: int, name: str, role: str = "", *,
+             how: str = "what they said and their voice") -> Who | None:
+        """They said who they are ("I'm Ali") and the voice didn't say otherwise: them, sure. ``how``: "what they
+        said" when there was no voice to check it against (voice recognition off, the ``talking_with`` tool)."""
         self._names[int(person_id)] = (str(name), str(role))
-        self._set(int(person_id), "what they said and their voice", sure=True, now=self._now())
+        self._set(int(person_id), how, sure=True, now=self._now())
         return self._who
 
     # ------------------------------------------------------------ the answer
@@ -121,7 +131,7 @@ class WhoTracker:
             age = now - self._confirmed_at
             if age > FORGET_S:
                 self._who = who = None
-            elif age > STICKY_S and who.sure:
+            elif age > STICKY_S and who.sure and (self._doubt or not who.how.startswith("what they said")):
                 self._who = who = dataclasses.replace(who, sure=False)
         if who is None:
             face = self._only_grown_up()
@@ -144,9 +154,10 @@ class WhoTracker:
             return
         self._who = Who(person_id, name, role, how, sure)
         self._confirmed_at = now
+        self._doubt = False
 
     def reset(self) -> None:
-        self._who, self._confirmed_at, self._in_view = None, None, []
+        self._who, self._confirmed_at, self._in_view, self._doubt = None, None, [], False
 
 
 def by_face(people: Sequence[Any], probable: Who | None,

@@ -282,6 +282,7 @@ class PersonBody(Body):
 
     name: str = Field(min_length=1, max_length=LABEL_MAX)
     role: str = Field(default="", max_length=LABEL_MAX)
+    child: bool = False  # a child who talks to LittleBot (a visiting nephew): it chats with them as with a child
 
     @field_validator("name")
     @classmethod
@@ -297,6 +298,7 @@ class PersonBody(Body):
 class PersonUpdateBody(Body):
     name: str | None = Field(default=None, min_length=1, max_length=LABEL_MAX)
     role: str | None = Field(default=None, max_length=LABEL_MAX)
+    child: bool | None = None
 
     @field_validator("name")
     @classmethod

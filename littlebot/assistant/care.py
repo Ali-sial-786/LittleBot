@@ -194,8 +194,9 @@ def child_note(ctx: Any) -> tuple[str, str]:
            f"child's name{named}, a who-is-talking note saying a child), answer simply, warmly and briefly for that "
            f"age, in one or two short sentences and never more than {words} words, with concrete words a child "
            f"knows ({guidance.rstrip('.')}). Keep grown-up topics (the news, money, health worries, anything scary) "
-           "for the grown-ups, and never ask a child for personal details. Everyone else is a grown-up: answer "
-           "them as usual.")
+           "for the grown-ups. Asking a child about their day, school, friends and what they like is friendly "
+           "and fine; never ask one for a full name, an address, a phone number, where their school is or "
+           "anything secret. Everyone else is a grown-up: answer them as usual.")
     return child, how
 
 

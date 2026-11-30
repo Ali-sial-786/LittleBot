@@ -70,7 +70,8 @@ async def people(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
 
 @router.post("")
 async def add_person(body: PersonBody, dash: DashState = Depends(get_dash)) -> dict[str, Any]:
-    person = _faces(dash).store.add_person(body.name, body.role)  # ValueError (full, duplicate) -> 422
+    # ValueError (full, duplicate) -> 422
+    person = _faces(dash).store.add_person(body.name, body.role, child=body.child)
     log.info("who's who: a person was added from the dashboard")
     return {"ok": True, "person": person, **_view(dash)}
 
@@ -79,7 +80,8 @@ async def add_person(body: PersonBody, dash: DashState = Depends(get_dash)) -> d
 async def update_person(body: PersonUpdateBody, person_id: int = Path(ge=1),
                         dash: DashState = Depends(get_dash)) -> dict[str, Any]:
     changes = body.model_dump(exclude_unset=True)
-    person = _faces(dash).store.update_person(person_id, name=changes.get("name"), role=changes.get("role"))
+    person = _faces(dash).store.update_person(person_id, name=changes.get("name"), role=changes.get("role"),
+                                              child=changes.get("child"))
     return {"ok": True, "person": person, **_view(dash)}
 
 
