@@ -119,6 +119,8 @@ assistant:  # the fast voice pipeline (docs/ASSISTANT.md): speech-to-text -> Cla
 
 skills:  # LittleBot's abilities for both voices (littlebot/skills); each one can be switched off
   persona: warm          # warm | witty | calm | concise | playful (or by voice: "be more concise")
+  find_phone: true         # "find my phone": Apple's Find My (scripts/setup_find_my.py) or a loud alert in the ntfy app
+  find_phone_ring_seconds: 30  # the loud alert is sent again every few seconds for this long (docs/FIND_PHONE.md)
   home_assistant_url: ""  # e.g. http://homeassistant.local:8123 (token: HOME_ASSISTANT_TOKEN in .env)
   music_provider: auto   # auto (Spotify when it's set up and its speaker is ready, else YouTube) | spotify | youtube
   spotify_client_id: ""  # your app's Client ID from developer.spotify.com (or on the dashboard); docs/SPOTIFY.md

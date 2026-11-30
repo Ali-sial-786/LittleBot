@@ -32,7 +32,7 @@ log = logging.getLogger("littlebot.skills.push")
 TIMEOUT_S = 8.0
 MAX_TITLE = 120
 MAX_MESSAGE = 3000
-PRIORITY = {"low": 2, "default": 3, "high": 4}
+PRIORITY = {"low": 2, "default": 3, "high": 4, "urgent": 5}  # urgent: ntfy's "max" (find my phone)
 PERSON_TOPIC = "ntfy_topic_p{id}"  # a person's own phone (Who's who id), chmod 600
 
 

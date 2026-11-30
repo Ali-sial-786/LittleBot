@@ -591,6 +591,11 @@ class SkillsConfig(_Section):
     heads_up_weather: bool = True  # rain, snow or storms expected within a few hours
     heads_up_quiet_hours: str = "21:30-07:00"  # nothing said out loud then (the phone still gets it); "" = never
     ntfy_server: str = "https://ntfy.sh"  # or your own ntfy server
+    # "Find my phone" (littlebot/skills/find_phone.py, docs/FIND_PHONE.md): Apple's Find My rings an iPhone for real
+    # once scripts/setup_find_my.py signed in; any phone with the ntfy app gets a loud alert, sent again every few
+    # seconds for find_phone_ring_seconds.
+    find_phone: bool = True
+    find_phone_ring_seconds: int = Field(default=30, ge=0, le=180)
     # Doorbell and camera alerts (littlebot/skills/doorbell.py, docs/DOORBELL.md): a secret web address a phone or
     # Home Assistant calls when the doorbell rings or a camera sees someone; LittleBot says it. Off: no address, no
     # tools. What is said changes by voice ("stop telling me about motion") or on the dashboard.
