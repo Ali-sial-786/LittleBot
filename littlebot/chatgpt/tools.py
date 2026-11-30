@@ -522,7 +522,10 @@ class RobotToolbox:
         motion = ctx.motion
         if motion is not None:
             mst = _safe(motion.status) or {}
-            dev["motors"] = "on" if mst.get("physical_enabled") else "simulated only (no motors moving)"
+            wheels = "real" if (mst.get("drive") or {}).get("physical") else "simulated"
+            arms = "real" if mst.get("simulation_only") is False else "simulated"
+            dev["motors"] = (f"wheels {wheels}, arms and head {arms}" if mst.get("physical_enabled")
+                             else "simulated only (no motors moving)")
         return dev
 
     def _auth_status(self) -> dict[str, Any]:

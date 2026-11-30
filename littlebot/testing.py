@@ -426,7 +426,7 @@ def make_test_config(**overrides: Any) -> LittleBotConfig:
         "camera": {"backend": "mock"},
         "audio": {"microphone": {"backend": "mock"}, "speaker": {"backend": "mock"},
                   "tts": {"provider": "mock"}, "stt": {"provider": "mock"}},
-        "motion": {"backend": "mock", "physical_enabled": False},
+        "motion": {"physical_enabled": False},
         "media": {"player": "none"},
         "activities": {"time_scale": 0.0},
         "logging": {"level": "WARNING"},

@@ -467,7 +467,7 @@ async def test_behaviours_start_body_language_when_configured():
 
 
 async def test_with_the_motion_controller_at_ambient_priority(tmp_path):
-    ctx = make_test_context(motion={"calibration_file": str(tmp_path / "none.yaml"), "settle_seconds": 0.0,
+    ctx = make_test_context(motion={"settle_seconds": 0.0,
                                     "idle_motion_seconds": 0})
     controller = MotionController(ctx, clock=ManualClock())
     ctx.motion = controller

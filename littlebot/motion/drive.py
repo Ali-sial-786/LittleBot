@@ -146,75 +146,37 @@ class SimulatedWheels:
         return {"driver": "simulated wheels", "left_mps": round(left, 3), "right_mps": round(right, 3)}
 
 
-class MotorHatWheels:
-    """PLACEHOLDER for the future motor HAT (two DC gear motors, differential drive). Not written yet.
-
-    TODO when the HAT is chosen (keep this interface, ``Drive`` needs nothing else):
-
-    * ``__init__(cfg)``: open the HAT (I2C address / GPIO pins from new ``motion.drive`` keys), verify it
-      answers (raise ``DriveError`` otherwise: ``Drive`` then falls back to the simulation), motors stopped.
-      Import its library lazily, here, never at module import.
-    * ``set_velocity(linear_mps, angular_dps)``: ``wheel_speeds(...)`` -> per-wheel speed -> PWM duty and
-      direction (calibrated: duty for a known speed, minimum duty that moves, per-wheel trim, inverted motors).
-      Clamp duty to 0..max. Called every control tick (``update_hz``) while moving.
-    * keep-alive: stop the motors by itself if ``set_velocity`` is not called for ``watchdog_seconds``
-      (the HAT's own watchdog if it has one, else ``CommandWatchdog`` below on a tiny thread), so a hung
-      process can never leave the wheels turning.
-    * ``stop()``: brake (both inputs high) or coast at once; idempotent; safe from any thread; never raises.
-    * ``close()``: ``stop()`` then release the bus / pins.
-    * ``describe()``: {"driver": ..., "address": ..., "left_duty": ..., "right_duty": ...}.
-    * encoders (later): report measured wheel speeds so ``Drive`` can integrate odometry instead of commands.
-    """
-
-    physical = True
-
-    def __init__(self, cfg: DriveConfig) -> None:
-        self.cfg = cfg
-        raise DriveError("the motor HAT driver is not written yet (littlebot/motion/drive.py MotorHatWheels)")
-
-    def set_velocity(self, linear_mps: float, angular_dps: float) -> None:  # pragma: no cover - placeholder
-        raise DriveError("motor HAT driver not implemented")
-
-    def stop(self) -> None:  # pragma: no cover - placeholder
-        pass
-
-    def close(self) -> None:  # pragma: no cover - placeholder
-        pass
-
-    def describe(self) -> dict[str, Any]:  # pragma: no cover - placeholder
-        return {"driver": "motor HAT (not implemented)"}
-
-
 class RP2040Wheels:
     """v5's base: the RP2040 on the deck (firmware/base_controller/main.py) over the Pi's UART.
 
     ``set_velocity`` sends ``D <left %> <right %>`` (each wheel's surface speed as a share of the firmware's top
     speed, ``top_speed_mm_s``). The firmware ramps the wheels itself, keeps their speeds with the encoders, and stops
     them when the lines stop coming for 0.5 s: that is the keep-alive (``Drive`` sends one every control tick while
-    moving), so a hung process can't leave them turning. ``stop`` sends ``STOP``. Nothing else on the Pi may hold the
-    port meanwhile (``scripts/base_test.py`` needs LittleBot stopped).
+    moving), so a hung process can't leave them turning. ``stop`` sends ``STOP``.
+
+    The port is an ``RP2040Link`` (motion/rp2040.py), shared with the servos: ``link`` is the one ``create_drive``
+    opened; without one the wheels open their own (``opener`` / ``probe_s`` are passed to it). ``close`` closes the
+    link only when ``owns_link`` (``create_drive`` hands it over: the wheels close last, after the servos).
     """
 
     physical = True
 
-    def __init__(self, cfg: DriveConfig, *, opener: Callable[[str], int] | None = None, probe_s: float = 1.5) -> None:
-        import os
-        import threading as _threading
-
+    def __init__(self, cfg: DriveConfig, *, link: RP2040Link | None = None, owns_link: bool | None = None,
+                 opener: Callable[[str], int] | None = None, probe_s: float = 1.5) -> None:
         self.cfg = cfg
         self.port = str(cfg.port)
         self.top = max(1.0, float(cfg.top_speed_mm_s))
-        self._lock = _threading.Lock()
+        self._lock = threading.Lock()
         self._left = self._right = 0.0
-        self._os = os
-        try:
-            self.fd = (opener or _open_uart)(self.port)
-        except OSError as e:
-            raise DriveError(f"can't open {self.port}: {e}") from e
-        if probe_s > 0 and not self._ping(probe_s):
-            self._close_fd()
-            raise DriveError(f"no answer from the base on {self.port} (is its switch on?)")
-        self._write(b"STOP\n")
+        if link is None:
+            try:
+                link = RP2040Link(self.port, opener=opener, probe_s=probe_s)
+            except LinkError as e:
+                raise DriveError(str(e)) from e
+            owns_link = True if owns_link is None else owns_link
+        self.link = link
+        self._owns_link = bool(owns_link)
+        self._write("STOP")
 
     def percents(self, linear_mps: float, angular_dps: float) -> tuple[float, float]:
         left, right = wheel_speeds(linear_mps, angular_dps, self.cfg.wheel_base_m)
@@ -225,94 +187,29 @@ class RP2040Wheels:
         left, right = self.percents(linear_mps, angular_dps)
         with self._lock:
             self._left, self._right = left, right
-        self._write(f"D {left:g} {right:g}\n".encode())
+        self._write(f"D {left:g} {right:g}")
 
     def stop(self) -> None:
         with self._lock:
             self._left = self._right = 0.0
         try:
-            self._write(b"STOP\n")
+            self._write("STOP")
         except Exception:  # noqa: BLE001 - stop never raises
             pass
 
     def close(self) -> None:
         self.stop()
-        self._close_fd()
+        if self._owns_link:
+            self.link.close()
 
     def describe(self) -> dict[str, Any]:
         return {"driver": "RP2040 base", "port": self.port, "left_pct": self._left, "right_pct": self._right}
 
-    # ---------------------------------------------------------------- the port
-    def _write(self, data: bytes) -> None:
-        import select
-
-        with self._lock:
-            fd = getattr(self, "fd", None)
-            if fd is None:
-                return
-            self._drain(fd)
-            view = memoryview(data)
-            while view:
-                _, w, _ = select.select([], [fd], [], 0.2)
-                if not w:
-                    raise DriveError(f"the base's port {self.port} won't take more bytes")
-                n = self._os.write(fd, view)
-                view = view[n:]
-
-    def _drain(self, fd: int) -> bytes:
-        """Replies the firmware sent ("OK" for STOP): read and dropped, so they never pile up."""
-        out = b""
-        while True:
-            try:
-                chunk = self._os.read(fd, 1024)
-            except (BlockingIOError, OSError):
-                return out
-            if not chunk:
-                return out
-            out += chunk
-
-    def _ping(self, timeout_s: float) -> bool:
-        import select
-        import time
-
-        self._write(b"PING\n")
-        end, buf = time.monotonic() + timeout_s, b""
-        while time.monotonic() < end:
-            r, _, _ = select.select([self.fd], [], [], max(0.0, end - time.monotonic()))
-            if r:
-                try:
-                    buf += self._os.read(self.fd, 1024)
-                except BlockingIOError:
-                    pass
-                if b"PONG littlebot-base" in buf:
-                    return True
-        return False
-
-    def _close_fd(self) -> None:
-        with self._lock:
-            fd, self.fd = getattr(self, "fd", None), None
-        if fd is not None:
-            try:
-                self._os.close(fd)
-            except OSError:
-                pass
-
-
-def _open_uart(path: str) -> int:
-    """The UART read-write, raw (the battery monitor's raw set-up), non-blocking."""
-    import os
-
-    from littlebot.power.monitor import _make_raw
-
-    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    try:
-        if os.isatty(fd):
-            _make_raw(fd)
-    except Exception:
-        os.close(fd)
-        raise
-    return fd
-
+    def _write(self, line: str) -> None:
+        try:
+            self.link.send(line)
+        except LinkError as e:
+            raise DriveError(str(e)) from e
 
 class CommandWatchdog:
     """Keep-alive for a real wheel driver: calls ``on_expire`` when ``kick()`` stops coming.
@@ -887,25 +784,31 @@ class MockDrive(Drive):
         super().__init__(cfg, wheels=SimulatedWheels(cfg.wheel_base_m), **kwargs)
 
 
-def create_drive(cfg: DriveConfig, *, physical_enabled: bool = False, **kwargs: Any) -> Drive:
-    """The drive for this configuration: real wheels (backend rp2040 or motor_hat) only with physical_enabled (and
-    then still only after a parent arms motion); otherwise, or when the board can't be opened, the simulation."""
-    if cfg.backend in ("motor_hat", "rp2040"):
-        what = "the RP2040 base" if cfg.backend == "rp2040" else "the motor HAT"
+def create_drive(cfg: DriveConfig, *, physical_enabled: bool = False,
+                 link_factory: Callable[[str], RP2040Link] | None = None, **kwargs: Any) -> Drive:
+    """The drive for this configuration: real wheels (backend rp2040) only with physical_enabled (and then still only
+    after a parent arms motion); otherwise, or when the base doesn't answer, the simulation.
+
+    For rp2040 this opens the base's link once (``link_factory(port)``, by default ``RP2040Link(port)`` with a ping)
+    and hands it to the wheels, which own it; the servos reach it as ``drive.wheels.link``."""
+    if cfg.backend == "rp2040":
         if not physical_enabled:
             return MockDrive(cfg, physical_enabled=physical_enabled,
-                             note=f"{cfg.backend} configured but motion.physical_enabled is false", **kwargs)
+                             note="rp2040 configured but motion.physical_enabled is false", **kwargs)
+        link: RP2040Link | None = None
         try:
-            wheels: WheelDriver = RP2040Wheels(cfg) if cfg.backend == "rp2040" else MotorHatWheels(cfg)
-        except Exception as e:  # noqa: BLE001 - no board / not answering: simulate
+            link = (link_factory or RP2040Link)(str(cfg.port))
+            wheels: WheelDriver = RP2040Wheels(cfg, link=link, owns_link=True)
+        except Exception as e:  # noqa: BLE001 - no base / not answering: simulate
+            if link is not None:
+                link.close()
             log.warning("wheels: %s - using simulated wheels", e)
-            return MockDrive(cfg, physical_enabled=physical_enabled, note=f"{what} unavailable: {e}", **kwargs)
+            return MockDrive(cfg, physical_enabled=physical_enabled, note=f"the RP2040 base unavailable: {e}", **kwargs)
         return Drive(cfg, wheels=wheels, physical_enabled=physical_enabled, **kwargs)
     return MockDrive(cfg, physical_enabled=physical_enabled, **kwargs)
 
-
 __all__ = [
     "CommandWatchdog", "DRIVE_TOPIC", "Drive", "DriveBase", "DriveError", "DriveLimits", "MockDrive",
-    "MotorHatWheels", "Pose", "RP2040Wheels", "SimulatedWheels", "WheelDriver", "create_drive", "validate_drive_config",
+    "Pose", "RP2040Wheels", "SimulatedWheels", "WheelDriver", "create_drive", "validate_drive_config",
     "wheel_speeds",
 ]

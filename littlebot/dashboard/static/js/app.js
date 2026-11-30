@@ -14,7 +14,6 @@ import games from './pages/games.js';
 import profile from './pages/profile.js';
 import ai from './pages/ai.js';
 import privacy from './pages/privacy.js';
-import motion from './pages/motion.js';
 import devices from './pages/devices.js';
 import simulator from './pages/simulator.js';
 import settings from './pages/settings.js';
@@ -33,7 +32,6 @@ export const NAV = [
   { id: 'profile', label: 'Child profile', icon: 'user', page: profile, blurb: 'Age, name and favourites' },
   { id: 'ai', label: 'AI', icon: 'sparkles', page: ai, blurb: 'Optional cloud conversation' },
   { id: 'privacy', label: 'Privacy', icon: 'shield', page: privacy, blurb: 'Camera, microphone, cloud' },
-  { id: 'motion', label: 'Motion', icon: 'robot', page: motion, blurb: 'Gestures and emergency stop' },
   { id: 'devices', label: 'Audio & devices', icon: 'speaker', page: devices, blurb: 'Speaker, microphone, camera' },
   { id: 'simulator', label: 'Simulator', icon: 'gamepad', page: simulator, blurb: 'Pretend speech and faces' },
   { id: 'keys', label: 'Keys', icon: 'key', page: keys, blurb: 'API keys for Claude, the voices, the smart home' },

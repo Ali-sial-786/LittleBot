@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 import threading
 
 import pytest
@@ -14,36 +13,42 @@ from littlebot.core.events import Topics, collect
 from littlebot.core.interfaces import MotionAPI
 from littlebot.core.service import Service, ServiceStatus
 from littlebot.motion import create_service
-from littlebot.motion.controller import ARMED_KEY, MotionController, decide_backend
-from littlebot.motion.drivers import DriverError, MockSMBus, PCA9685Chip, PCA9685Driver
+from littlebot.motion.controller import ARMED_KEY, SEND_INTERVAL_S, MotionController
+from littlebot.motion.drive import MockDrive
+from littlebot.motion.drivers import RP2040Servos, SimulatedServos
+from littlebot.motion.rp2040 import LinkError
 
-from motion_testkit import DEFAULT_JOINTS, record_writes, run_until, write_calibration
+from motion_testkit import DEFAULT_JOINTS, REAL_BASE, FakeLink, record_writes, run_until
 
 STATUS_KEYS = {"backend", "physical_enabled", "armed", "estop", "moving", "gesture", "joints", "simulation_only",
-               "reason"}
-JOINT_KEYS = {"angle", "target", "min", "max", "neutral", "channel"}
+               "reason", "servo_output", "refusal"}
+JOINT_KEYS = {"angle", "target", "min", "max", "neutral", "channel", "live", "servo_deg"}
 
 
 def angles_by_channel(controller: MotionController, writes):
     specs = {s.channel: s for s in controller.specs.values()}
     out: dict[int, list[tuple[float, float]]] = {}
-    for t, ch, pulse in writes:
-        out.setdefault(ch, []).append((t, specs[ch].pulse_to_angle(pulse)))
+    for t, ch, deg in writes:
+        out.setdefault(ch, []).append((t, specs[ch].joint_angle(deg)))
     return out, specs
 
 
 def assert_speed_limits(controller: MotionController, writes, factor: float = 1.0) -> None:
-    """Between any two consecutive writes, |delta angle| <= max_speed * dt (+5% rate-limiter margin)."""
+    """Between any two consecutive writes, |delta angle| <= max_speed * dt (+5% rate-limiter margin, 0.1 deg rounding)."""
     by_ch, specs = angles_by_channel(controller, writes)
     for ch, series in by_ch.items():
         vmax = specs[ch].speed_limit * factor
         for (t0, a0), (t1, a1) in zip(series, series[1:]):
             dt = max(t1 - t0, 1e-9)
-            assert abs(a1 - a0) <= vmax * dt * 1.05 + 1e-3, (specs[ch].name, t0, a0, t1, a1)
+            assert abs(a1 - a0) <= vmax * dt * 1.05 + 0.11, (specs[ch].name, t0, a0, t1, a1)
+
+
+def real_ctx(make_ctx, **extra):
+    return make_ctx(**{**REAL_BASE, **extra})
 
 
 # ----------------------------------------------------------------- contract
-async def test_create_service_implements_contract(make_ctx, smbus2_blocker):
+async def test_create_service_implements_contract(make_ctx):
     ctx = make_ctx()
     svc = create_service(ctx)
     assert isinstance(svc, MotionController) and isinstance(svc, MotionAPI) and isinstance(svc, Service)
@@ -51,18 +56,18 @@ async def test_create_service_implements_contract(make_ctx, smbus2_blocker):
     try:
         st = svc.status()
         assert STATUS_KEYS <= set(st)
-        assert st["backend"] == "mock" and st["simulation_only"] is True and st["physical_enabled"] is False
-        assert "simulation only" in st["reason"]
+        assert st["backend"] == "simulation" and st["simulation_only"] is True and st["physical_enabled"] is False
+        assert st["servo_output"] == "off" and "simulation only" in st["reason"]
+        assert isinstance(svc.servos, SimulatedServos)
         assert set(st["joints"]) == DEFAULT_JOINTS
         for j in st["joints"].values():
-            assert JOINT_KEYS <= set(j)
+            assert JOINT_KEYS <= set(j) and j["live"] is False
         assert set(ctx.motion.gestures() if ctx.motion else []) <= set(svc.gestures())
         assert svc.health()["status"] == "running"
         assert svc.idle and svc.ticks == 0  # nothing moves on its own after start
         assert st["moving"] is False and st["joints"]["head"]["energised"] is False
     finally:
         await svc.stop()
-    assert "smbus2" not in sys.modules and smbus2_blocker.attempts == 0
 
 
 # ----------------------------------------------------------------- gestures end-to-end
@@ -81,14 +86,14 @@ async def test_run_gesture_end_to_end(make_controller, make_ctx):
     assert len(moving) >= 20  # ~10 Hz over a multi-second gesture
     assert positions[-1].data["moving"] is False
     assert set(positions[-1].data["joints"]) == DEFAULT_JOINTS
-    # ~10 Hz: consecutive publishes at least 0.1 s apart in simulated time
     assert c.status()["gesture"] is None and c.status()["moving"] is False
     st = c.status()["joints"]
     assert st["right_arm"]["angle"] == pytest.approx(160.0) and st["head"]["angle"] == pytest.approx(90.0)
     assert st["left_arm"]["energised"] is False  # wave never moves the left arm
     assert_speed_limits(c, writes)
-    # outputs: the emulated chip outputs the neutral pulses at the end
-    assert c.driver.pulse_us(2) == pytest.approx(c.specs["right_arm"].angle_to_pulse(160), abs=5)
+    # outputs: the right arm (inverted) holds its neutral at the end: servo angle 180 - 160
+    assert c.servos.angle(2) == pytest.approx(20.0, abs=0.1)
+    assert st["right_arm"]["servo_deg"] == pytest.approx(20.0, abs=0.1)
 
 
 async def test_every_gesture_runs_within_limits(make_controller, caplog):
@@ -102,7 +107,7 @@ async def test_every_gesture_runs_within_limits(make_controller, caplog):
     by_ch, specs = angles_by_channel(c, writes)
     for ch, series in by_ch.items():
         for _t, a in series:
-            assert specs[ch].min_angle - 0.01 <= a <= specs[ch].max_angle + 0.01
+            assert specs[ch].min_angle - 0.06 <= a <= specs[ch].max_angle + 0.06
     assert await c.run_gesture("no_such_gesture") is False
 
 
@@ -111,13 +116,30 @@ async def test_first_move_eases_from_assumed_neutral(make_controller):
     writes = record_writes(c)
     t_start = c._clock.now()  # noqa: SLF001
     assert await c.move_joint("head", 120) is True
-    head = [(t, p) for t, ch, p in writes if ch == 0]
-    neutral_pulse = c.specs["head"].angle_to_pulse(90)
-    assert head[0][1] == pytest.approx(neutral_pulse)  # energised exactly at neutral first
+    head = [(t, deg) for t, ch, deg in writes if ch == 0]
+    assert head[0][1] == pytest.approx(90.0)  # energised exactly at neutral first (the firmware jumps there)
     second_t = head[1][0]
     assert second_t - t_start >= 0.5  # held at neutral for the settle time before moving
-    assert head[1][1] - neutral_pulse < 5  # then a tiny first step, never a jump
+    assert head[1][1] - 90.0 < 3  # then a small first step, never a jump
     assert c.status()["joints"]["head"]["angle"] == pytest.approx(120)
+    assert head[-1][1] == pytest.approx(120.0)  # the resting angle is always sent
+
+
+async def test_targets_are_rate_limited_and_sent_only_on_change(make_controller):
+    """The base's firmware ramps between targets: the Pi sends at most ~10 a second per servo, nothing while still."""
+    c = await make_controller(settle_seconds=0.0, update_hz=50)
+    writes = record_writes(c)
+    assert await c.move_joint("left_arm", 140) is True
+    times = [t for t, ch, _deg in writes if ch == 1]
+    assert len(times) >= 10
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    # every gap but the last (the final resting angle goes out at once) is at least the send interval
+    assert all(g >= SEND_INTERVAL_S - 1e-6 for g in gaps[:-1]), gaps
+    assert c.ticks > 2 * len(times)  # the planner ticks at 50 Hz, far more often than it sends
+    n = len(writes)
+    assert await c.move_joint("left_arm", 140) is True  # already there: nothing to send
+    await asyncio.sleep(0)
+    assert len(writes) == n
 
 
 async def test_out_of_range_commands_are_clamped(make_controller):
@@ -127,8 +149,7 @@ async def test_out_of_range_commands_are_clamped(make_controller):
     assert c.status()["joints"]["head"]["angle"] == pytest.approx(130)
     assert await c.move_joint("head", -40) is True
     assert c.status()["joints"]["head"]["angle"] == pytest.approx(50)
-    lo, hi = c.specs["head"].angle_to_pulse(50), c.specs["head"].angle_to_pulse(130)
-    assert all(lo - 0.01 <= p <= hi + 0.01 for _t, ch, p in writes if ch == 0)
+    assert all(50 - 0.06 <= deg <= 130 + 0.06 for _t, ch, deg in writes if ch == 0)
     assert await c.move_joint("tail", 10) is False
     assert await c.move_joint("head", float("nan")) is False
     assert await c.move_joint("head", 100, speed_dps=0) is False
@@ -212,21 +233,21 @@ async def test_emergency_stop_halts_immediately_latches_and_resets(make_controll
     c = await make_controller(ctx)
     writes = record_writes(c)
     task = asyncio.create_task(c.run_gesture("celebrate"))
-    await run_until(lambda: c.driver.chip.energised_channels() and c.ticks > 60)
-    calls = c.driver.all_off_calls
+    await run_until(lambda: c.servos.energised_channels() and c.ticks > 60)
+    calls = c.servos.all_off_calls
     c.emergency_stop("test")
     # synchronous: outputs are already off before we yield to the loop
-    assert c.driver.chip.energised_channels() == []
-    assert c.driver.all_off_calls == calls + 1
+    assert c.servos.energised_channels() == []
+    assert c.servos.all_off_calls == calls + 1
     assert events[0].topic == Topics.MOTION_ESTOP and events[0].data == {"active": True, "source": "test"}
     n = len(writes)
     assert await task is False
     for _ in range(200):
         await asyncio.sleep(0)
-    assert len(writes) == n and c.driver.chip.energised_channels() == []  # nothing re-energised
+    assert len(writes) == n and c.servos.energised_channels() == []  # nothing re-energised
     st = c.status()
     assert st["estop"] is True and st["estop_source"] == "test" and st["moving"] is False
-    assert "emergency stop" in st["reason"]
+    assert "emergency stop" in st["reason"] and "emergency stop" in st["refusal"]
     assert all(not j["known"] and not j["energised"] for j in st["joints"].values())
     # latched: everything refused
     assert await c.run_gesture("wave") is False
@@ -240,8 +261,8 @@ async def test_emergency_stop_halts_immediately_latches_and_resets(make_controll
     assert c.status()["estop"] is False
     writes.clear()
     assert await c.move_joint("left_arm", 40) is True
-    first_left = [p for _t, ch, p in writes if ch == 1][0]
-    assert first_left == pytest.approx(c.specs["left_arm"].angle_to_pulse(c.specs["left_arm"].neutral))
+    first_left = [deg for _t, ch, deg in writes if ch == 1][0]
+    assert first_left == pytest.approx(c.specs["left_arm"].neutral)  # forgotten: primed at neutral again
 
 
 async def test_emergency_stop_from_another_thread(make_controller):
@@ -252,7 +273,7 @@ async def test_emergency_stop_from_another_thread(make_controller):
 
     def worker() -> None:
         c.emergency_stop("dashboard-thread")
-        seen["energised_after"] = list(c.driver.chip.energised_channels())
+        seen["energised_after"] = list(c.servos.energised_channels())
         seen["reset_while_busy"] = c.reset_emergency_stop()  # loop has not processed the halt yet
 
     th = threading.Thread(target=worker)
@@ -273,8 +294,7 @@ async def test_shutdown_path_estop_then_stop(make_controller, make_ctx):
     await c.stop()
     await c.stop()  # idempotent
     assert await task is False
-    chip = c.driver.chip
-    assert chip.energised_channels() == [] and chip.sleeping and c.driver.bus.closed
+    assert c.servos.energised_channels() == [] and c.servos.closed
     assert c.health()["status"] == ServiceStatus.STOPPED.value
     assert await c.run_gesture("wave") is False
     c.emergency_stop("late")  # must not raise after close
@@ -384,125 +404,143 @@ async def test_own_lease_preempted_by_activity_cancels_gesture(make_controller, 
     assert await task is False
 
 
-# ----------------------------------------------------------------- physical gating (two keys)
-class FactorySpy:
-    def __init__(self, fail: Exception | None = None) -> None:
-        self.calls = 0
-        self.fail = fail
-        self.chip = PCA9685Chip()
-        self.bus = MockSMBus({0x40: self.chip})
-
-    def __call__(self, cfg):
-        self.calls += 1
-        if self.fail is not None:
-            raise self.fail
-        return PCA9685Driver(bus=self.bus, address=cfg.i2c_address, frequency_hz=cfg.pwm_frequency)
-
-
-async def test_real_driver_refused_without_physical_enabled(make_controller, tmp_path, smbus2_blocker):
-    cal = write_calibration(tmp_path / "cal.yaml")
-    spy = FactorySpy()
-    c = await make_controller(backend="pca9685", physical_enabled=False, calibration_file=str(cal),
-                              driver_factory=spy)
-    assert spy.calls == 0 and c.physical is False
+# ----------------------------------------------------------------- the servo output gate (two keys)
+async def test_servo_output_off_keeps_servos_simulated_beside_real_wheels(make_controller, make_ctx):
+    """v5 today: the wheels are live, the arms and head not wired yet (servo_output off)."""
+    link = FakeLink()
+    c = await make_controller(real_ctx(make_ctx, servo_output="off", settle_seconds=0.0),
+                              link_factory=lambda port: link)
+    assert c.drive.wheels.physical is True and c.drive.wheels.link is link
     st = c.status()
-    assert st["simulation_only"] and "physical_enabled is false" in st["reason"]
-    assert st["calibration"]["loaded"] is True  # simulation still uses calibrated limits
-    assert st["joints"]["head"]["neutral"] == 92
-    assert await c.run_gesture("look_left") is True  # simulated
-    assert spy.chip.energised_channels() == []
-    assert smbus2_blocker.attempts == 0 and "smbus2" not in sys.modules
+    assert c.physical is False and st["simulation_only"] is True and isinstance(c.servos, SimulatedServos)
+    assert "servo_output is off" in st["reason"] and st["refusal"] is None
+    assert await c.run_gesture("wave") is True  # simulated: no arming needed, nothing sent to the base
+    assert link.servo_lines() == [] and "OFF" not in link.lines
+    assert c.health()["status"] == "running"
 
 
-@pytest.mark.parametrize("calibration", ["missing", "invalid", "partial", "unsafe"])
-async def test_real_driver_refused_without_valid_calibration(make_controller, tmp_path, calibration):
-    path = tmp_path / "cal.yaml"
-    if calibration == "invalid":
-        path.write_text("servos: {head: {neutral: oops}}", encoding="utf-8")
-    elif calibration == "partial":
-        write_calibration(path, {"servos": {"head": {"neutral": 90, "min_angle": 50, "max_angle": 130}}})
-    elif calibration == "unsafe":
-        write_calibration(path, {"servos": {n: {"neutral": 90, "min_angle": 100, "max_angle": 130}
-                                            for n in ("head", "left_arm", "right_arm")}})
-    spy = FactorySpy()
-    c = await make_controller(backend="pca9685", physical_enabled=True, calibration_file=str(path),
-                              driver_factory=spy)
-    assert spy.calls == 0 and c.physical is False
+@pytest.mark.parametrize("overrides,needle", [
+    ({"physical_enabled": False}, "physical_enabled is false"),
+    ({"drive": {"enabled": True, "backend": "mock"}}, "motion.drive.backend is not rp2040"),
+])
+async def test_servo_output_rp2040_needs_physical_enabled_and_the_base(make_controller, make_ctx, overrides, needle):
+    link = FakeLink()
+    c = await make_controller(real_ctx(make_ctx, **overrides), link_factory=lambda port: link)
     st = c.status()
-    assert st["simulation_only"] is True and st["backend"] == "mock"
-    assert "calibration" in st["reason"]
-    assert await c.run_gesture("look_left") is True  # simulation keeps working
+    assert c.physical is False and st["simulation_only"] is True and needle in st["reason"]
+    assert await c.run_gesture("look_left") is True
+    assert link.servo_lines() == []
 
 
-def test_decide_backend_is_pure(tmp_path, smbus2_blocker):
-    from littlebot.core.config import MotionConfig
+async def test_base_not_answering_simulates_wheels_and_servos(make_controller, make_ctx):
+    def no_base(port: str):
+        raise LinkError(f"no answer from the base on {port} (is its switch on?)")
 
-    cal = write_calibration(tmp_path / "cal.yaml")
-    assert decide_backend(MotionConfig()).use_physical is False
-    assert decide_backend(MotionConfig(backend="pca9685", physical_enabled=True,
-                                       calibration_file=str(cal))).use_physical is True
-    assert smbus2_blocker.attempts == 0
-
-
-async def test_physical_outputs_stay_off_until_armed(make_controller, make_ctx, tmp_path):
-    cal = write_calibration(tmp_path / "cal.yaml")
-    ctx = make_ctx(backend="pca9685", physical_enabled=True, calibration_file=str(cal), settle_seconds=0.0)
-    spy = FactorySpy()
-    c = await make_controller(ctx, driver_factory=spy)
-    assert spy.calls == 1 and c.physical is True
+    c = await make_controller(real_ctx(make_ctx), link_factory=no_base)
+    assert isinstance(c.drive, MockDrive) and c.physical is False
     st = c.status()
-    assert st["backend"] == "pca9685" and st["simulation_only"] is False and st["armed"] is False
-    assert "NOT armed" in st["reason"]
-    assert spy.chip.energised_channels() == [] and not spy.chip.sleeping and spy.chip.prescale == 121
-    # key 2 missing: refused, nothing energised
+    assert st["simulation_only"] is True and "no answer from the base" in st["reason"]
+    assert c.health()["status"] == ServiceStatus.DEGRADED.value
+    assert await c.run_gesture("look_left") is True  # the simulation keeps working
+
+
+async def test_real_servos_stay_limp_until_armed_then_send_s_lines(make_controller, make_ctx):
+    link = FakeLink()
+    ctx = real_ctx(make_ctx, settle_seconds=0.0)
+    c = await make_controller(ctx, link_factory=lambda port: link)
+    assert c.physical is True and isinstance(c.servos, RP2040Servos) and c.servos.link is link  # one link
+    st = c.status()
+    assert st["backend"] == "rp2040" and st["simulation_only"] is False and st["armed"] is False
+    assert "NOT armed" in st["reason"] and st["refusal"] == "physical motion is not armed"
+    assert st["joints"]["head"]["live"] is True and st["joints"]["head_tilt"]["live"] is False
+    # key 2 missing: refused, nothing sent
     assert await c.run_gesture("look_left") is False
     assert await c.neutral() is False
-    assert spy.chip.energised_channels() == []
-    # parent arms (never persisted)
+    assert link.servo_lines() == []
+    # a parent arms (never persisted)
     ctx.settings.set(ARMED_KEY, True, source="dashboard")
-    assert c.status()["armed"] is True
-    assert await c.run_gesture("look_left") is True
-    head = c.specs["head"]
-    assert head.neutral == 92  # calibrated limits in force
-    assert spy.chip.output_pulse_us(0) == pytest.approx(head.angle_to_pulse(92), abs=5)
-    assert spy.chip.energised_channels() == [0]
-    # disarm: outputs off synchronously, motion stops, joints forgotten
+    assert c.status()["armed"] is True and c.refusal() is None
+    assert await c.move_joint("right_arm", 100) is True
+    right = link.servo_lines(2)
+    assert right[0] == (2, 20.0, 90.0)  # primed at its neutral (inverted: 180 - 160), the joint's speed
+    await run_until(lambda: link.servo_lines(2)[-1][1] == pytest.approx(80.0))  # 180 - 100 (written off the loop)
+    assert all(dps == 90.0 for _n, _deg, dps in right)
+    # head_tilt has no servo on v5: a nod moves it in the simulation only
+    before = len(link.lines)
+    assert await c.run_gesture("nod") is True
+    assert not any(ln.startswith("S 3 ") for ln in link.lines[before:])
+    assert c.status()["joints"]["head_tilt"]["energised"] is True
+
+
+async def test_disarm_and_estop_switch_the_servos_off(make_controller, make_ctx):
+    link = FakeLink()
+    ctx = real_ctx(make_ctx, settle_seconds=0.0)
+    c = await make_controller(ctx, link_factory=lambda port: link)
+    ctx.settings.set(ARMED_KEY, True)
     task = asyncio.create_task(c.run_gesture("raise_arms"))
-    await run_until(lambda: len(spy.chip.energised_channels()) >= 2)
+    await run_until(lambda: len(link.servo_lines()) >= 4)
     ctx.settings.set(ARMED_KEY, False, source="dashboard")
-    assert spy.chip.energised_channels() == []
+    assert link.lines[-1] == "OFF"  # synchronously, in the caller's thread
     assert await task is False
-    assert await c.run_gesture("wave") is False
+    n = len(link.servo_lines())
+    assert await c.run_gesture("wave") is False and len(link.servo_lines()) == n
     assert all(not j["known"] for j in c.status()["joints"].values())
+    # armed again: the e-stop makes them limp and stops the wheels, at once
+    ctx.settings.set(ARMED_KEY, True)
+    task = asyncio.create_task(c.run_gesture("raise_arms"))
+    await run_until(lambda: len(link.servo_lines()) >= n + 4)
+    link.lines.clear()
+    c.emergency_stop("dashboard")
+    assert link.lines[0] == "OFF" and "STOP" in link.lines  # servos limp, wheels stopped: before any await
+    assert ctx.settings.get(ARMED_KEY) is False
+    assert await task is False
 
 
-async def test_driver_construction_failure_falls_back_to_simulation(make_controller, tmp_path):
-    cal = write_calibration(tmp_path / "cal.yaml")
-    spy = FactorySpy(fail=DriverError("no I2C device answering at 0x40"))
-    c = await make_controller(backend="pca9685", physical_enabled=True, calibration_file=str(cal),
-                              driver_factory=spy)
-    assert spy.calls == 1 and c.physical is False
+async def test_release_when_idle_sends_off_and_primes_again(make_controller, make_ctx):
+    link = FakeLink()
+    ctx = real_ctx(make_ctx, settle_seconds=0.0, release_when_idle_seconds=0.05)
+    c = await make_controller(ctx, link_factory=lambda port: link)
+    ctx.settings.set(ARMED_KEY, True)
+    assert await c.move_joint("left_arm", 60) is True
+    await asyncio.sleep(0.2)
+    assert link.lines[-1] == "OFF"
+    link.lines.clear()
+    assert await c.move_joint("left_arm", 70) is True
+    assert link.servo_lines(1)[0][1] == pytest.approx(60.0)  # the firmware jumps to the first target: where it was
+
+
+async def test_link_failure_latches_estop_off_the_loop(make_controller, make_ctx):
+    link = FakeLink()
+    ctx = real_ctx(make_ctx)
+    c = await make_controller(ctx, link_factory=lambda port: link)
+    ctx.settings.set(ARMED_KEY, True)
+    task = asyncio.create_task(c.run_gesture("raise_arms"))
+    await run_until(lambda: len(link.servo_lines()) >= 2)
+    link.fail = True
+    assert await task is False
     st = c.status()
-    assert st["simulation_only"] and "PCA9685 unavailable" in st["reason"]
-    assert c.health()["status"] == ServiceStatus.DEGRADED.value
-    assert await c.run_gesture("look_left") is True
+    assert st["estop"] is True and st["estop_source"] == "driver_error"
+    assert c.reset_emergency_stop() is False  # the base still won't take a line
+    link.fail = False
+    assert c.reset_emergency_stop() is True
 
 
-async def test_default_factory_without_smbus2_falls_back(make_controller, tmp_path, smbus2_blocker):
-    cal = write_calibration(tmp_path / "cal.yaml")
-    c = await make_controller(backend="pca9685", physical_enabled=True, calibration_file=str(cal))
-    assert c.physical is False and "smbus2" in c.status()["reason"]
-    assert smbus2_blocker.attempts == 1  # only attempted because all gates were open
+async def test_stop_makes_servos_limp_then_wheels_close_the_link(make_controller, make_ctx):
+    link = FakeLink()
+    c = await make_controller(real_ctx(make_ctx), link_factory=lambda port: link)
+    await c.stop()
+    assert "OFF" in link.lines and link.lines[-1] == "STOP" and link.closed
+    assert link.lines.index("OFF") < len(link.lines) - 1
 
 
 # ----------------------------------------------------------------- driver faults
-async def test_i2c_error_latches_estop_and_never_crashes(make_controller, make_ctx):
+async def test_driver_error_latches_estop_and_never_crashes(make_controller, make_ctx):
     ctx = make_ctx()
     events = collect(ctx.bus, [Topics.MOTION_ESTOP, Topics.SYSTEM_ERROR])
     c = await make_controller(ctx)
     task = asyncio.create_task(c.run_gesture("wave"))
     await run_until(lambda: c.ticks > 60)
-    c.driver.bus.fail_always = True
+    c.servos.fail_always = True
     assert await task is False
     st = c.status()
     assert st["estop"] is True and st["estop_source"] == "driver_error"
@@ -513,24 +551,11 @@ async def test_i2c_error_latches_estop_and_never_crashes(make_controller, make_c
     assert [e for e in events if e.topic == Topics.SYSTEM_ERROR][0].data["module"] == "motion"
     assert c._task is not None and not c._task.done()  # noqa: SLF001 - scheduler alive
     assert await c.run_gesture("wave") is False
-    assert c.reset_emergency_stop() is False  # bus still failing
-    c.driver.bus.fail_always = False
+    assert c.reset_emergency_stop() is False  # output still failing
+    c.servos.fail_always = False
     assert c.reset_emergency_stop() is True
     assert c.status()["error"] is None
     assert await c.run_gesture("look_left") is True
-
-
-async def test_i2c_error_on_physical_driver_runs_off_loop_and_latches(make_controller, make_ctx, tmp_path):
-    cal = write_calibration(tmp_path / "cal.yaml")
-    ctx = make_ctx(backend="pca9685", physical_enabled=True, calibration_file=str(cal))
-    spy = FactorySpy()
-    c = await make_controller(ctx, driver_factory=spy)
-    ctx.settings.set(ARMED_KEY, True)
-    task = asyncio.create_task(c.run_gesture("raise_arms"))
-    await run_until(lambda: len(spy.chip.energised_channels()) >= 2)
-    spy.bus.fail_next(1)
-    assert await task is False
-    assert c.status()["estop_source"] == "driver_error"
 
 
 # ----------------------------------------------------------------- scheduler idle / real time
@@ -559,13 +584,13 @@ async def test_release_when_idle(make_controller):
     c = await make_controller(release_when_idle_seconds=0.05, settle_seconds=0.0)
     assert await c.move_joint("left_arm", 60) is True
     await asyncio.sleep(0.2)
-    assert c.driver.chip.energised_channels() == []
+    assert c.servos.energised_channels() == []
     j = c.status()["joints"]["left_arm"]
     assert j["energised"] is False and j["known"] is True
     writes = record_writes(c)
     assert await c.move_joint("left_arm", 70) is True
     # re-energised where it was left, not at neutral
-    assert c.specs["left_arm"].pulse_to_angle(writes[0][2]) == pytest.approx(60, abs=0.1)
+    assert writes[0][2] == pytest.approx(60, abs=0.1)
 
 
 async def test_stall_pauses_motion_instead_of_jumping(make_controller):
@@ -578,7 +603,8 @@ async def test_stall_pauses_motion_instead_of_jumping(make_controller):
     assert await task is True
     by_ch, specs = angles_by_channel(c, writes)
     deltas = [abs(b[1] - a[1]) for a, b in zip(by_ch[1], by_ch[1][1:])]
-    assert max(deltas) <= specs[1].speed_limit / 50 * 1.05 + 1e-3
+    # never more than one send interval (plus a tick) of motion between two targets, stall or not
+    assert max(deltas) <= specs[1].speed_limit * (SEND_INTERVAL_S + 2 / 50) * 1.05 + 0.11
 
 
 async def test_invalid_config_disables_motion(make_controller):
@@ -591,13 +617,13 @@ async def test_invalid_config_disables_motion(make_controller):
     assert c.ticks == 0
 
 
-async def test_restart_after_stop_uses_a_fresh_driver(make_controller):
+async def test_restart_after_stop_uses_a_fresh_output(make_controller):
     c = await make_controller()
     assert await c.move_joint("head", 100) is True
     await c.stop()
-    old = c.driver
+    old = c.servos
     await c.start()
-    assert c.driver is not old and c.driver.chip.energised_channels() == []
+    assert c.servos is not old and c.servos.energised_channels() == []
     assert await c.move_joint("head", 80) is True
     assert c.status()["joints"]["head"]["angle"] == pytest.approx(80)
 

@@ -384,6 +384,13 @@ class JointBody(Body):
     speed_dps: float | None = Field(default=None, gt=0.0, le=360.0)
 
 
+class HoldBody(Body):
+    """Hold-to-move an arm or the head from the Drive card: re-sent while held, direction 0 when let go."""
+
+    joint: str = Field(min_length=1, max_length=40, pattern=r"^[a-z0-9_]+$")
+    direction: Literal[-1, 0, 1]  # +1 = raise the arm / turn the head to the robot's left
+
+
 ARM_PHRASE = "ARM MOTORS"
 
 

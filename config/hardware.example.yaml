@@ -87,24 +87,19 @@ media:
   browser_command: null
 
 # ---------------------------------------------------------------------------
-# Motion: 3-4x MG90S on a PCA9685 (head pan, arms, optional head tilt; docs/MOVEMENT.md).
+# Motion: v5's RP2040 base (firmware/base_controller) on the Pi's UART drives the two wheels
+# and three MG90S servos (head pan = 0, left arm = 1, right arm = 2; docs/MOVEMENT.md).
 # Follow docs/MOTION_SAFETY.md step by step:
-#   1. physical_enabled: false, backend: mock   <- start here (simulated servos)
-#   2. servos wired to their OWN regulated supply (common ground with the Pi),
-#      MOTION_SAFETY.md checklist A-C done -> physical_enabled: true, backend STILL mock
-#      (this is the calibration stage: scripts/calibrate_servos.py writes
-#      config/calibration.yaml; format reference: config/calibration.example.yaml)
-#   3. only with a valid calibration and checklist part D done -> backend: pca9685
-#      (a parent must still arm motion in the dashboard after every start)
-# diagnose.py reports "calibration pending" in stage 2 and FAILs backend: pca9685 +
-# physical_enabled: true without a valid calibration. The installer never enables motion.
+#   1. physical_enabled: false            <- start here (everything simulated)
+#   2. the base answers `scripts/base_test.py ping`, the wheels are set up (base_test.py wheels)
+#      -> physical_enabled: true and drive.backend: rp2040 (config/pi.yaml has the drive section)
+#   3. once the arms and head are wired and centred (base_test.py center) -> servo_output: rp2040
+# A parent must still arm the motors on the dashboard (Camera & drive page) after every start.
+# The installer never enables motion.
 # ---------------------------------------------------------------------------
 motion:
-  backend: mock            # mock | pca9685
   physical_enabled: false
-  i2c_bus: 1               # /dev/i2c-1 = GPIO2 (SDA, pin 3) / GPIO3 (SCL, pin 5)
-  i2c_address: 0x40        # PCA9685 default address
-
+  servo_output: "off"        # off | rp2040
 # ---------------------------------------------------------------------------
 # Sign in with ChatGPT + live voice (docs/CHATGPT.md). Sign in and start calls on the
 # dashboard's AI page; the sign-in is stored in data/chatgpt_auth.json (mode 0600), never
