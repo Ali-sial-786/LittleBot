@@ -530,17 +530,7 @@ input[type="range"] { width: 100%; height: 36px; accent-color: var(--brand); cur
 .limit-line { display: flex; flex-direction: column; gap: 6px; font-size: .88rem; color: var(--text-2); }
 .limit-line .row { justify-content: space-between; }
 
-/* ------------------------------------------------------------------ motion robot */
-.robot-wrap { display: grid; place-items: center; padding: 8px 0; }
-.robot-svg { width: 100%; max-width: 300px; height: auto; }
-.robot-svg .body { fill: var(--surface-3); stroke: var(--border-strong); stroke-width: 2; }
-.robot-svg .arm { fill: var(--brand); }
-.robot-svg .head { fill: var(--face-bg); }
-.robot-svg .eye { fill: var(--face-eye); }
-.robot-svg .joint { fill: var(--bg-elev); stroke: var(--border-strong); stroke-width: 2; }
-.robot-svg text { fill: var(--text-3); font-size: 12px; font-family: var(--font); font-weight: 600; }
-.robot-svg .moving { transition: transform .25s ease-out; }
-.robot-svg.estop .arm { fill: var(--danger); }
+/* ------------------------------------------------------------------ emergency stop (Drive card) */
 .estop-big {
   width: 100%; min-height: 76px; border-radius: 20px; border: 4px solid #f2c94c; cursor: pointer;
   background: var(--danger); color: #fff; font: inherit; font-size: 1.25rem; font-weight: 850; letter-spacing: .06em;
@@ -548,7 +538,6 @@ input[type="range"] { width: 100%; height: 36px; accent-color: var(--brand); cur
 }
 .estop-big svg { width: 30px; height: 30px; }
 .estop-big:hover { background: var(--danger-hover); }
-.joint-row { display: flex; flex-direction: column; gap: 4px; }
 
 /* ------------------------------------------------------------------ simulator chat */
 .chat { display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow-y: auto; padding: 4px; }
@@ -811,3 +800,17 @@ video.pv-media { width: 100%; height: 100%; background: #000; }
 .drive-pad.disabled .drive-btn:not(.drive-stop) { opacity: 0.4; }
 .drive-cm { width: 5.5em; }
 .drive-cm-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.motor-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; }
+.motor-line strong { min-width: 6.5em; }
+.arm-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 8px; }
+.arm-row[hidden] { display: none; }
+.arm-name { min-width: 0; overflow-wrap: anywhere; }
+.arm-btn {
+  min-width: 84px; min-height: 52px; padding: 0 10px; border-radius: 14px; border: 1px solid var(--border-strong);
+  background: var(--surface-2); color: var(--text); font: inherit; font-weight: 650; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+}
+.arm-btn svg { width: 20px; height: 20px; }
+.arm-btn:active, .arm-btn:focus-visible { background: var(--surface-3); outline: 2px solid var(--border-strong); }
+@media (max-width: 380px) { .arm-btn { min-width: 64px; } .arm-btn span { display: none; } }

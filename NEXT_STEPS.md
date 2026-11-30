@@ -41,12 +41,12 @@ Follow `HARDWARE_ARRIVAL_CHECKLIST.md` top to bottom. In short:
 
 ## P2 – servos (only after P0/P1 and the safety doc)
 
-1. Read `docs/MOTION_SAFETY.md`; build the separate servo supply with a common ground.
-2. `scripts/calibrate_servos.py --simulate`, then on hardware with horns removed.
-3. Set `motion.physical_enabled: true` (backend still `mock`), calibrate, then `backend: pca9685`.
+1. Read `docs/MOTION_SAFETY.md`; wire the servos to the RP2040 base and its 5 V.
+2. `scripts/base_test.py center` with the horns off; find each joint's range.
+3. Set `motion.servo_output: rp2040` (with `motion.physical_enabled: true`) in `config/local.yaml`.
 4. A parent arms motion from the dashboard each session.
-5. `python -m littlebot.motion off` switches every PCA9685 output off directly (used by
-   `scripts/safe_shutdown.sh --force`); verify it on the real chip during calibration.
+5. `python -m littlebot.motion off` sends STOP + OFF to the base directly (used by
+   `scripts/safe_shutdown.sh --force`); verify it on the robot.
 
 ## P3 – software improvements
 

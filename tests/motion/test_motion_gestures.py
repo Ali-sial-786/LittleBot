@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from littlebot.core.config import MotionConfig
 from littlebot.motion import gestures as G
-from littlebot.motion.joints import build_joint_specs, load_calibration
+from littlebot.motion.joints import build_joint_specs
 from littlebot.testing import FakeMotion
-
-from motion_testkit import write_calibration
 
 
 def test_gesture_names_cover_the_shared_vocabulary():
@@ -27,12 +25,6 @@ def test_all_gesture_keyframes_within_limits_for_default_config():
                 assert s.min_angle <= angle <= s.max_angle, (gesture.name, joint, angle)
             assert 0 < kf.speed <= 1.0
         assert all(v == 0 for v in gesture.keyframes[-1].pose.values()), f"{gesture.name} must end at neutral"
-
-
-def test_gestures_stay_within_calibrated_limits(tmp_path):
-    cal = load_calibration(write_calibration(tmp_path / "cal.yaml"))
-    specs = build_joint_specs(MotionConfig(), cal)
-    assert G.validate_gestures(specs) == []
 
 
 def test_gestures_are_gentle():

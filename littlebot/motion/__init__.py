@@ -1,9 +1,9 @@
-"""Motion subsystem: servo abstraction, mock + PCA9685 drivers, gestures, e-stop.
+"""Motion subsystem: joints, gestures, look_at, the wheels and e-stop, on v5's RP2040 base (or simulated).
 
-Physical motion is OFF by default and needs two independent keys:
-config (backend=pca9685 + physical_enabled + valid calibration) AND a parent arming
-it at runtime (``motion.physical_armed``, never persisted). See docs/MOTION_SAFETY.md
-and docs/modules/motion.md.
+Anything that really moves needs two independent keys: config (``motion.physical_enabled``, plus
+``motion.drive.backend: rp2040`` for the wheels and ``motion.servo_output: rp2040`` for the servos)
+AND a parent arming it at runtime (``motion.physical_armed``, never persisted). See
+docs/MOTION_SAFETY.md and docs/modules/motion.md.
 """
 
 from __future__ import annotations

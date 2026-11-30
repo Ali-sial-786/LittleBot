@@ -201,13 +201,17 @@ class SimPanel:
 
     def _draw_estop(self, surf: pygame.Surface, rect: pygame.Rect, y: int, motion: dict[str, Any] | None) -> int:
         estop = bool(motion and motion.get("estop"))
-        physical = bool(motion and motion.get("physical_enabled"))
+        servos_live = bool(motion and motion.get("simulation_only") is False)
+        drive = motion.get("drive") if motion else None
+        wheels_live = bool(isinstance(drive, dict) and drive.get("physical"))
         if motion is None:
             text, col = "motion unavailable", DIM
         elif estop:
             text, col = "E-STOP ACTIVE", BAD
         else:
-            text, col = ("motors: PHYSICAL" if physical else "motors: simulated") + "   (E = e-stop)", GOOD
+            live = [n for n, on in (("wheels", wheels_live), ("servos", servos_live)) if on]
+            text = (f"LIVE: {' + '.join(live)}" if live else "motors: simulated") + "   (E = e-stop)"
+            col = GOOD
         pill = pygame.Rect(rect.x + 12, y, rect.w - 24, 24)
         pygame.draw.rect(surf, (*col,) if estop else PANEL_LINE, pill, border_radius=12)
         pygame.draw.rect(surf, col, pill, width=2, border_radius=12)

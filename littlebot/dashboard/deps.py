@@ -59,6 +59,7 @@ class DashState:
                                         attempts_per_minute=cfg.login_attempts_per_minute)
         self.tasks: set[asyncio.Task[Any]] = set()
         self.named_tasks: dict[str, asyncio.Task[Any]] = {}
+        self.motion_hold: dict[str, Any] = {}  # the Drive card's hold-to-move: which joint, last keep-alive
         self.started_at = time.time()
         self.bind_host: str | None = None
         self.port: int | None = None

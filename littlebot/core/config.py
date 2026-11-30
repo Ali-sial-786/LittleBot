@@ -986,15 +986,15 @@ class MediaConfig(_Section):
 class ServoChannelConfig(_Section):
     # Angles are joint angles in degrees (0..180). See docs/modules/motion.md.
     # Validated by littlebot.motion.joints (invalid values disable motion, they never crash the app).
+    # channel: the RP2040 base's servo number (v5: 0 head, 1 left arm, 2 right arm). A joint on any other
+    # channel (head_tilt: v5 has no tilt servo) moves in the simulation only.
     channel: int
     neutral: float = 90.0
     min_angle: float = 45.0
     max_angle: float = 135.0
-    max_speed_dps: float = 90.0  # degrees per second
+    max_speed_dps: float = 90.0  # degrees per second (also the speed the base's firmware ramps the servo at)
     max_accel_dps2: float = 200.0  # acceleration limit, degrees per second^2
     inverted: bool = False  # servo angle = 180 - joint angle (mirrored mounting)
-    min_pulse_us: int = 500  # servo pulse at servo angle 0 (absolute bounds 500..2500)
-    max_pulse_us: int = 2500  # servo pulse at servo angle 180
     # Which limit a positive normalised gesture value moves toward: "raise" for arms,
     # "look to the robot's left" for the head (pan), "look up" for head_tilt.
     positive_toward: Literal["max", "min"] = "max"
@@ -1006,6 +1006,7 @@ class ServoChannelConfig(_Section):
 def _default_servos() -> dict[str, ServoChannelConfig]:
     # "head" is the PAN axis (turn left / right; name kept for compatibility), "head_tilt" the TILT axis
     # (nod up / down). A robot without one of them lists the others only (motion.servos replaces this whole map).
+    # v5 has servos 0..2 only: head_tilt (channel 3) nods in the simulation and on the face, never on a servo.
     return {
         "head": ServoChannelConfig(channel=0, neutral=90, min_angle=50, max_angle=130, max_speed_dps=60),
         "left_arm": ServoChannelConfig(channel=1, neutral=20, min_angle=10, max_angle=150, max_speed_dps=90),
@@ -1038,9 +1039,9 @@ class DriveConfig(_Section):
     voice tools (littlebot/skills/wheels.py) and anything else are refused until ``enabled``."""
 
     enabled: bool = False  # commands are refused while false
-    # rp2040: v5's base, the RP2040 on the deck over the Pi's UART (firmware/base_controller, "D <l> <r>" lines);
-    # motor_hat: placeholder for a motor HAT driver
-    backend: Literal["mock", "motor_hat", "rp2040"] = "mock"
+    # rp2040: v5's base, the RP2040 on the deck over the Pi's UART (firmware/base_controller, "D <l> <r>" lines).
+    # The servos (motion.servo_output: rp2040) share that same connection.
+    backend: Literal["mock", "rp2040"] = "mock"
     port: str = "/dev/ttyAMA0"  # rp2040: the Pi's UART (dtparam=uart0=on)
     top_speed_mm_s: float = 350.0  # rp2040: the firmware's max_mm_s, the wheel speed "D 100 100" asks for
     max_linear_mps: float = 0.15  # forward / back speed limit (hard ceiling in code: 0.5)
@@ -1057,14 +1058,14 @@ class DriveConfig(_Section):
 
 
 class MotionConfig(_Section):
-    backend: Literal["mock", "pca9685"] = "mock"
-    physical_enabled: bool = False  # MUST stay false until hardware is verified and calibrated
-    i2c_bus: int = 1
-    i2c_address: int = 0x40
-    pwm_frequency: int = 50
+    # The first key of two for anything that really moves (the wheels and the servos): false = everything is
+    # simulated. The second key is a parent's arming on the dashboard ("ARM MOTORS", never remembered).
+    physical_enabled: bool = False
+    # The arms and the head's pan servo: off = simulated (the drawing moves, nothing else); rp2040 = the v5 base's
+    # servo outputs, over the wheels' UART (needs motion.drive.backend: rp2040 and physical_enabled, then arming).
+    servo_output: Literal["off", "rp2040"] = "off"
     update_hz: float = 50.0
     servos: dict[str, ServoChannelConfig] = Field(default_factory=_default_servos)
-    calibration_file: str = "config/calibration.yaml"
     positions_hz: float = 10.0  # motion.positions event rate while moving
     speed_scale: float = 1.0  # global slow-down factor for every movement (0 < x <= 1)
     min_move_seconds: float = 0.25  # no movement is ever shorter than this
@@ -1079,6 +1080,12 @@ class MotionConfig(_Section):
     idle_motion_seconds: float = 90.0  # a tiny idle shift about this often while nothing happens (0 = never)
     look: LookConfig = Field(default_factory=LookConfig)
     drive: DriveConfig = Field(default_factory=DriveConfig)
+
+    @field_validator("servo_output", mode="before")
+    @classmethod
+    def _off_is_off(cls, v: Any) -> Any:
+        # YAML reads a bare `off` as false: `servo_output: off` means "off" here, as it reads.
+        return "off" if v is False else v
 
 
 class DashboardConfig(_Section):
@@ -1353,6 +1360,44 @@ def migrate_local(local: dict[str, Any]) -> dict[str, Any]:
     return {**local, "display": fixed}
 
 
+# Settings of the old PCA9685 servo board (before v5's RP2040 base drove the servos). A robot's config/local.yaml
+# may still have them: they are dropped with a warning instead of stopping LittleBot from starting.
+RETIRED_MOTION_KEYS = ("backend", "i2c_bus", "i2c_address", "pwm_frequency", "calibration_file")
+RETIRED_SERVO_KEYS = ("min_pulse_us", "max_pulse_us")
+
+
+def drop_retired_motion_keys(data: dict[str, Any]) -> dict[str, Any]:
+    """``data`` without the old servo board's motion settings (and ``motion.drive.backend: motor_hat``, a placeholder
+    that never drove anything, read as ``mock``), with one warning naming what was ignored."""
+    motion = data.get("motion") if isinstance(data, dict) else None
+    if not isinstance(motion, dict):
+        return data
+    fixed = dict(motion)
+    said = [f"motion.{k}" for k in RETIRED_MOTION_KEYS if k in fixed]
+    for k in RETIRED_MOTION_KEYS:
+        fixed.pop(k, None)
+    servos = fixed.get("servos")
+    if isinstance(servos, dict):
+        new_servos = {}
+        for name, entry in servos.items():
+            if isinstance(entry, dict) and any(k in entry for k in RETIRED_SERVO_KEYS):
+                said.extend(f"motion.servos.{name}.{k}" for k in RETIRED_SERVO_KEYS if k in entry)
+                entry = {k: v for k, v in entry.items() if k not in RETIRED_SERVO_KEYS}
+            new_servos[name] = entry
+        fixed["servos"] = new_servos
+    drive = fixed.get("drive")
+    if isinstance(drive, dict) and drive.get("backend") == "motor_hat":
+        fixed["drive"] = {**drive, "backend": "mock"}
+        said.append("motion.drive.backend motor_hat")
+    if not said:
+        return data
+    logging.getLogger("littlebot.config").warning(
+        "ignoring the old servo board's settings: %s (v5 moves the servos through the RP2040 base: "
+        "motion.servo_output). Remove them from config/local.yaml (scripts/set_config.py --unset <key>) to stop this "
+        "warning.", ", ".join(said))
+    return {**data, "motion": fixed}
+
+
 def load_config(
     mode: str | Mode | None = None,
     config_file: str | Path | None = None,
@@ -1386,6 +1431,7 @@ def load_config(
     data.pop("typesafe_api_key", None)
     for name, _env, _file in EXTRA_KEYS:
         data.pop(name, None)
+    data = drop_retired_motion_keys(data)
 
     cfg = LittleBotConfig.model_validate(data)
     if chosen != Mode.OFFLINE:

@@ -4,7 +4,7 @@ display:
   scale: 1.0             # the 1024x600 screen at its own size (try 0.75 on a small laptop screen)
   show_sim_panel: true
 motion:
-  backend: mock
   physical_enabled: false
+  servo_output: "off"
   look:
     camera_on_head: false   # a laptop webcam (or the Simulator's pretend face) doesn't turn with the drawn head

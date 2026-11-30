@@ -604,34 +604,21 @@ def test_diagnose_never_prints_secret_values(tmp_path: Path) -> None:
     assert by_name["env_file"]["status"] == "WARN"  # world-readable .env
 
 
-@pytest.mark.parametrize("backend,physical,calibration,expected", [
-    ("mock", False, None, "PASS"),
-    ("pca9685", False, None, "PASS"),
-    ("mock", True, None, "WARN"),          # calibration stage: physical on, backend still mock
-    ("mock", True, "bad", "WARN"),
-    ("mock", True, "good", "INFO"),
-    ("pca9685", True, None, "FAIL"),
-    ("pca9685", True, "bad", "FAIL"),
-    ("pca9685", True, "good", "WARN"),     # configured for real motion: allowed but flagged
-    ("mock", False, "bad", "WARN"),        # a broken calibration file is worth knowing about
+@pytest.mark.parametrize("wheels,servos,physical,expected", [
+    ("mock", "off", False, "PASS"),
+    ("rp2040", "rp2040", False, "PASS"),    # configured, but the first key is off: everything simulated
+    ("mock", "off", True, "INFO"),          # physical on, nothing real configured
+    ("rp2040", "off", True, "WARN"),        # v5 today: the real wheels, simulated servos
+    ("rp2040", "rp2040", True, "WARN"),     # wheels and servos real: allowed but flagged
+    ("mock", "rp2040", True, "WARN"),       # servos need the base's link: they stay simulated
 ])
-def test_diagnose_motion_safety_rules(tmp_path: Path, backend: str, physical: bool, calibration: str | None,
-                                      expected: str) -> None:
-    calib = tmp_path / "calibration.yaml"
-    if calibration == "good":
-        calib.write_text((ROOT / "config" / "calibration.example.yaml").read_text())
-    elif calibration == "bad":
-        calib.write_text("version: 1\nservos:\n  head: {channel: 0}\n")
-    env = dict(os.environ, LITTLEBOT__MOTION__BACKEND=backend,
-               LITTLEBOT__MOTION__PHYSICAL_ENABLED=str(physical).lower(),
-               LITTLEBOT__MOTION__CALIBRATION_FILE=str(calib))
+def test_diagnose_motion_safety_rules(wheels: str, servos: str, physical: bool, expected: str) -> None:
+    env = dict(os.environ, LITTLEBOT__MOTION__DRIVE__BACKEND=wheels, LITTLEBOT__MOTION__SERVO_OUTPUT=servos,
+               LITTLEBOT__MOTION__PHYSICAL_ENABLED=str(physical).lower())
     res = subprocess.run([sys.executable, str(SCRIPTS / "diagnose.py"), "--section", "config", "--json"],
                          capture_output=True, text=True, cwd=ROOT, env=env, timeout=120)
     checks = {c["name"]: c for c in json.loads(res.stdout)["sections"]["config"]}
     assert checks["motion_safety"]["status"] == expected, checks["motion_safety"]
-    if expected == "FAIL":
-        assert res.returncode == 1
-
 
 def test_decode_throttled(diag: ModuleType) -> None:
     assert diag.decode_throttled(0) == []
@@ -742,7 +729,7 @@ def test_hardware_example_config_is_valid_and_safe() -> None:
     cfg = load_config("pi", config_file=ROOT / "config" / "hardware.example.yaml", environ={}, use_dotenv=False,
                       include_local=False)
     assert cfg.motion.physical_enabled is False
-    assert cfg.motion.backend == "mock"
+    assert cfg.motion.servo_output == "off"
     assert cfg.dashboard.lan_access is False
     assert cfg.dashboard.host == "127.0.0.1"
     assert cfg.display.fullscreen is True

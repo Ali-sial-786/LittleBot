@@ -45,7 +45,7 @@ Options:
   --with-service       start LittleBot automatically on desktop login
                        (systemd user service + XDG autostart entry; recommended)
   --headless-service   install the HEADLESS system service instead (dashboard, no face)
-  --enable-i2c         enable the I2C bus for the future PCA9685 servo board
+  --enable-i2c         enable the I2C bus for the UPS HAT's battery gauge
                        (servos still stay disabled: motion.physical_enabled=false)
   --system-opencv      use apt python3-opencv (venv with --system-site-packages)
                        instead of the opencv-python-headless pip wheel
@@ -245,7 +245,7 @@ APT_WANTED=(
     v4l-utils                              # v4l2-ctl: camera inspection
     alsa-utils                             # aplay / arecord / alsamixer
     pulseaudio-utils                       # pactl (talks to PipeWire's pulse server)
-    i2c-tools                              # i2cdetect (servo board, later)
+    i2c-tools                              # i2cdetect (the UPS HAT)
     wlr-randr                              # Wayland screen mode / rotation tool
     fonts-dejavu-core                      # readable fonts for the dashboard / kiosk
 )
@@ -308,7 +308,7 @@ if ((NO_WAKE)); then
 else
     info "wake word: pip install -e \".[local-stt]\" (Vosk, offline, ~3 MB)$( ((NO_MODELS)) || echo ' + its English model (40 MB)'); a failure only warns"
 fi
-((ENABLE_I2C)) && info "i2c: enable the I2C bus with raspi-config (servos remain disabled in config)"
+((ENABLE_I2C)) && info "i2c: enable the I2C bus with raspi-config (for the UPS HAT; motors remain disabled in config)"
 if ((NO_AUDIO_DEFAULT)); then
     info "audio default: skipped (--no-audio-default)"
 else
@@ -454,7 +454,7 @@ if [[ -f "$REPO_DIR/.env" || $DRY_RUN -eq 1 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 6. Optional: I2C (for the future servo board) - never on by default
+# 6. Optional: I2C (for the UPS HAT's battery gauge) - never on by default
 # ---------------------------------------------------------------------------
 if ((ENABLE_I2C)); then
     step "Enabling I2C"

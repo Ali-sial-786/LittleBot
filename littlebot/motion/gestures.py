@@ -3,7 +3,7 @@
 Positions are normalised per joint (see ``JointSpec.resolve``): 0 = neutral, +1 = the
 limit named by ``positive_toward`` (arms: raised; ``head`` (pan): turned to the robot's
 LEFT; ``head_tilt``: looking UP), -1 = the opposite limit. Gestures therefore follow
-whatever limits calibration found and can never leave them. Every gesture is deliberately
+whatever limits the configuration sets and can never leave them. Every gesture is deliberately
 gentle: small amplitudes (|position| <= 0.85), reduced speed (``speed`` is a fraction of
 each joint's max speed, <= 0.8) and it ends at neutral.
 

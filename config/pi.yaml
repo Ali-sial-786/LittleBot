@@ -33,11 +33,15 @@ audio:
   tts:
     provider: auto      # espeak-ng if installed; piper if a model is configured
 motion:
-  backend: mock         # the servos: switch to pca9685 only after calibration (docs/MOTION_SAFETY.md)
   # Off in every shipped config (docs/MOTION_SAFETY.md). For v5's real wheels (the RP2040 base) set
-  # motion.physical_enabled: true in config/local.yaml: a parent can then arm them on the dashboard (Motion page),
-  # nothing moves before that, and the servos stay simulated while backend is mock.
+  # motion.physical_enabled: true in config/local.yaml: a parent can then arm them on the dashboard (Camera &
+  # drive page, "ARM MOTORS"); nothing moves before that.
   physical_enabled: false
+  # The arms and the head's pan servo: off (simulated) until they are wired to the base. Then set
+  # motion.servo_output: rp2040 in config/local.yaml (they share the wheels' UART and the same arming).
+  servo_output: "off"
+  # The built-in joints fit v5: head (pan) = servo 0, left arm = 1, right arm = 2. v5 has no head-tilt servo:
+  # head_tilt (channel 3) keeps nodding on the face and in the simulation, and is never sent to the base.
   drive:
     enabled: true
     backend: rp2040     # the base over the Pi's UART (firmware/base_controller): "D <left %> <right %>"

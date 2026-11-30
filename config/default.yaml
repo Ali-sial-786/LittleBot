@@ -264,33 +264,32 @@ media:
   chat_pause_minutes: 2  # a video paused for a chat ("Hey LittleBot" while it plays) stops this long after the chat
 
 motion:
-  # Servos are SIMULATED unless backend=pca9685 AND physical_enabled=true AND a valid
-  # calibration file exists - and even then outputs stay off until a parent arms motion
-  # in the dashboard (never remembered across restarts). Read docs/MOTION_SAFETY.md first.
-  backend: mock          # mock | pca9685
-  physical_enabled: false   # keep false until servos are wired, powered separately, and calibrated
-  i2c_bus: 1
-  i2c_address: 0x40
-  pwm_frequency: 50      # Hz; analog servos (MG90S) expect 50 Hz (allowed 40..60)
-  update_hz: 50          # motion scheduler rate while moving (idle = no ticks at all)
+  # Everything that moves is SIMULATED unless physical_enabled=true - and even then nothing
+  # moves until a parent arms the motors on the dashboard (Camera & drive page; never
+  # remembered across restarts). Read docs/MOTION_SAFETY.md first.
+  physical_enabled: false   # the wheels and servos of v5's RP2040 base (drive.backend / servo_output)
+  servo_output: "off"      # off | rp2040: the arms and head pan on the base's servo outputs (S <n> <deg> lines)
+  update_hz: 50          # motion scheduler rate while moving (idle = no ticks at all); servo targets go
+                         # to the base at most ~10 times a second, its firmware ramps in between
   positions_hz: 10       # motion.positions events while moving
   speed_scale: 1.0       # global slow-down for every movement (0 < x <= 1)
   min_move_seconds: 0.25
   settle_seconds: 0.5    # hold after energising a joint before moving it
   stop_all_returns_to_neutral: true   # parent STOP: halt smoothly, then return slowly to neutral
   homing_speed_factor: 0.4
-  release_when_idle_seconds: 0        # >0 de-energises servos after idling this long
-  calibration_file: config/calibration.yaml   # written by scripts/calibrate_servos.py (git-ignored)
-  # Per-joint limits (defaults are built in; calibration.yaml overrides them). "head" is the head's
-  # PAN axis (left/right), "head_tilt" its TILT axis (up/down). If you override `servos` here you
-  # must list ALL the joints your robot has (leave out one that is not fitted, e.g. head_tilt):
+  release_when_idle_seconds: 0        # >0 makes the servos limp (OFF) after idling this long
+  # Per-joint limits (defaults are built in). "head" is the head's PAN axis (left/right),
+  # "head_tilt" its TILT axis (up/down: no servo on v5, simulation only). channel = the base's
+  # servo number (0 head, 1 left arm, 2 right arm). If you override `servos` here you must list
+  # ALL the joints your robot has (leave out one that is not fitted, e.g. head_tilt):
   # servos:
   #   head:      {channel: 0, neutral: 90,  min_angle: 50, max_angle: 130, max_speed_dps: 60}
   #   left_arm:  {channel: 1, neutral: 20,  min_angle: 10, max_angle: 150, max_speed_dps: 90}
   #   right_arm: {channel: 2, neutral: 160, min_angle: 30, max_angle: 170, max_speed_dps: 90,
   #               inverted: true, positive_toward: min}
   #   head_tilt: {channel: 3, neutral: 90,  min_angle: 70, max_angle: 110, max_speed_dps: 60}
-  # (each joint also takes max_accel_dps2, min/max_pulse_us and soft_margin_deg: see docs/MOVEMENT.md)
+  # (each joint also takes max_accel_dps2 and soft_margin_deg: see docs/MOVEMENT.md; the pulse widths
+  # and the last word on each servo's limits live in the base's firmware: us_min/us_max, s0_min..s2_max)
   # Body language (littlebot/motion/body.py): gaze, nods and small gestures that follow the conversation.
   # The face parts work without servos; movements stay simulated until real servos are armed.
   body_language: true
@@ -305,9 +304,9 @@ motion:
     gain: 0.8            # how much of the offset one head turn takes
     settle_seconds: 0.6
     speed: 0.5           # fraction of each head joint's max speed
-  drive:                 # the wheels phase (littlebot/motion/drive.py): nothing calls it yet
+  drive:                 # the wheels (littlebot/motion/drive.py): the Drive card and the voice tools
     enabled: false       # commands are refused while false
-    backend: mock        # mock | motor_hat (placeholder: needs physical_enabled + arming, like the servos)
+    backend: mock        # mock | rp2040 (v5's base on the Pi's UART: needs physical_enabled + arming)
     max_linear_mps: 0.15
     max_angular_dps: 60
     max_linear_accel_mps2: 0.3

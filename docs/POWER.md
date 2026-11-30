@@ -137,29 +137,18 @@ If the bank fails: use the official PSU, a bank that explicitly supports **5 V /
 USB-PD for the Pi 5**, or a powered USB hub for the peripherals. Do not "fix" a failing
 bank with `usb_max_current_enable=1`.
 
-## 5. Servo power (later - read [MOTION_SAFETY.md](MOTION_SAFETY.md) first)
+## 5. Servo power (read [MOTION_SAFETY.md](MOTION_SAFETY.md) first)
 
 MG90S servos pull large current spikes (up to ~0.7-0.8 A each when stalled, *estimate*).
 Powered from the Pi they cause brown-outs, resets and SD corruption.
 
-- **Separate regulated 5-6 V supply** for the servos, rated >= 3 A for three MG90S
-  (e.g. a 5 V 3-4 A adapter, or a UBEC from a battery). Connect it to the PCA9685's
-  **V+ screw terminal**, never to the Pi's 5 V pins.
-- **PCA9685 logic**: VCC from the Pi's **3.3 V** (pin 1), SDA pin 3, SCL pin 5. With the
-  screen plugged onto the header these pins are under it: use a stacking header, a GPIO
-  splitter or wires soldered under the Pi (see [MOTION_SAFETY.md](MOTION_SAFETY.md) section 2).
-- **Common ground**: connect the servo supply's GND, the PCA9685 GND and a Pi GND pin
-  together - without it the PWM signal has no reference.
-- Add a 470-1000 uF electrolytic capacitor across V+/GND on the PCA9685 (most boards
-  have a footprint for it) to absorb spikes.
-- Put an **easy-to-reach switch** (and ideally a fuse) in the servo supply: it is the
-  real emergency stop. The PCA9685 keeps sending its last PWM pulses even if the Pi
-  crashes, so a software stop alone is not enough.
-- `motion.physical_enabled` stays `false` until the wiring checks in MOTION_SAFETY.md are
-  done; calibration then runs with `physical_enabled: true` and `backend: mock`.
-  `diagnose.py` shows "calibration pending" at that stage and FAILs `backend: pca9685` +
-  `physical_enabled: true` without a valid `config/calibration.yaml`. The installer never
-  enables motion.
+- On v5 the three servos run from the base's 6 x AA pack through its 5 V converter (Wagos C and D in
+  [hardware/enclosure_v5/WIRING.md](../hardware/enclosure_v5/WIRING.md)), with the RP2040 that drives them. Never
+  from the Pi or the UPS HAT: the two systems share only ground, through the UART's GND wire.
+- The base's **drive switch** is the real emergency stop: it cuts the wheels, the servos and the RP2040 at once. The
+  RP2040 keeps the servos at their last angle if the Pi crashes, so a software stop alone is not enough.
+- `motion.physical_enabled` stays `false` until the wiring checks in MOTION_SAFETY.md are done, and the servos also
+  need `motion.servo_output: rp2040`. The installer never enables motion.
 
 ## 6. Safe shutdown
 

@@ -264,16 +264,20 @@ send the cookie nor read a frame. `stop` and `snapshot` need the CSRF token like
 
 | Method | Path | Body | Calls |
 |---|---|---|---|
-| GET | `/api/motion` | | `status()`, `gestures()`, `physical_enabled` (config), `armed` (module), `arm_requested` (setting), `simulation_only`, `reason`, servo limits |
+| GET | `/api/motion` | | `status()`, `gestures()`, `physical_enabled` (config), `servo_output`, `armed` (module), `arm_requested` (setting), `simulation_only`, `reason`, `refusal`, `servo_hint` (how to make the servos live), servo limits, `drive` (the wheels' status) and `drive_refusal` |
 | POST | `/api/motion/gesture` | `{name ∈ gestures()}` | `run_gesture()` in the background; 404 unknown, 409 while e-stopped |
 | POST | `/api/motion/joint` | `{joint, angle, speed_dps?}` | `move_joint()`; 422 outside the joint's min/max |
-| POST | `/api/motion/neutral`, `/cancel` | | `neutral()`, `cancel()` |
-| POST | `/api/motion/estop` | | `emergency_stop("dashboard")` (synchronous) + disarm |
+| POST | `/api/motion/neutral` | | `neutral()` (also ends a hold) |
+| POST | `/api/motion/hold` | `{joint, direction: -1 \| 0 \| 1}` | hold-to-move: the joint moves toward that end at 30 deg/s while the page sends it again (every 300 ms); stops when it goes quiet for 1 s or `direction: 0`; 409 while e-stopped or refused |
+| POST | `/api/motion/estop` | | `emergency_stop("dashboard")` (synchronous: wheels `STOP`, servos `OFF`) + disarm, ends a hold |
 | POST | `/api/motion/estop/reset` | | `reset_emergency_stop()` |
 | POST | `/api/motion/arm` | `{armed, confirmation}` | disarm always allowed; arm only with `motion.physical_enabled` (else 403 "simulation only") and `confirmation == "ARM MOTORS"` (else 422) |
+| POST | `/api/motion/drive`, `/drive/stop` | `{linear, angular}` (shares of the limits) | the wheels, a keep-alive the page resends every 250 ms; `stop()` |
+| POST | `/api/motion/drive/move`, `/drive/turn` | `{meters}`, `{degrees}` | `forward()`, `turn()` in the background; 409 with the reason when refused |
 
-The Motion page draws the robot from `joints[*].position` (-1..1, 0 = neutral, +1 = arm
-raised / head turned to the robot's left), falling back to angles and limits.
+There is no Motion page: the Camera & drive page (`static/js/pages/drive_panel.js`) has a Motors card (wheels and
+servos Live / Simulated with the reason, arming, e-stop, reset), the drive pad, and an Arms & head card (hold
+buttons, neutral, gestures).
 
 ### Simulator
 

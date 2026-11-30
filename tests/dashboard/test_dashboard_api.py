@@ -592,6 +592,7 @@ async def test_motion_info_is_simulation_only(authed):
     assert "wave" in info["gestures"] and set(info["servos"]) == {"head", "head_tilt", "left_arm", "right_arm"}
     assert info["reason"] == "fake motion"  # the motion module's own explanation is passed through
     assert info["status"]["joints"]["left_arm"]["position"] == 0.0
+    assert info["servo_output"] == "off" and info["servo_hint"] and info["drive"] is None  # the fake has no wheels
 
 
 async def test_motion_gesture_joint_neutral(authed, dctx):
