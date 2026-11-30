@@ -2,8 +2,8 @@
 
 LittleBot can use **your own ChatGPT plan** instead of a paid API key, in two ways:
 
-* **ChatGPT answers** for the typed / push-to-talk conversation: the same short, checked
-  replies as the other cloud providers, with the same rules about who gets them.
+* **ChatGPT as the AI voice's brain** ([ASSISTANT.md](ASSISTANT.md)): it answers when Claude
+  can't (no Anthropic key, or Claude fails), with the same checks on every sentence.
 * **Live voice (GPT-Live):** a real-time spoken conversation with ChatGPT's voice through
   LittleBot's microphone and speaker. **A grown-up starts it from the dashboard and stays
   for the whole call.**
@@ -23,14 +23,14 @@ LittleBot can use **your own ChatGPT plan** instead of a paid API key, in two wa
 > stand-in, **not against OpenAI's real service and not on the robot's real microphone and
 > speaker** (see [Testing status](#testing-status)).
 
-| | ChatGPT answers (typed / push-to-talk) | Live voice |
+| | ChatGPT as the AI voice's brain | Live voice |
 |---|---|---|
-| Who starts it | LittleBot, when your child talks (or you press **Push to talk**) | Only you, from the dashboard, after ticking "I am with my child…" |
-| Child's age | Any age once you switch it on (optional minimum: `ai.min_age_months_for_cloud`) | Any age: you are there |
+| Who starts it | "Hey LittleBot", SPACE on the face, or typing on the Assistant page | Only you, from the dashboard, after ticking "I am with my child…" (or the wake word while the assistant's speech keys aren't set) |
+| Child's age | Any age (optional minimum: `ai.min_age_months_for_cloud`) | Any age: you are there |
 | Goes to OpenAI | Short text with personal info removed | The microphone **audio** of the call. Audio can't be cleaned of personal info |
-| Checked by LittleBot | Every reply, before it is spoken | Every caption of what the voice says, **while it is speaking** |
-| Limits | LittleBot's request limits + your plan's limits | 10-minute calls, hangs up after 90 s of quiet, your plan's limits |
-| Needs | Sign-in, cloud AI on, Privacy cloud on | Sign-in, Privacy cloud + microphone on, the `live` extra |
+| Checked by LittleBot | Every sentence, before it is spoken | Every caption of what the voice says, **while it is speaking** |
+| Limits | LittleBot's daily cap (`assistant.max_requests_per_day`) + your plan's limits | 10-minute calls, hangs up after 90 s of quiet, your plan's limits |
+| Needs | Sign-in, Privacy cloud on | Sign-in, Privacy cloud + microphone on, the `live` extra |
 
 ---
 
@@ -38,7 +38,7 @@ LittleBot can use **your own ChatGPT plan** instead of a paid API key, in two wa
 
 1. In the dashboard open **Privacy** and turn on **Cloud communication**. The sign-in button
    refuses to start without it, and nothing works in offline mode.
-2. Open **AI** → **ChatGPT account** → **Sign in with ChatGPT**. LittleBot shows a short code.
+2. Open **Assistant** → **ChatGPT account** → **Sign in with ChatGPT**. LittleBot shows a short code.
 3. On your phone or computer open **<https://auth.openai.com/codex/device>**, log in to ChatGPT
    and type the code. The code expires after 15 minutes. **Cancel** stops waiting.
 4. Within a few seconds the card shows **Signed in as a\*\*\*@example.com (Plus plan)**.
@@ -56,32 +56,32 @@ name. The tokens go only to `auth.openai.com` and `chatgpt.com`. LittleBot renew
 itself, shortly before it runs out. Anyone who can log in to the Pi as that user could copy the
 file, so keep the Pi's own password safe.
 
-**Sign out.** **AI** → **ChatGPT account** → **Sign out** ends any live call, asks OpenAI to
+**Sign out.** **Assistant** → **ChatGPT account** → **Sign out** ends any live call, asks OpenAI to
 cancel the sign-in (best effort: if the robot is offline the request can't be sent) and deletes
 the file. If you lose the robot, or signed out while it was offline, log out of all devices
 from ChatGPT's security settings.
 
-## 2. ChatGPT for typed and push-to-talk conversation
+## 2. ChatGPT as the AI voice's brain
 
-1. Sign in (section 1).
-2. **AI** → **Cloud AI** → **Provider**: choose **ChatGPT (sign in with your plan)**, then
-   **Save AI settings**.
-3. Switch on **Use cloud AI for conversation**.
-4. Optional: in **Connection test** pick ChatGPT (listed as "Chatgpt") and press **Test**.
+Sign in (section 1). There is nothing else to switch: the AI voice's text model is Claude with
+ChatGPT behind it ([CLAUDE.md](CLAUDE.md)); with no Anthropic key, or when Claude fails,
+ChatGPT answers. (`text: {provider: chatgpt}` in `config/local.yaml` makes ChatGPT the first
+choice.) The typed / push-to-talk conversation and its provider choice were removed on
+2026-11-29.
 
-The usual gates still apply on every turn ([AI_SAFETY.md §1](AI_SAFETY.md#1-who-gets-which-kind-of-conversation)):
-cloud AI on, Privacy cloud on, and the hourly and daily request limits. There is no age gate
-by default (set `ai.min_age_months_for_cloud`, e.g. to 24, to keep a young child on scripted
-replies). LittleBot answers like a home assistant for you (the weather, the news, facts,
-recipes, parenting and health questions, in two to four sentences) and keeps it short and
-playful with your child. Each reply is length-limited (`ai.max_words`, default 60) and checked
-before it is spoken, but the check only stops what could harm a small child
+The usual gates apply on every question ([AI_SAFETY.md §1](AI_SAFETY.md#1-who-gets-which-kind-of-conversation)):
+Privacy cloud on and the daily cap. There is no age gate by default (set
+`ai.min_age_months_for_cloud`, e.g. to 24, to keep the cloud away from a young child).
+LittleBot answers like a home assistant for you (the weather, the news, facts, recipes,
+parenting and health questions) and keeps it short, simple and warm with a child (at most
+`ai.max_words`, default 60). Every sentence is checked before it is spoken, but the check only
+stops what could harm a small child
 ([AI_SAFETY.md §2](AI_SAFETY.md#2-enforced-in-code-vs-asked-in-the-prompt)). Personal info is
-removed from what was said before it is sent. The nickname and interests are shared only if
-you switch that on.
+removed from what was said before it is sent. The nickname is shared only if that switch is on
+("What the AI may know" on the Assistant page).
 
-ChatGPT requests count as **$0** in "Usage today", so the daily budget never stops them. The
-request limits do, and so do your plan's own limits.
+ChatGPT questions have no per-token cost; the daily cap counts them, and your plan's own limits
+apply.
 
 ## 3. Live voice (GPT-Live)
 
@@ -94,7 +94,7 @@ peekaboo or says a few lines of a nursery rhyme, and it helps the grown-up play.
 ### Start and stop
 
 1. Sign in (section 1). In **Privacy**, turn on **Cloud communication** and the **Microphone**.
-2. **AI** → **Live voice (GPT-Live)**: tick **I am with my child and will stay for the whole
+2. **Assistant** → **Live voice (GPT-Live)**: tick **I am with my child and will stay for the whole
    conversation**.
 3. Press **Start live voice**. The card shows "Connecting…", then **Listening**. Just talk.
    It also shows **Talking**, **Looking something up…**, the time left, the voice in use, the
@@ -107,7 +107,7 @@ colour is my cup?": LittleBot takes **one photo**, ChatGPT answers, and the voic
 With the switch off, no photo is taken and the voice says it can't see right now. See
 [section 4](#4-letting-the-ai-see-camera).
 
-The provider choice, the "Use cloud AI" switch and your child's age don't matter here. You
+Your child's age (`ai.min_age_months_for_cloud`) doesn't matter here. You
 start every call yourself (here, or by saying "Hey LittleBot": [wake word](#wake-word-hey-littlebot)),
 and you are there for all of it.
 
@@ -226,7 +226,7 @@ why live voice only runs while you are there.
 ### Usage
 
 Live voice uses your plan's voice allowance, and LittleBot adds no cost of its own. Calls and
-their look-ups are **not** counted in the AI page's "Usage today" or its request limits. The time
+their look-ups are **not** counted in the AI voice's daily cap (Assistant page). The time
 limit, the idle hang-up and your plan's limits are what keep it bounded.
 
 ### Installing live voice
@@ -240,8 +240,7 @@ including ChatGPT text answers, still works.
 
 The GPT-Live voice only speaks inside a call: there is no "read this text" service for it. So
 LittleBot **records its fixed lines once** in that voice and plays the recordings: the
-activities' lines, the screen games' animal noises, the scripted chat replies and greetings,
-and the fallback / safety lines. Everything else (the AI's answers, what the child said) keeps
+activities' lines, the screen games' animal noises, the greetings and the safety lines. Everything else (the AI's answers, what the child said) keeps
 the built-in text-to-speech voice.
 
 **Activities** page → **Activity voices** → **Record activity voices in the ChatGPT voice**.
@@ -264,11 +263,11 @@ cd ~/LittleBot
 ```
 
 Without `--missing` every line is recorded again (replacing the old recording). `--retries N`
-(default 2) and `--lines-per-call N` (default 40) tune the recording; `--all-ages` adds the
-scripted replies meant for older children.
+(default 2) and `--lines-per-call N` (default 40) tune the recording. (`--all-ages` chose the old
+voice's scripted replies; it no longer changes anything.)
 
 * **The child's nickname** ("Hi Amara! Let's play peekaboo!") is sent to ChatGPT only with your
-  OK: the card's *Also record the lines with …'s name* box, `--with-name`, or the AI page's switch
+  OK: the card's *Also record the lines with …'s name* box, `--with-name`, or the Assistant page's switch
   to share the child's name. Otherwise those few lines keep the robot voice.
 * **Checked line by line.** Each take's transcript must match the line (ignoring case,
   punctuation, spelling of numbers and "Moooo" vs "Moo"). A mismatch is asked again twice; a
@@ -343,7 +342,7 @@ as if you had pressed **Start live voice**.
   hang-up, a lost connection; not after "goodbye", "stop" or a video starting), a few words said by
   someone facing the camera start the next chat, and those words are its first turn. This is the one
   exception to "nothing is sent until it hears the phrase". `wake.follow_up_seconds: 0` turns it off.
-* **The switch:** **AI** → **Live voice** → **Wake word: say "Hey LittleBot" to start live voice**
+* **The switch:** **Assistant** → **Live voice** → **Wake word: say "Hey LittleBot" to start live voice**
   (on by default). The line under it says "Listening for …", why it is paused or what is missing,
   and what happened the last time it heard you. Saying the phrase counts as a grown-up starting
   the call; turn the switch off if your child could start calls when you are not there.
@@ -426,7 +425,7 @@ shirt?". It is **off by default**.
 
 ### Ask
 
-* **From the dashboard:** **AI** → **Ask what LittleBot sees**. Type a question (or leave it
+* **From the dashboard:** **Assistant** → **Ask what LittleBot sees**. Type a question (or leave it
   empty for "What do you see?"), press **Look and answer**, and the answer appears below the
   button. Tick **Say the answer out loud** to have LittleBot say it too. The card also shows
   **Photos sent today** and, while it can't look, why (for example "turn it on in Privacy").
@@ -461,8 +460,8 @@ shirt?". It is **off by default**.
 * A photo is taken **only when someone asks**, **only if you turned the switch on**, and only
   while the **Camera** and **Cloud communication** switches are on (and not in offline mode).
   Turning any of them off stops further photos at once.
-* The everyday typed / push-to-talk conversation doesn't take photos. Only the **Look and
-  answer** button and live voice do.
+* An everyday question doesn't take photos. Only the **Look and answer** button, a camera
+  question to the AI voice ("what am I holding?") and live voice do.
 
 ### Limits
 
@@ -483,13 +482,14 @@ confetti.
 
 * **Live voice:** ask "make a happy face", "wink" or "play peekaboo". The voice hands it to
   LittleBot (like a look-up), the face plays it straight away, and the voice carries on talking.
-* **Typed / push-to-talk:** ChatGPT may end a reply with a hidden tag such as `[face: happy]`.
-  LittleBot removes it before speaking (it is never spoken, stored or shown) and plays that face.
+* **The AI voice:** the brain sets the face with each sentence ([ASSISTANT.md](ASSISTANT.md)).
+  A hidden tag such as `[face: happy]` in a text answer is removed before speaking (never spoken,
+  stored or shown) and plays that face.
 
 ## 5. Asking LittleBot to do things
 
 With **Sign in with ChatGPT**, you (or your child) can ask LittleBot to control itself and its app:
-in typed chat, with **Push to talk**, or during a **live voice** call. ChatGPT picks one of LittleBot's
+through the AI voice, typed on the Assistant page, or during a **live voice** call. ChatGPT picks one of LittleBot's
 *tools*, LittleBot does it, and ChatGPT says in a few words what happened. Switch it off with
 `chatgpt.tools_enabled: false` (ChatGPT then only answers).
 
@@ -735,9 +735,9 @@ behind it. The live voice stays GPT-Live. See [CLAUDE.md](CLAUDE.md).
 | "Turn on cloud communication in Privacy first." | Cloud is off | **Privacy** → Cloud communication on |
 | "Code sign-in is off for your ChatGPT account…" | Device code login is disabled in ChatGPT | ChatGPT → **Settings** → **Security** → turn on **device code login**, then sign in again |
 | "The sign-in code expired before it was used." | The 15 minutes ran out | Press **Sign in with ChatGPT** again for a new code |
-| "The ChatGPT sign-in expired. Sign in again…", **Not signed in with ChatGPT**, the AI page's reason says "ChatGPT sign-in rejected (sign in again)", or Test shows `expired` | OpenAI no longer accepts the sign-in (for example after "log out of all devices" or a password change) | Sign in again (section 1) |
-| Live: "Live voice is not available for this ChatGPT account or region…"; text: Test shows `forbidden` (HTTP 403) | OpenAI doesn't offer this endpoint to your account, plan or country. Having a subscription doesn't guarantee access | Nothing LittleBot can fix. Use scripted replies or an API key provider |
-| Live: "ChatGPT voice usage limit reached…"; text: Test shows `usage_limit` (HTTP 429) | Your plan's allowance is used up | Wait until it resets. LittleBot uses scripted replies meanwhile. `plan_not_included` means your plan doesn't include it at all |
+| "The ChatGPT sign-in expired. Sign in again…", **Not signed in with ChatGPT**, the ChatGPT account card says "ChatGPT sign-in rejected (sign in again)" | OpenAI no longer accepts the sign-in (for example after "log out of all devices" or a password change) | Sign in again (section 1) |
+| Live: "Live voice is not available for this ChatGPT account or region…"; text: the log says `forbidden` (HTTP 403) | OpenAI doesn't offer this endpoint to your account, plan or country. Having a subscription doesn't guarantee access | Nothing LittleBot can fix. Use an Anthropic API key for the AI voice ([CLAUDE.md](CLAUDE.md)) |
+| Live: "ChatGPT voice usage limit reached…"; text: the log says `usage_limit` (HTTP 429) | Your plan's allowance is used up | Wait until it resets. With an Anthropic key, Claude still answers. `plan_not_included` means your plan doesn't include it at all |
 | Live: "The undocumented ChatGPT voice endpoint is unavailable or changed."; text: Test shows `endpoint_changed` (HTTP 404) | OpenAI changed or removed the undocumented endpoint | Update LittleBot (`git pull`, then `scripts/install_pi.sh --yes`). If no fix exists yet, it has stopped working |
 | **Ask what LittleBot sees** says "Can't look right now" | A switch is off, you're not signed in, or there is no camera. The card says which | Turn on **Camera**, **Cloud communication** and **Let the AI look through the camera when asked** in **Privacy**, and sign in (section 4) |
 | Test shows `model_unavailable` | None of the models in `chatgpt.models` is offered to your account | Put a model your plan offers in `chatgpt.models` |
@@ -805,9 +805,7 @@ tool, then, because the endpoint keeps nothing (`store: false`), sends the histo
 model's items (reasoning with its `encrypted_content`, the call; without their `id`, as Codex does)
 and `{"type": "function_call_output", "call_id": …, "output": …}`. Up to `chatgpt.max_tool_rounds`
 rounds, then the text of the last answer is used (validated as always). A tool never raises: a
-crash becomes `error: the action failed` for the model. In typed chat the whole answer may take
-30 s longer than `ai.timeout_seconds`; a video / activity / sleep a tool asked for is queued and
-runs after the reply is spoken (`ConversationEngine._after_turn`). In live voice, hand-offs that ask
+crash becomes `error: the action failed` for the model. In live voice, hand-offs that ask
 for something ("start the peekaboo activity", "show me a video", "go to sleep"; `CONTROL_WORDS`)
 go to the tool-enabled text model instead of the face / camera paths, and the queued take-over runs
 after the call ends with "handed over" (`LiveCall._handover_due`: the voice spoke and went quiet, or
@@ -938,8 +936,7 @@ plan, the one-time code and the live status, never tokens.
 `littlebot/activities/lines.py`, `littlebot/audio/voice_lines.py`). `spoken_lines.collect` gathers
 the fixed lines: the activities' `say` texts and sung words, placeholders filled the way the engine
 fills them (profile values; every item of the `pick` / `for_each` data lists; `set` values; `{round}`;
-at most 40 combinations per sentence), the peekaboo game's `host.say` noises, the offline provider's
-scripted replies for the child's age (`MockProvider.scripted_lines`), the conversation's fallbacks and
+at most 40 combinations per sentence), the peekaboo game's `host.say` noises and
 the safety lines (`safety.content.fixed_lines`). `record_lines` makes a call with the same offer and
 voice fall-backs as live voice (`open_call`, shared with `scripts/record_giggle.py`, as are the call's
 silent microphone `mic_track` and `tidy`). For each line it sends the note "Say exactly, word for word,
@@ -956,8 +953,8 @@ back to text-to-speech; the index is re-read when the file changes. Dashboard: `
 
 ### Configuration
 
-`chatgpt:` section (`littlebot/core/config.py`, `ChatGPTConfig`). Select the text provider with
-`ai.provider: chatgpt` (or on the AI page).
+`chatgpt:` section (`littlebot/core/config.py`, `ChatGPTConfig`). To make ChatGPT the text model's
+first choice: `text: {provider: chatgpt}` ([CLAUDE.md](CLAUDE.md)).
 
 | Key | Default | Meaning |
 |---|---|---|

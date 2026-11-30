@@ -205,7 +205,7 @@ def main() -> int:
                     help="only this activity (id or name; repeatable), or a group: activities, games, replies, robot")
     ap.add_argument("--missing", action="store_true", help="only lines not recorded yet")
     ap.add_argument("--for-age", action="store_true", help="only activities that suit your child's age now")
-    ap.add_argument("--all-ages", action="store_true", help="the scripted chat replies for every age, not just now")
+    ap.add_argument("--all-ages", action="store_true", help="no longer changes anything (the scripted chat replies were removed); kept so old commands run")
     name = ap.add_mutually_exclusive_group()
     name.add_argument("--with-name", dest="with_name", action="store_true", default=None,
                       help="also record the lines with your child's name (sends the name to ChatGPT)")

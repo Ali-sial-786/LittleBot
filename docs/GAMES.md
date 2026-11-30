@@ -114,9 +114,8 @@ speaker when a game starts - e.g. a voice tool starts a game in the middle of Li
 the game takes only the screen and *shares* the rest, so the reply is not cut off, and leaves the
 robot state to the conversation. Likewise live voice (PARENT priority) starting during a game takes
 the face / speaker while the game stays on screen. When the conversation ends, the game takes them
-back. A local push-to-talk turn (`conversation`, CONVERSATION priority) is refused while a game
-holds the face - voice features that want LittleBot's face back should call `ctx.games.stop()`
-first.
+back. Voice features that want LittleBot's face back while a game holds it should call
+`ctx.games.stop()` first.
 
 ### Display hook
 

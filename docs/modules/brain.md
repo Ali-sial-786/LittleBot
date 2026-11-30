@@ -1,151 +1,72 @@
-# Module: brain (conversation engine)
+# Module: brain (what the voices share for thinking)
 
-`littlebot/brain/` turns something the child said into one short, safe, spoken reply.
+`littlebot/brain/` is no longer a voice of its own. The old push-to-talk conversation engine (its scripted
+mock, the raw Anthropic / OpenAI providers and the usage budget) was removed on 2026-11-29: the **AI voice**
+(`littlebot/assistant`, [../ASSISTANT.md](../ASSISTANT.md)) is LittleBot's voice, with GPT-Live
+(`littlebot/chatgpt/live.py`) as its fallback. What both of them use stays here.
+
 Safety rationale and parent instructions: [../AI_SAFETY.md](../AI_SAFETY.md).
 
 ```
 littlebot/brain/
-  __init__.py          create_service(ctx) -> ConversationEngine
-  conversation.py      ConversationEngine (BrainAPI + Service): gating, turn flow, events
-  prompts.py           age-aware system prompt (cloud only), profile sanitising
-  usage.py             request limits + estimated daily budget (persisted per day, numbers only)
+  text_model.py        the text model: Claude (claude.model, then claude.fallback_models) with ChatGPT behind it;
+                       cloud_block(ctx): offline / cloud off stops every model
+  prompts.py           the pieces of the prompts: the child's age (age_description, _AGE_GUIDANCE), the emergency
+                       hints (EMERGENCY_HINTS), profile sanitising (clean_child_name, clean_profile_items), and
+                       GPT-Live's look-up prompt (build_system_prompt)
+  identity.py          who LittleBot is and who made it (ai.creator, ai.creator_relation)
+  remembered.py        what the family asked LittleBot to remember (the profile's "remembered" list)
+  face_actions.py      hidden [face: NAME] tags and the faces they play
   providers/
     base.py            ProviderReply, BaseProvider, typed errors
-    http.py            shared httpx plumbing: client injection, status -> error mapping, key redaction
-    mock.py            MockProvider: offline, deterministic, rule-based, age-aware; neutral "I'm listening"
-                       replies for unknown input, grown-up line for concerning input
-    anthropic.py       AnthropicProvider: POST /v1/messages (raw REST)
-    openai.py          OpenAIProvider: POST /v1/chat/completions (raw REST)
-littlebot/chatgpt/responses.py  ChatGPTProvider ("chatgpt"): the parent's ChatGPT plan via the
-                              undocumented Codex Responses endpoint (sign-in: littlebot/chatgpt/auth.py,
-                              ../CHATGPT.md); requests counted at $0 in the usage tracker
-littlebot/safety/content.py   validate_reply, sanitize_user_text, classify_child_input (word lists),
-                              directs_to_grownup, grownup_fallback
+    claude.py          ClaudeProvider (the Anthropic SDK: streaming, prompt caching, tools, web search)
+    timing.py          the one "text model:" log line per call
+littlebot/chatgpt/responses.py  ChatGPTProvider: the parent's ChatGPT plan (../CHATGPT.md)
+littlebot/safety/content.py     validate_reply, sanitize_user_text, classify_child_input
 ```
 
-No vendor SDKs: providers use `httpx` directly (small install on the Pi, deterministic
-tests with `httpx.MockTransport`).
+## What moved where
 
-## Public API (`core.interfaces.BrainAPI`)
-
-| Method | Returns |
+| The old voice had | Now |
 |---|---|
-| `await handle_utterance(text, *, source="simulated", speak=True)` | `{reply, provider, filtered, error, reason, expression, latency_ms, spoken, checks[, attention][, detail]}` |
-| `await converse_once()` | push-to-talk: listen → think → speak. Same keys + `heard` |
-| `providers()` | `[{name, configured, available, model, cloud, status}]` (`status`: ok / not_configured / auth_error) |
-| `await test_provider(name)` | `{ok, latency_ms, error, provider, model[, reply]}` |
-| `status()` | `{provider, active_provider, cloud_allowed, reason, usage: {requests_hour, requests_today, failed_today, cost_today_usd, budget_usd, max_requests_per_hour, max_requests_per_day, ...}, last_error, busy, phase, models, provider_status, last_provider, context_turns, store_transcripts, service}` |
-| `clear_history()` | forgets the in-memory context (+ opted-in transcripts); used by the dashboard "Clear history" |
-
-`error` values: `busy` (lease refused / already talking / state does not allow it), `stopped`
-(STOP ALL or preempted), `empty`, `no_audio`, `microphone_disabled`, `nothing_heard`, and
-provider failures `auth_error`, `rate_limited`, `quota_exceeded`, `timeout`, `network`,
-`server_error`, `overloaded`, `malformed`, `bad_request`, `not_found`, `billing`,
-`internal_error`. Provider failures still produce a friendly spoken `reply`
-("Hmm, my thinking cap is sleepy. Let's play instead!") with a `confused` face.
-
-`provider` is `mock`, `anthropic`, `openai`, `chatgpt` or `safety` (concerning-input reply). `attention` is present
-when the parent was alerted: a concern category (`safety`, `water`, `swallowed`, `emergency`, `stranger`,
-`hurt`, `lost`, `scared`, `help`) for concerning input, or `danger` when a cloud reply talked about a hazard
-while urging a grown-up (see AI_SAFETY.md §2a/§2b).
-
-## Turn flow
-
-1. **Lease** `face` (+ `audio_out`, `microphone` when speaking) at `Priority.CONVERSATION`.
-   Refused while an activity (50) or media (60) holds them → `{"error": "busy"}`; lower
-   priority reactions are preempted.
-2. **State** `LISTENING` (push-to-talk only; face `listening`) → `THINKING` (face `thinking`).
-   A sleeping robot is woken (`SLEEPING → IDLE`) by an explicit turn.
-3. **Concerning input?** (`classify_child_input`, run on the whole input *before* the `max_input_chars`
-   cap) → `brain.status {provider: "safety", status: "attention", detail: <category>}`, earlier context
-   cleared, `affectionate` face. The cloud still answers, its prompt told it may be an emergency
-   (`build_system_prompt(emergency=<category>)`), so a grown-up asking for help gets real steps; with no
-   cloud, a provider error or a blocked answer: the fixed, gentle, never cheerful "let's get a grown-up
-   right now" reply for the category.
-4. **Provider choice** (`select_provider`, see AI_SAFETY.md §1) — reason reported in `status()`.
-5. **Cloud call**: scrub PII (`sanitize_user_text`), age-aware system prompt (the child's companion and the
-   grown-ups' home assistant), tiny context, `asyncio.wait_for(timeout_seconds + 0.5)`; usage counted
-   before sending, tokens/cost after.
-6. **Validate** every reply (`validate_reply`): strip, say links as site names, cap words (`ai.max_words`,
-   any age), the few rules that protect the child (AI_SAFETY.md §2) → fallback.
-   A reply that urges a grown-up about a hazard (`ValidationResult.concern == "danger"`) is either spoken
-   (pure safety advice: every hazard mention is a warning) or replaced by the gentle
-   `GROWNUP_FALLBACK` ("Let's find a grown-up right now.") — never a cheerful game — and the engine
-   clears the context and publishes `brain.status {provider: <cloud>, status: "attention", detail: "danger"}`.
-7. Publish `brain.reply {text, provider, filtered}`.
-8. **Speak**: `SPEAKING`, expression from the reply (mock hint or heuristic), `audio.say()`
-   (bounded), then release back to `IDLE` — only if the robot is still in the state the
-   engine entered (never clobbers an activity that took over).
-
-`ctx.audio` / `ctx.face` may be `None`: the turn still runs and returns the reply.
-
-## Events
-
-| Topic | When | Payload |
-|---|---|---|
-| `brain.reply` | every answered turn | `{text, provider, filtered}` |
-| `brain.status` | start (`ready`), provider failure (`error` / `auth_error`), concerning input or a reply that urges a grown-up about a hazard (`attention`), successful key test (`ok`) | `{provider, status, detail}` — `detail` is a reason / error kind / category (`safety`, `water`, `swallowed`, `emergency`, `stranger`, `hurt`, `lost`, `scared`, `help`, `danger`), never transcript text |
-
-Subscribed: `system.stop_all` (cancel the in-flight request, stop speech, clear context),
-`state.changed` (clear context on `SLEEPING`), `settings.changed` (any `ai.*` change clears
-an `auth_error`; profile / cloud-off clear context), `audio.utterance` (auto-reply while
-`IDLE` and not busy; disable with `ai.reply_to_utterance_events: false`; repeats of the
-turn just handled are ignored).
+| worrying words alert the parents (`brain.status` attention, the category only) and the model is told | `littlebot/assistant/care.py` (`concern`, `emergency_note`), used by `assistant/agent.py` |
+| the gentle "let's get a grown-up" line when the answer can't be used | `care.grown_up_line`, said by the AI voice's brain when the model fails or says nothing |
+| a reply that urges a grown-up about a hazard alerts the parents | `agent._checked` (the `validate_reply` concern) |
+| personal details scrubbed before the cloud | `care.scrub` / `care.scrub_history` |
+| the child's age in the prompt; `ai.min_age_months_for_cloud` | `care.child_note` (the AI voice's prompt), `care.age_block` |
+| request limits and a daily budget | `care.DailyCap`: `assistant.max_requests_per_day` (a request count; Claude Haiku costs a fraction of a cent a request) |
+| "I didn't hear that" | `care.DIDNT_HEAR` (the voice session decides when to say it: see ASSISTANT.md) |
+| push-to-talk (SPACE on the face, the AI and Simulator pages) | SPACE starts the AI voice (`assistant.voice_front`), like "Hey LittleBot"; typed chat on the Assistant page |
 
 ## Configuration (`ai:` in config/default.yaml)
 
-Existing: `provider`, `anthropic_model` (`claude-haiku-5-5`), `openai_model` (`gpt-4o-mini`),
-`timeout_seconds`, `max_output_tokens`, `max_words`, `max_requests_per_hour`,
-`max_requests_per_day`, `daily_budget_usd`, `min_age_months_for_cloud`, `store_transcripts`.
-
-Added by this module:
-
 | Key | Default | Meaning |
 |---|---|---|
-| `anthropic_effort` | `low` | `output_config.effort` (thinking depth / cost / latency) |
-| `anthropic_thinking` | `adaptive` | `adaptive` = omit the param (model default); `disabled` sends `thinking: {type: disabled}` — accepted by Haiku 5.5 at low–high effort, **400 on Opus 5.5 / Sonnet 5.5** |
-| `thinking_headroom_tokens` | 400 | added to `max_tokens` for Anthropic (thinking counts toward `max_tokens`) |
-| `anthropic_base_url` / `openai_base_url` | official endpoints | for proxies / tests |
-| `price_per_mtok` | `{}` | `{model: [input, output]}` USD per 1M tokens, overrides the estimate table |
-| `context_turns` / `context_ttl_seconds` | 3 / 120 | in-memory context size and lifetime |
-| `max_input_chars` | 300 | the child's words are capped before processing |
-| `listen_timeout_seconds` | 8 | push-to-talk listen timeout |
-| `say_didnt_hear` | true | say "I didn't hear that…" when nothing was heard |
-| `reply_to_utterance_events` | true | answer `audio.utterance` events while idle |
-| `share_child_name` / `share_interests` | false | parent opt-in to include the nickname / favourite animals + interests in the cloud prompt (also read from settings keys `ai.share_child_name` / `ai.share_interests` if those get registered) |
+| `max_words` | 60 | the longest answer to a child (the AI voice's prompt); settings key `ai.max_words` |
+| `min_age_months_for_cloud` | 0 | the cloud brain and the cloud speech voice stay off until the child is this old (0: any age) |
+| `creator` / `creator_relation` | Ali / the little one's dad | who made LittleBot, told to the AI |
+| `share_child_name` | true | the child's nickname may go to the AI (settings key `ai.share_child_name`) |
+| `relaxed_rules` | `[]` | safety-rule groups switched off (the parent's choice) |
 
-Parent-editable settings used: `ai.enabled`, `ai.provider`, `ai.max_words`,
-`ai.max_requests_per_hour`, `ai.max_requests_per_day`, `ai.daily_budget_usd`, `profile`,
-`privacy.cloud_enabled`, `privacy.microphone_enabled`, `privacy.record_history`.
+Settings key `ai.enabled` still gates the cloud speech voice for activities' fixed lines
+(`audio/service.py`); its switch is on the Assistant page ("Cloud voice for activities").
 
-## Anthropic request (verified against the claude-api reference, Oct 2026; not yet live-tested)
-
-```
-POST https://api.anthropic.com/v1/messages
-x-api-key: <key>            anthropic-version: 2023-06-01      content-type: application/json
-{"model": "claude-haiku-5-5", "max_tokens": 520, "system": "...",
- "messages": [{"role": "user", "content": "..."}], "output_config": {"effort": "low"}}
-```
-
-Only `text` content blocks are spoken (`thinking` blocks are ignored); usage =
-`input_tokens` (+ cache tokens) / `output_tokens`; `stop_reason: "refusal"` → safe fallback.
-No `temperature`/`top_p`/`top_k` (non-default values return 400 on current models), no
-assistant prefill (the message list always ends with the user turn).
+The old voice's keys (`ai.provider`, `anthropic_model`, `openai_model`, `timeout_seconds`, `max_output_tokens`,
+`max_requests_per_hour`, `max_requests_per_day`, `daily_budget_usd`, `store_transcripts`, `anthropic_effort`,
+`anthropic_thinking`, `thinking_headroom_tokens`, the base URLs, `price_per_mtok`, `context_turns`,
+`context_ttl_seconds`, `max_input_chars`, `listen_timeout_seconds`, `say_didnt_hear`,
+`reply_to_utterance_events`, `share_interests`) are ignored when a `config/local.yaml` still sets them
+(`core/config.py` `RETIRED_AI_KEYS`), with one log note naming them. Settings stored for the old ones
+(`ai.provider`, `ai.max_requests_*`, `ai.daily_budget_usd`, `ai.share_interests`) are ignored as the settings load.
 
 ## Extending
 
-* **New scripted topic**: add a `_r(...)` rule or vocabulary entry in `providers/mock.py`;
-  `tests/brain/test_brain_mock.py` checks every reply passes the validator at every age. Keep
-  `_UNKNOWN` replies neutral (no "wow" / "fun idea"): they also answer things the rules missed.
-* **New block rule / concern rule**: `safety/content.py` (`BLOCK_RULES` / `CONCERN_RULES`),
-  plus a case in `tests/brain/test_brain_content_safety.py` (blocked *and* a must-still-pass control).
-  A new concern category also needs a gentle line in `_CONCERN_REPLIES` (reply + ≤ 6-word short reply,
-  containing "grown-up", no games or "yay"); the tests enforce this for every category.
-* **New provider**: subclass `HttpProvider`, implement `reply()`, register it in
-  `ConversationEngine._build_providers`, add its prices to `usage.PRICES_PER_MTOK`, and add
-  it to `CLOUD_PROVIDERS` / the `ai.provider` literal in `core/config.py`.
+* **New block rule / concern rule**: `safety/content.py` (`BLOCK_RULES` / `CONCERN_RULES`), plus a case in
+  `tests/brain/test_brain_content_safety.py` (blocked *and* a must-still-pass control). A new concern category
+  also needs a gentle line in `_CONCERN_REPLIES` and a hint in `prompts.EMERGENCY_HINTS`.
+* **Another model for the voices**: `text_model.py` (and `providers/claude.py` for Claude's options).
 
 ## Tests
 
-`.venv/bin/python -m pytest -q tests/brain` — no network, no keys, ~4 s. Helpers in
-`tests/brain/brain_helpers.py` (`FakeAPI` MockTransport handler, `cloud_context()`).
+`.venv/bin/python -m pytest -q tests/brain` (the shared pieces) and `tests/assistant/test_care.py` (the checks the
+AI voice took over).

@@ -70,7 +70,8 @@ def collect(config: Any, settings: Any, *, library: Any = None, only: Iterable[s
     """The fixed lines, without repeats (by normalised text), activities for the child's age first.
 
     ``only``: activity ids and / or groups (``GROUPS``); unknown names raise ``KeyError``.
-    ``all_ages``: the scripted replies of every age, not just the child's age now.
+    ``all_ages``: no longer changes anything (it chose the old voice's scripted replies, removed with it);
+    kept so older callers still work.
     ``for_age``: only the activities that suit the child's age now (plus games, replies, robot)."""
     from littlebot.activities.engine import profile_values  # noqa: PLC0415
     from littlebot.activities.lines import spoken_lines  # noqa: PLC0415

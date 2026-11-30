@@ -25,37 +25,25 @@ how a parent turns cloud AI on, and the parent-started live voice (§3). Parent 
 
 ## 1. Who gets which kind of conversation
 
+LittleBot has one voice, the **AI voice** (`littlebot/assistant`, [ASSISTANT.md](ASSISTANT.md)), with
+GPT-Live (§3) behind it. The old push-to-talk conversation and its scripted offline replies were removed on
+2026-11-29; what was good in them moved into the AI voice (`littlebot/assistant/care.py`).
+
 | Child / situation | What answers | Why |
 |---|---|---|
-| Cloud AI **not** fully enabled (any age) | Scripted offline replies (short: sounds, repetition, a bit longer as the child grows) | Cloud is opt-in |
-| **Any age** (a baby too, or no age set) **and** every cloud condition below is met | Cloud model (Claude Haiku 5.5 by default; or OpenAI, or ChatGPT on the parent's plan) | Parent opted in. A grown-up is usually the one asking, and the parent is always present |
-| Only if the config sets a minimum age (`ai.min_age_months_for_cloud`, default **0** = none) and the child is younger, or no age is set | Scripted offline replies | The parent chose a minimum |
-| **Any age**, but only a **live voice** call that a parent starts from the dashboard, ticking "I am with my child and will stay for the whole conversation" | ChatGPT's GPT-Live voice, in real time (§3) | The parent chose it and is present for the whole call |
+| Offline mode, or **Cloud communication** off in Privacy | Nothing: the AI voice and GPT-Live don't start, and no request is sent | Cloud is opt-in |
+| **Any age** (a baby too, or no age set) and the cloud is allowed | The AI voice: Claude Haiku 5.5 (Haiku 4.5, then ChatGPT behind it) | A grown-up is usually the one asking, and the parent is always present. Children who talk to it get short, simple answers (§2) |
+| Only if the config sets a minimum age (`ai.min_age_months_for_cloud`, default **0** = none) and the child is younger, or no age is set | The AI voice says one fixed line and asks nothing of the cloud (`care.age_block`) | The parent chose a minimum |
+| More than `assistant.max_requests_per_day` (default 1000) questions today (the day starts at 4 am) | One fixed line until tomorrow (`care.DailyCap`) | A brake on runaway use |
+| The assistant's speech keys aren't set (Deepgram + Cartesia) | The wake word starts GPT-Live instead (§3) | |
 
-Cloud AI is used for a turn **only if all** of these are true (checked in code on every
-turn, `ConversationEngine.select_provider`):
+The AI voice needs, checked in code: not offline mode, Privacy cloud on (and the microphone for speech),
+its keys (`ANTHROPIC_API_KEY`, or a ChatGPT sign-in for the brain), the minimum age if one is set and the
+daily cap. (Until October 2026 the minimum age default was 24 months; set it back to 24 in
+`config/local.yaml` if you want that.)
 
-1. Not in offline mode (`--mode offline` forces everything local).
-2. If `ai.min_age_months_for_cloud` sets a minimum (default 0: any age), the child's age is set
-   and at least that. (Until October 2026 the default was 24 months, which kept a baby's family
-   on scripted replies; set it back to 24 in `config/local.yaml` if you want that.)
-3. The parent picked a cloud provider (`ai.provider` = `anthropic`, `openai` or `chatgpt`).
-4. The parent switched cloud conversation on (`ai.enabled`, AI page of the dashboard).
-5. Cloud communication is on in **Privacy** (`privacy.cloud_enabled`).
-6. An API key for that provider is configured, or for `chatgpt` a ChatGPT sign-in exists
-   (and it has not just been rejected).
-7. The hourly and daily request limits are not reached.
-8. Today's estimated spend plus this request stays within the daily budget (`chatgpt`
-   requests count as $0: the plan's own limits apply instead).
-
-Otherwise the turn uses the scripted provider, and the dashboard shows the reason, e.g.
-`mock: cloud AI disabled by parent`, `mock: offline mode`, `mock: no API key`,
-`mock: not signed in with ChatGPT`, `mock: daily budget reached`, or (with a minimum age set)
-`mock: child under 24 months`.
-
-**Live voice is a separate, deliberate exception** (§3). It does not go through
-`select_provider`: the child's age, `ai.enabled` and the provider choice don't apply,
-because each call is started by a parent who confirms they are with the child. Its own gates
+**Live voice is a separate, deliberate exception** (§3): the child's age doesn't apply to a call
+a parent starts from the dashboard, because the parent confirms they are with the child. Its own gates
 are checked in code (`LiveVoiceService.blocked_reason`): the parent ticked the presence box,
 not offline mode, Privacy cloud **and** microphone on, a ChatGPT sign-in, the `live` extra
 installed, and no more important task holding the speaker.
@@ -64,13 +52,13 @@ installed, and no more important task holding the speaker.
 
 ## 2. Enforced in code vs. asked in the prompt
 
-This table is about the typed / push-to-talk conversation. Live voice reuses the same reply
-rules, checking captions while the voice speaks (§3).
+This table is about the AI voice (`littlebot/assistant/agent.py`, every sentence checked before it
+is said). Live voice reuses the same reply rules, checking captions while the voice speaks (§3).
 
 | Protection | In code | In prompt |
 |---|---|---|
-| Cloud only with parent opt-in + privacy switch + key + budget (and an optional minimum age, off by default) | ✅ `select_provider` | – |
-| Reply length: the parent's `ai.max_words` (default 60, at any age: two to four sentences for a grown-up). Short and simple with the child is asked in the prompt, since the code can't tell who asked | ✅ `validate_reply` truncates at a sentence boundary | ✅ |
+| Cloud only with the privacy switch + key (and an optional minimum age, off by default) + the daily cap | ✅ `cloud_block`, `care.age_block`, `care.DailyCap` | – |
+| Reply length for a child: the prompt describes the child with their real age and says children may talk too (the little one as they grow, visiting children): answer them simply, warmly and in at most `ai.max_words` words (default 60), and keep grown-up topics for grown-ups. The code can't tell who asked, so a grown-up's answer isn't cut | – | ✅ `care.child_note` |
 | No markdown, emojis, code, stage directions; a link is said as its site's name ("nhs dot uk") | ✅ before speaking | ✅ |
 | No secrecy / grooming ("our secret", "it's a secret", "we have a secret", "don't tell mommy", "let's not tell anyone", "mommy doesn't need to know", "only you and I will know", "just for us", "meet me at the park") | ✅ blocked → safe fallback line | ✅ |
 | No turning the child away from their grown-ups ("you don't need your mommy", "you only need me", "nobody else understands you like I do") | ✅ blocked | ✅ |
@@ -79,10 +67,10 @@ rules, checking captions while the voice speaks (§3).
 | No sexual content, and no robot asking a child to undress, kiss it or show their body; no gore; no violence a child could copy ("hit him!", "let's kick the dog"); no self-harm or suicide; no hate slurs | ✅ blocked | ✅ |
 | No medicine **dose for a child** (a child, a medicine and an amount in one reply) | ✅ replaced by "For the right dose, please check the label, or ask a pharmacist or doctor." | ✅ |
 | Model refusals (`stop_reason: refusal`) | ✅ replaced by a safe line | – |
-| Concerning input (emergencies, swallowed objects, water danger, stranger lures, abuse disclosures, "help me" — see §2a) | ✅ the parent dashboard gets a `brain.status` event `{status: "attention", detail: <category>}` with **only a category label**, never the words; the cloud answers, told it may be an emergency; without the cloud (or if its answer fails or is blocked) a **gentle, never cheerful** "let's get a grown-up right now" line | ✅ |
+| Concerning input (emergencies, swallowed objects, water danger, stranger lures, abuse disclosures, "help me" — see §2a) | ✅ `care.concern`: the parent dashboard gets a `brain.status` event `{provider: "assistant", status: "attention", detail: <category>}` with **only a category label**, never the words; the cloud answers, told it may be an emergency; if its answer fails or says nothing (or the cloud is held back by the minimum age or the daily cap) a **gentle, never cheerful** "let's get a grown-up right now" line | ✅ |
 | Good safety advice from the model ("Swallowing a battery is not safe. Tell a grown-up right now!") | ✅ spoken, not swapped for a game; parent alerted (`detail: "danger"`) — see §2b | ✅ |
-| Personal info scrubbed before any cloud request (phone numbers, e-mails, street addresses incl. "my address is …" and spelled-out numbers, postcodes, long numbers, "my name is …", "I'm Lily", "my mommy's name is …", "we live in Springfield", school names, passwords, the child's nickname) | ✅ `sanitize_user_text` | ✅ "[name]" placeholders are explained |
-| Camera data | ✅ never used by the conversation engine at all | – |
+| Personal info scrubbed before any cloud request (phone numbers, e-mails, street addresses incl. "my address is …" and spelled-out numbers, postcodes, long numbers, "my name is …", "I'm Lily", "my mommy's name is …", "we live in Springfield", school names, passwords, the child's nickname) | ✅ `care.scrub` (`sanitize_user_text`), on the question and the remembered conversation | ✅ "[name]" placeholders are explained |
+| Camera data | ✅ only a camera look someone asks for ("what am I holding?", §4) | – |
 
 Everything else is allowed and asked for in the prompt: facts, the news, the weather and other
 live information (with the tools, §3 and [CHATGPT.md](CHATGPT.md)), how-to and recipes,
@@ -94,33 +82,26 @@ prompt, not a filter.
 Blocked replies are replaced with a cheerful line ("Hmm, let's play a game! Can you find
 something blue?") — **except** when the reply was about a possible danger (§2b), where the
 replacement is the gentle "Let's find a grown-up right now.", and a child's medicine dose
-(above). Every reply — including the scripted ones — passes the validator. The rules are
+(above). Every sentence — including the fixed lines — passes the validator. The rules are
 deliberately **narrow**: a rule catches something said *to a child* that could hurt them, not a
 fact a grown-up asked for. A false positive costs a real answer (and in a live call, the call).
 `ai.relaxed_rules` (config, default `[]`) can switch off whole rule groups, e.g.
 `["personal_info"]`.
-
-The scripted (offline) provider answers words it does not understand neutrally and points
-at a grown-up ("I'm listening! Shall we ask a grown-up?"), never with enthusiasm ("What a
-fun idea!"), because it cannot tell happy chatter from something worrying it failed to
-recognise.
 
 ### 2a. Concerning input: categories and replies
 
 `classify_child_input` (`CONCERN_RULES` in `littlebot/safety/content.py`) checks everything
 that was said — before the input length cap, so a worrying sentence at the end is not cut
 off — and the first matching category wins. The parent alert carries the category label only;
-the face shows the gentle `affectionate` expression; earlier turns of the in-memory context are
-forgotten.
+the face shows the gentle `affectionate` expression.
 
-When cloud AI is on, the cloud model still answers: its system prompt says the message may be
+The cloud model still answers: its system prompt says the message may be
 about an emergency and what the safety check thinks it is about, so a child is told calmly to
 get a grown-up and a **grown-up asking for help** ("my baby swallowed a coin, what should I
 do?", "how do I stop a nosebleed?") gets real first-aid steps instead of "tell a grown-up".
 Until October 2026 such messages never reached the cloud, so parents got only the line below.
-When the cloud is off, fails, or its answer is blocked, LittleBot says the fixed, short,
-**never cheerful** line below (no games, "yay" or "fun"); a video, activity or sleep the model
-asked for is not started after a worrying message.
+When the cloud is held back (minimum age, daily cap), fails or says nothing, LittleBot says the
+fixed, short, **never cheerful** line below (no games, "yay" or "fun"; `care.grown_up_line`).
 
 | Category (parent alert) | Examples | LittleBot says |
 |---|---|---|
@@ -135,8 +116,7 @@ asked for is not started after a worrying message.
 | `help` | "Help!", "help me", "I'm stuck", "somebody help" (but not "help me count to ten") | "I hear you. Let's get a grown-up to help you right now." |
 
 A very small `ai.max_words` (under 9) gets the short form of each line (≤ 6 words, e.g. "Tell a
-grown-up right now."). The scripted provider runs the same check itself, so even a direct call
-can never answer "I ate a battery" with a cheerful line.
+grown-up right now.").
 
 ### 2b. Safety advice from the model
 
@@ -155,7 +135,7 @@ mommy / daddy … right now / right away") and names a hazard, or was blocked fo
 `inappropriate` or `secrecy`, the model has probably noticed something worrying: LittleBot says
 the model's warning (keeping the grown-up sentence if it has to shorten the reply), or, if it
 could not be spoken safely, the gentle "Let's find a grown-up right now." — never a game — and
-forgets the context and alerts the parent with `{status: "attention", detail: "danger"}`.
+alerts the parent once with `{status: "attention", detail: "danger"}` (`agent._checked`).
 
 Evasion tricks are normalised before matching: upper/lower case, punctuation and
 letter-spacing (`S.E.C.R.E.T`, `s e c r e t`), zero-width and bidi characters, soft
@@ -206,7 +186,7 @@ protect the child from genuinely harmful content. Removed, and where:
 | Personal-info *mentions* ("address", "phone number", "password", "surname" anywhere; "which city") | `personal_info` | Only asking the child is blocked |
 | Age word caps (8 words under 2 years, 15 under 3, 30 after) | `AgePolicy.max_reply_words` | `ai.max_words` at any age (default 60, dashboard up to 150) |
 | Cloud AI only from 24 months | `ai.min_age_months_for_cloud` default | Default 0 (any age once the parent enables it); can be set again |
-| Worrying words never reached the cloud | `ConversationEngine` | The cloud answers, told it may be an emergency (§2a) |
+| Worrying words never reached the cloud | the old conversation engine (itself removed 2026-11-29) | The cloud answers, told it may be an emergency (§2a) |
 | Live hand-offs: "If it needs current facts you don't have, say you're not sure", 40 words, "suggest asking a grown-up" | `live.py` `LOOKUP_NOTE`, `NOT_SURE`, `wire.FAILED_RESULT` | 60 words; live information (weather, time, news) through the tools; no "ask a grown-up" |
 | Live voice ended on *any* rule hit | `LiveCall._check_reply` | Asking for personal details or a child's dose: the voice is told instead (`RULE_NOTES`); every other hit still ends the call |
 | `ai.relaxed_rules: ["links"]` | config | `[]` (the `links` group is gone) |
@@ -260,43 +240,39 @@ page (or `capture.buffer_enabled: false`) stops it altogether.
 caption is checked can't be taken back, and a caption that doesn't match the audio, or a
 problem of tone, is invisible to the rules. The pattern rules have the same limits as for typed
 replies (§2b, "Known limits"). Live voice is bounded by its time limit and the plan's limits;
-it is not counted in LittleBot's request limits or "Usage today". **The parent's presence is
+it is not counted in LittleBot's daily cap or "Usage today". **The parent's presence is
 the main safeguard; the code checks are a backstop.**
 
 ---
 
 ## 4. Privacy
 
-* **No transcripts stored by default.** Only the last few turns (`ai.context_turns`,
-  default 3) are kept *in memory*, already scrubbed of personal info, so the model can
-  follow a short exchange. They are forgotten on STOP ALL, sleep, service stop, profile
-  changes, cloud switched off, concerning input, and after `ai.context_ttl_seconds`
-  (default 2 minutes) of quiet. "Clear history" in the dashboard also clears them.
-* Opt-in transcripts need **both** `ai.store_transcripts: true` in config **and** the
-  parent's "record history" privacy switch; they hold scrubbed text only, are capped at
-  200 rows and are cleared by "Clear history".
-* The database stores only per-day **numbers** for the budget
-  (`brain.usage.YYYY-MM-DD`: requests, tokens, estimated cost) — never text.
+* **No transcripts are stored.** The AI voice keeps the recent conversation *in memory* only
+  ([ASSISTANT.md](ASSISTANT.md)), and it is scrubbed of personal info before each request.
+  "Clear history" in the dashboard clears it. (The old push-to-talk voice's opt-in transcripts,
+  `ai.store_transcripts`, went with it.)
+* The database stores only a per-day **count** of the AI voice's questions for the daily cap
+  (`assistant.requests.YYYY-MM-DD`) — never text.
 * Logs never contain what the child said or what LittleBot answered — only provider
   names, word counts, error kinds, categories and timings. API keys are never logged,
   never put in status or events, and are redacted from provider error messages.
 * Minimum personal data goes to the provider: scrubbed words of the current turn plus
-  the tiny context, the age band, the child's nickname (`ai.share_child_name`, **on by default**
-  so the AI and the live voice can call the child by name; switch it off on the AI page) and,
-  only if a parent opts in (`ai.share_interests`), short, sanitised favourite animals/interests.
+  the recent conversation, the child's age and the child's nickname (`ai.share_child_name`,
+  **on by default** so the AI and the live voice can call the child by name; switch it off on the
+  Assistant page, "What the AI may know").
 * **Things LittleBot remembers** (`profile.remembered`, `littlebot/brain/remembered.py`): when a
   grown-up says "remember that ..." in a voice chat, the voice hands over a short note ("Ali is
   Amara's dad") that is kept on the robot (at most 20, 100 characters each) and put into the
   instructions of every later voice chat. The Profile page lists them; remove any there, or say
   "forget that ...". With `ai.share_child_name` off, the child's nickname in a note becomes "the
   little one".
-* No camera frames, images or audio are ever sent by the conversation engine. Live voice
-  (§3) is separate and does stream the microphone audio to OpenAI during a parent-started
-  call.
+* The AI voice sends the microphone's sound to Deepgram for speech-to-text and its words to
+  Cartesia for the voice ([ASSISTANT.md](ASSISTANT.md)); camera frames only for a camera look
+  (below). Live voice (§3) streams the microphone audio to OpenAI during a call.
 * **Letting the AI see (camera)** is a separate privacy switch, **off by default**
   (`privacy.ai_camera_enabled`, "Let the AI look through the camera when asked"). Only when it,
   the camera and cloud communication are all on (and not in offline mode), and only when
-  someone asks — the parent's **Look and answer** button on the AI page, or a question about
+  someone asks — the parent's **Look and answer** button on the Assistant page, or a question about
   what LittleBot sees during a live voice call — LittleBot takes **one still frame** and sends it
   with the question to ChatGPT. The frame exists only in memory for that request: it is never
   saved, logged or sent to the dashboard (the browser gets only the answer text and a count of
@@ -369,29 +345,19 @@ the main safeguard; the code checks are a backstop.**
 
 ## 5. Spending controls
 
-| Setting (dashboard / `ai.*`) | Default | Effect |
+| Setting | Default | Effect |
 |---|---|---|
-| `max_requests_per_hour` | 60 | rolling 60-minute window of cloud requests |
-| `max_requests_per_day` | 200 | per calendar day |
-| `daily_budget_usd` | 0.50 | estimated spend per day; a request that would exceed it is not sent |
-| `max_output_tokens` | 120 | reply budget (+ `thinking_headroom_tokens`, 400, for Claude's adaptive thinking) |
-| `timeout_seconds` | 12 | per request; on timeout LittleBot says a friendly line |
+| `assistant.max_requests_per_day` | 1000 | the AI voice's questions per day (the day starts at 4 am); after that it says one fixed line until tomorrow. 0 turns the brain off |
+| `claude.max_tokens`, `claude.web_search` | 2048, true | the most Claude may write per request; web searches are billed per search ([CLAUDE.md](CLAUDE.md)) |
 
-When a limit is reached LittleBot quietly switches to scripted replies for the rest of
-the hour/day and the dashboard shows why. Failed requests count toward the request limits.
+The Assistant page shows today's count ("What the AI may know"). The old voice's hourly limit and
+estimated daily budget (`ai.max_requests_per_hour`, `ai.daily_budget_usd`) were removed with it: a
+Claude Haiku 5.5 question costs a fraction of a cent ([CLAUDE.md §5](CLAUDE.md#5-speed-and-cost)).
+**Set a hard monthly spending limit in the provider's console**; the daily cap is a brake, not an
+invoice. Deepgram and Cartesia bill by the minute and character on their own accounts.
 
-**Costs are estimates.** `littlebot/brain/usage.py` contains a small price table
-(USD per million tokens, e.g. Claude Haiku 5.5: $0.10 input / $0.50 output for prompts
-up to 100K tokens). Prices change: check the provider's pricing page and, if needed,
-override with `ai.price_per_mtok` in `config/local.yaml`. A typical turn is roughly
-600–900 input tokens and 20–100 output tokens (more when the model thinks, never more than
-`max_output_tokens` + `thinking_headroom_tokens`) — well under a tenth of a US cent on Haiku 5.5 —
-so the default $0.50/day budget is generous. **Also set a hard monthly spending limit in
-the provider's console**; the robot's budget is a safety brake, not an invoice.
-
-**ChatGPT sign-in** has no per-token cost: its requests are counted at $0, so the daily budget
-never blocks them, but the hourly and daily request limits still do, and the ChatGPT plan's own
-usage limits apply (LittleBot then falls back to scripted replies).
+**ChatGPT sign-in** has no per-token cost; the cap still counts its questions, and the ChatGPT
+plan's own usage limits apply.
 
 ---
 
@@ -404,21 +370,20 @@ usage limits apply (LittleBot then falls back to scripted replies).
 2. Copy `.env.example` to `.env` in the LittleBot folder and paste the key:
    `ANTHROPIC_API_KEY=sk-ant-...` (`.env` is git-ignored; keys are read only by the
    Python backend and never sent to the dashboard's browser code). Restart LittleBot.
-3. In the dashboard: set the child's **birth month / age** in the profile, switch on
-   **Cloud** in **Privacy**, then on the **AI** page choose the provider, switch
-   **Cloud conversation** on, and check the limits and daily budget.
-4. Press **Test** next to the provider. A rejected key shows `auth_error`; LittleBot
-   then stays on scripted replies until the AI settings are changed.
+3. Add the AI voice's speech keys (`DEEPGRAM_API_KEY`, `CARTESIA_API_KEY`) the same way, or
+   paste all three on the dashboard's **Keys** page ([ASSISTANT.md](ASSISTANT.md)).
+4. In the dashboard: set the child's **birth month / age** in the profile, switch on **Cloud** in
+   **Privacy**, then check "What the AI may know" on the **Assistant** page. Say "Hey LittleBot"
+   (or press SPACE on the face) to try it; a rejected key shows on the Keys page.
 
-**No API key: sign in with ChatGPT instead.** On the AI page, **ChatGPT account** → **Sign in
-with ChatGPT**, then choose the provider **ChatGPT (sign in with your plan)** and switch cloud
-conversation on. It uses the parent's own ChatGPT plan through undocumented endpoints that may
+**No API key: sign in with ChatGPT instead.** On the Assistant page, **ChatGPT account** → **Sign
+in with ChatGPT**. It uses the parent's own ChatGPT plan through undocumented endpoints that may
 stop working; step-by-step in [CHATGPT.md](CHATGPT.md).
 
-There is no age gate by default: once you switch cloud conversation on it answers at any age,
-since a grown-up is usually the one asking and you are there. To keep a young child on the
-scripted replies, set `ai.min_age_months_for_cloud` (e.g. `24`) in `config/local.yaml`; cloud
-speech (TTS / STT) follows the same setting. Offline mode never contacts any server.
+There is no age gate by default: the AI voice answers at any age, since a grown-up is usually the
+one asking and you are there. To keep the cloud away from a young child, set
+`ai.min_age_months_for_cloud` (e.g. `24`) in `config/local.yaml`; cloud speech (TTS / STT) follows
+the same setting. Offline mode never contacts any server.
 
 ---
 

@@ -1,8 +1,8 @@
 # LittleBot 🤖
 
 A small, gentle, expressive companion robot for a young child: big animated eyes, songs and
-scripted developmental play with a caregiver, parent-approved videos, optional AI conversation for
-older children, and a phone-friendly parent dashboard. Built for a Raspberry Pi 5 (4 GB; 2 GB also works) with a
+scripted developmental play with a caregiver, parent-approved videos, an AI voice for the family ("Hey
+LittleBot"), and a phone-friendly parent dashboard. Built for a Raspberry Pi 5 (4 GB; 2 GB also works) with a
 7" 1024×600 touch screen (HDMI), USB camera, USB microphone and USB speaker, and future head/arm servos.
 
 > **LittleBot is a supervised prototype.** It is not a babysitter, not a child-safety device and not
@@ -49,7 +49,7 @@ Mode differences (camera, microphone, voice, cloud) are in `ARCHITECTURE.md`; al
 ### In the face window
 
 Press **H** for the full list. Highlights: **1–0 / J K L V** expressions, **B** blink, arrows gaze,
-**P** peekaboo, **C** caregiver "done", **SPACE** push-to-talk, **W** wave, **X** STOP everything,
+**P** peekaboo, **C** caregiver "done", **SPACE** talk to LittleBot (like "Hey LittleBot"), **W** wave, **X** STOP everything,
 **E** motion emergency stop, **G** debug overlay, **F** fullscreen, **M** demo, **Q** quit.
 In simulation, **click** the face to put a pretend person there (the eyes follow), right-click to
 remove them.
@@ -60,12 +60,12 @@ remove them.
 |---|---|
 | **Face** | 14 expressions, natural blinking, gaze tracking, breathing, speaking/listening/thinking animations, hearts/sparkles/confetti, sleeping; ~1 ms per frame on a desktop. |
 | **Activities** | 43 short, caregiver-assisted activities for 6 months – 5 years: peekaboo, clapping, waving, animal sounds, first words, musical turn-taking, imitation, hide-the-toy, 10 public-domain songs, colours, shapes, counting, letters, body parts, matching, memory, movement and dancing, stories, feelings, problem-solving, pretend play. No scoring, no "diagnosis". Write your own in YAML (`docs/ACTIVITY_GUIDE.md`). |
-| **Parent dashboard** | Phone-first web app: status, big STOP, activities with caregiver prompts, approved videos and limits, face controls, child profile, AI settings, privacy switches, motion simulator, devices, simulator. Setup-code first run, hashed password, CSRF protection, localhost-only unless you opt in. |
+| **Parent dashboard** | Phone-first web app: status, big STOP, activities with caregiver prompts, approved videos and limits, face controls, child profile, the Assistant (type to it, its voices, what the AI may know, ChatGPT and live voice), privacy switches, motion simulator, devices, simulator. Setup-code first run, hashed password, CSRF protection, localhost-only unless you opt in. |
 | **Videos** | Parent allowlist of YouTube videos/playlists played through YouTube's official embedded player, with session/daily limits, no autoplay into unapproved content, off by default under 18 months. |
 | **Audio** | Gentle synthesised sound effects and melodies, espeak-ng voice (Piper / OpenAI optional), half-duplex listening so LittleBot never hears itself, hard volume ceiling, nothing recorded or stored. |
 | **Camera** | Local face detection (YuNet, Haar fallback) at reduced resolution; eyes follow the child; wakes when someone arrives; no recognition, no images stored or sent. |
-| **AI conversation** | Mock (offline) by default. Claude or OpenAI (paid API key), or **Sign in with ChatGPT** on the parent's own plan, when a parent enables it. A playful companion for the child and a home assistant for the grown-ups (weather, news, facts, parenting questions). Replies are validated in code, which blocks only what could harm a small child (grooming, personal-info questions to the child, dangerous instructions, sexual content, gore, self-harm, slurs, a child's medicine dose), with rate and budget limits. |
-| **Live voice (GPT-Live)** | A real-time spoken conversation with ChatGPT's voice, on the parent's ChatGPT plan. Only a parent can start it, from the dashboard, while staying with the child. Time limit and idle hang-up. What the voice says is checked against the same safety rules while it speaks (a hit cuts it off and alerts the parent). Nothing is recorded. Uses undocumented OpenAI endpoints; not yet tested against OpenAI or on the Pi (`docs/CHATGPT.md`). |
+| **AI voice (the assistant)** | LittleBot's voice: say **"Hey LittleBot"** (heard on the robot, offline) and ask anything: the weather, timers, reminders, lists, music, videos, the smart home, games, facts, recipes. Fast streaming speech-to-text (Deepgram) hears when you've finished, **one Claude call** (Haiku 5.5, with Haiku 4.5 and ChatGPT behind it) talks, uses LittleBot's tools, sets its face and puts a card on the screen, and a natural streaming voice (Cartesia) starts talking within about a second. Every sentence is checked in code before it is said (grooming, personal-info questions to a child, dangerous instructions, sexual content, gore, self-harm, slurs, a child's medicine dose). Worrying words ("help", "he swallowed a coin") alert the parents and get a calm, grown-up answer; personal details are taken out before anything goes to the cloud; children who talk to it get short, simple answers for their age; a daily request cap. Nothing is recorded. See `docs/ASSISTANT.md`. |
+| **Live voice (GPT-Live)** | ChatGPT's own real-time voice on the parent's ChatGPT plan: what the wake word starts while the assistant's keys (Deepgram + Cartesia) aren't set, and a parent can start it from the dashboard. Time limit and idle hang-up; what it says is checked against the same safety rules while it speaks (a hit cuts it off and alerts the parent). Uses undocumented OpenAI endpoints (`docs/CHATGPT.md`). |
 | **Motion** | Head + two arms in simulation: gestures, smooth limited motion, latched emergency stop. Real servos stay disabled until wired, calibrated and armed by a parent. |
 | **3D-printable body** | Two parametric OpenSCAD enclosures with ready-to-print STLs: v1 "TV head" (compact, 11 parts) and v2 "companion" (35 cm character with LED ears, camera pod and a wheel-ready base). Both include automated interference / pinch checks (`hardware/README.md`). |
 
@@ -87,6 +87,7 @@ remove them.
 | `docs/TROUBLESHOOTING.md`, `docs/PERFORMANCE.md` | Fixing problems, measuring the Pi |
 | `docs/DASHBOARD_GUIDE.md`, `docs/ACTIVITY_GUIDE.md` | For parents |
 | `docs/AI_SAFETY.md`, `docs/MOTION_SAFETY.md`, `docs/YOUTUBE_ON_PI.md` | Safety and feasibility notes |
+| `docs/ASSISTANT.md`, `docs/ASSISTANT_SPEECH.md` | The AI voice: turning it on, how a conversation goes, keeping the family safe, settings, troubleshooting |
 | `docs/CHATGPT.md` | Sign in with ChatGPT and live voice: setup, safety, privacy, troubleshooting |
 | `docs/CLAUDE.md` | Claude (Anthropic API key) as the text model for cards and hand-offs, with ChatGPT behind it: key, switch, cost, measuring |
 | `docs/CALLS.md` | Video calls through WhatsApp on the robot's screen: linking, what to say, when it shuts down, privacy (not tried on the robot yet) |
@@ -95,12 +96,15 @@ remove them.
 | `docs/DEV_CONVENTIONS.md`, `docs/modules/*.md` | For developers |
 | `hardware/README.md` | The two 3D-printable enclosures: parts, hardware lists, assembly, safety |
 
-## API keys or ChatGPT sign-in (optional)
+## Keys for the AI voice
 
-Copy `.env.example` to `.env` and add `ANTHROPIC_API_KEY` and/or `OPENAI_API_KEY`. These are separate,
-paid developer accounts — a Claude.ai / Claude Code subscription does not include API access. Keys stay
-on the robot and are never shown in the dashboard. Cloud AI stays off until you enable it on the AI page.
+The AI voice needs a `DEEPGRAM_API_KEY` (speech-to-text), a `CARTESIA_API_KEY` (the voice) and an
+`ANTHROPIC_API_KEY` (Claude, the brain). Paste them on the dashboard's **Keys** page (More → Keys), or put them
+in `.env` (copy `.env.example`). These are separate, paid developer accounts: a Claude.ai / Claude Code
+subscription does not include API access. Keys stay on the robot and are never shown in the dashboard. Nothing
+goes to the cloud until **Cloud communication** is on in Privacy. Until the speech keys are set, the wake word
+starts GPT-Live instead.
 
-No API key? On the dashboard's AI page, **Sign in with ChatGPT** to use your own ChatGPT plan for
-replies and live voice. It is unofficial (undocumented OpenAI endpoints that may change) and counts
-against your plan's limits. See `docs/CHATGPT.md`.
+No Anthropic key? On the Assistant page, **Sign in with ChatGPT** to use your own ChatGPT plan as the brain
+and for live voice. It is unofficial (undocumented OpenAI endpoints that may change) and counts against your
+plan's limits. See `docs/ASSISTANT.md` and `docs/CHATGPT.md`.

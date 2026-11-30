@@ -408,7 +408,7 @@ What is worth keeping (everything else can be re-installed):
 | `.env` | API keys (secret: store the backup safely) |
 
 The ChatGPT sign-in (`data/chatgpt_auth.json`) is deliberately left out: after a restore, sign
-in again on the AI page ([CHATGPT.md](CHATGPT.md)).
+in again on the Assistant page ([CHATGPT.md](CHATGPT.md)).
 
 ```bash
 systemctl --user stop littlebot     # so the database is not being written
