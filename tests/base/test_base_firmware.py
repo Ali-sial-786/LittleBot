@@ -42,6 +42,9 @@ class FakeBoard:
     def vbat(self):
         return self.v
 
+    def test_pins(self, pins, high):
+        self.pins_test = (tuple(pins), bool(high))
+
     def write_file(self, name, data):
         self.files[name] = data
 
@@ -283,4 +286,19 @@ def test_a_servo_can_move_to_a_free_pin(fw):
     assert fw.servo_gpios({"s0_gp": 6}) == (14, 15, 16)                       # an encoder's pin
     assert fw.servo_gpios({"s0_gp": 22, "s1_gp": 22}) == (22, 15, 16)         # two servos on one pin
     assert fw.Base(FakeBoard()).handle("SET s0_gp 22") == ["OK s0_gp 22"]
+
+
+def test_pins_holds_the_free_pins_high_for_a_meter(fw):
+    hw = FakeBoard()
+    b = fw.Base(hw, {"m2_gp": 21, "m2_gp2": 19})
+    b.handle("CENTER")
+    b.step(10)
+    out = b.handle("PINS 1")
+    pins, high = hw.pins_test
+    assert high and out[0].startswith("OK pins 3.3 V")
+    assert set(pins) >= {14, 15, 16, 22, 17, 12, 13} and not set(pins) & {0, 1, 6, 7, 8, 9, 10, 11, 19, 21, 26}
+    assert hw.servo == [None, None, None]                         # the servos went limp first
+    assert set(fw.servo_ok_gpios(b.cfg)) == {12, 13, 14, 15, 16, 17, 22, 28, 29}   # not GP2-5, 18, 20: motor 2's slices
+    assert b.handle("PINS 0")[0].startswith("OK pins 0 V") and hw.pins_test[1] is False
+    assert fw.servo_gpios({"m2_gp": 21, "m2_gp2": 19, "s0_gp": 17}) == (17, 15, 16)
 

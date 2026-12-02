@@ -47,6 +47,7 @@ does exactly that (the servo then borrows ground through the signal pin).
 | `B` | `B <volts>` or `B null` | the pack |
 | `T <hz>` | `OK`, then `T <ms> <encL> <encR> <volts>` lines | telemetry; `T 0` stops it |
 | `GET`, `SET <name> <value>`, `SAVE` | `CFG {...}`, `OK ...` | the settings below; `SAVE` keeps them in `cfg.json` on the board |
+| `PINS 1` / `PINS 0` | `OK pins 3.3 V: GP ...` | a pin test with a meter: every free pin and the servos' own held at 3.3 V (or 0 V); a solder blob that then reads 3.3 V drives. The reply lists which a servo can move to (`s0_gp` ...). The servos go limp first; `RESET` afterwards |
 | `PUT <bytes> <crc32>` then the bytes, `RESET` | `READY`, `OK put` | a new `main.py`, checked, then swapped in (the old one stays as `main_prev.py`) |
 
 Unprompted: `HELLO littlebot-base 1` at start-up, `LOWBAT <volts>` every 5 s while the pack is under `low_v`,

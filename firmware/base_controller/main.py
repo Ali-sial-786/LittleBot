@@ -17,6 +17,7 @@
 #   B                 -> B <volts>  the pack, or B null (nothing on the sense pin)
 #   T <hz>            telemetry lines "T <ms> <encL> <encR> <volts>" hz times a second (0 = off, default)
 #   GET / SET <name> <value> / SAVE   the settings (SAVE writes cfg.json on the board)
+#   PINS <0|1>        a pin test with a meter: every free pin and the servos' held at 0 V or 3.3 V
 #   PUT <bytes> <crc32>  the next <bytes> bytes are a new main.py (checked, then swapped in); RESET
 #
 # Safety: the wheels never go faster than max_mm_s (350 mm/s) and speed up and slow down at accel (a
@@ -36,6 +37,7 @@ UART_TX, UART_RX = 0, 1
 ENC_PINS = ((6, 7), (8, 9))          # (A yellow, B green): left, right
 MOTOR_PINS = ((10, 11), (12, 13))    # MDD3A M1A, M1B (left); M2A, M2B (right): motor 2's can move (m2_gp)
 M2_FREE = (2, 3, 4, 5, 12, 13, 18, 19, 20, 21, 22)   # GPIOs nothing else uses (each can pulse: its own PWM output)
+SERVO_FREE = M2_FREE + (17, 28, 29)                  # ...and 3 more a servo may use (GP17 shares GP16's slice: 50 Hz too)
 
 
 def motor_gpios(cfg):
@@ -59,12 +61,24 @@ def servo_gpios(cfg):
     pins = []
     for i, usual in enumerate(SERVO_PINS):
         g = (cfg.get("s%d_gp" % i, 0) if cfg else 0) or usual
-        ok = (g == usual or g in M2_FREE) and g not in motors and ((g >> 1) & 7) not in motor_slices
+        ok = (g == usual or g in SERVO_FREE) and g not in motors and ((g >> 1) & 7) not in motor_slices
         pins.append(g if ok else usual)
     for i, g in enumerate(pins):          # two servos on one pin: the later one goes back
         if g in pins[:i]:
             pins[i] = SERVO_PINS[i]
     return tuple(pins)
+
+
+def test_gpios(cfg):
+    """The pins PINS drives for a meter: every free one and the servos' own (not the motors', encoders', UART's)."""
+    motors = [g for pair in motor_gpios(cfg) for g in pair]
+    return tuple(sorted(g for g in set(SERVO_FREE + SERVO_PINS) if g not in motors))
+
+
+def servo_ok_gpios(cfg):
+    """Of those, the ones a servo could move to (not on a motor's PWM slice)."""
+    slices = {(g >> 1) & 7 for pair in motor_gpios(cfg) for g in pair}
+    return tuple(g for g in test_gpios(cfg) if ((g >> 1) & 7) not in slices)
 VBAT_PIN = 26                        # ADC0: pack + -> 22 k -> GP26 -> 10 k -> GND
 VBAT_RATIO = (22.0 + 10.0) / 10.0
 VREF = 3.3
@@ -373,8 +387,21 @@ class Base:
                 self.all_off()
                 self.put = [size, crc, bytearray()]
                 return ["READY %d" % size]
+            if cmd == "PINS":
+                # a pin test with a meter: every free pin (and the servos') held at 3.3 V (1) or 0 V (0). A pin whose
+                # solder blob then reads 3.3 V drives; 0 V: its joint or the pin is bad. The servos go limp first.
+                high = int(args[0]) != 0
+                for n in (0, 1, 2):
+                    self.servo_target[n] = None
+                    self.servo_pos[n] = None
+                    self.hw.set_servo(n, None)
+                pins = test_gpios(self.cfg)
+                self.hw.test_pins(pins, high)
+                return ["OK pins %s: GP %s (a servo can use GP %s)" % (
+                    "3.3 V" if high else "0 V", " ".join(str(g) for g in pins),
+                    " ".join(str(g) for g in servo_ok_gpios(self.cfg)))]
             if cmd == "HELP":
-                return ["PING D STOP S CENTER OFF E B T GET SET SAVE PUT RESET"]
+                return ["PING D STOP S CENTER OFF E B T GET SET SAVE PINS PUT RESET"]
         except (IndexError, ValueError) as e:
             return ["ERR %s: %s" % (cmd, e)]
         return ["ERR unknown " + cmd]
@@ -505,6 +532,11 @@ def run():
                 time.sleep_us(300)
                 self.sense_ok = not floating(lo, hi)
             return pack_volts(self._read()) if self.sense_ok else None
+
+        def test_pins(self, pins, high):
+            for g in pins:
+                Pin(g, Pin.OUT, value=1 if high else 0)
+            self.servo_pins = [Pin(g, Pin.OUT, value=1 if high else 0) for g in self.servo_gp]
 
         def write_file(self, name, data):
             with open(name, "wb") as f:
