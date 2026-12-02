@@ -47,7 +47,24 @@ def motor_gpios(cfg):
     if a not in M2_FREE or b not in M2_FREE or out(a) == out(b):
         a, b = 12, 13
     return (MOTOR_PINS[0], (a, b))
-SERVO_PINS = (14, 15, 16)            # head, left arm, right arm (orange wires)
+SERVO_PINS = (14, 15, 16)            # head, left arm, right arm (orange wires): each can move (s0_gp, s1_gp, s2_gp)
+
+
+def servo_gpios(cfg):
+    """The 3 servos' signal pins. A servo moves to a free pin with s0_gp / s1_gp / s2_gp (0 = its usual pin), for a
+    board whose pin no longer drives. Refused (the usual pin then): a pin something else uses, one two servos share,
+    or one on a motor's PWM slice (a slice has one frequency: the motors' 20 kHz, not a servo's 50 Hz)."""
+    motors = [g for pair in motor_gpios(cfg) for g in pair]
+    motor_slices = {(g >> 1) & 7 for g in motors}
+    pins = []
+    for i, usual in enumerate(SERVO_PINS):
+        g = (cfg.get("s%d_gp" % i, 0) if cfg else 0) or usual
+        ok = (g == usual or g in M2_FREE) and g not in motors and ((g >> 1) & 7) not in motor_slices
+        pins.append(g if ok else usual)
+    for i, g in enumerate(pins):          # two servos on one pin: the later one goes back
+        if g in pins[:i]:
+            pins[i] = SERVO_PINS[i]
+    return tuple(pins)
 VBAT_PIN = 26                        # ADC0: pack + -> 22 k -> GP26 -> 10 k -> GND
 VBAT_RATIO = (22.0 + 10.0) / 10.0
 VREF = 3.3
@@ -77,6 +94,7 @@ DEFAULTS = {
     "drv8871": 0,         # 1: two DRV8871 boards instead of the MDD3A (see motor_pins)
     "m2_gp": 12,          # motor 2's IN1 pin: GP12, or another free one if it's damaged (motor_gpios); RESET after
     "m2_gp2": 0,          # motor 2's IN2 pin: 0 = the pin after m2_gp
+    "s0_gp": 0, "s1_gp": 0, "s2_gp": 0,   # a servo's signal pin (head, left arm, right arm): 0 = GP14, GP15, GP16
     "low_v": 5.8,         # the wheels stop under this pack voltage (0 = never); the servos keep working
     "us_min": 500, "us_max": 2500,                  # servo pulse at 0 and at 180 degrees
     "s0_min": 0, "s0_max": 180, "s1_min": 0, "s1_max": 180, "s2_min": 0, "s2_max": 180,   # servo limits (deg)
@@ -407,7 +425,8 @@ def run():
         poll = None
 
     class Board:
-        def __init__(self, motor_pins=MOTOR_PINS):
+        def __init__(self, motor_pins=MOTOR_PINS, servo_gp=SERVO_PINS):
+            self.servo_gp = tuple(servo_gp)
             self.uart = UART(0, baudrate=115200, tx=Pin(UART_TX), rx=Pin(UART_RX), rxbuf=1024, txbuf=1024, timeout_char=20)
             self.motor = []
             for a, b in motor_pins:
@@ -416,7 +435,7 @@ def run():
                     p.freq(MOTOR_PWM_HZ)
                     p.duty_u16(0)
                 self.motor.append((pa, pb))
-            self.servo_pins = [Pin(p, Pin.OUT, value=0) for p in SERVO_PINS]
+            self.servo_pins = [Pin(p, Pin.OUT, value=0) for p in self.servo_gp]
             self.servo_pwm = [None, None, None]
             self.cnt = [0, 0]
             self.enc_b = []
@@ -448,10 +467,10 @@ def run():
                 if p is not None:
                     p.deinit()
                     self.servo_pwm[i] = None
-                    self.servo_pins[i] = Pin(SERVO_PINS[i], Pin.OUT, value=0)
+                    self.servo_pins[i] = Pin(self.servo_gp[i], Pin.OUT, value=0)
                 return
             if p is None:
-                p = PWM(Pin(SERVO_PINS[i]))
+                p = PWM(Pin(self.servo_gp[i]))
                 p.freq(SERVO_PWM_HZ)
                 self.servo_pwm[i] = p
             p.duty_ns(int(us * 1000))
@@ -506,7 +525,7 @@ def run():
     except (OSError, ValueError):
         pass
 
-    hw = Board(motor_gpios(cfg))
+    hw = Board(motor_gpios(cfg), servo_gpios(cfg))
     base = Base(hw, cfg)
     uart_lines, usb_lines = Lines(base), Lines(base)
 

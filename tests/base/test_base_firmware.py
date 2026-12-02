@@ -271,3 +271,16 @@ def test_motor_2_can_move_to_free_pins(fw):
     b = fw.Base(FakeBoard())
     assert b.handle("SET m2_gp 2") == ["OK m2_gp 2"]
 
+
+def test_a_servo_can_move_to_a_free_pin(fw):
+    assert fw.servo_gpios(None) == (14, 15, 16)
+    assert fw.servo_gpios({"s0_gp": 22}) == (22, 15, 16)                      # the head on GP22
+    cfg = {"m2_gp": 21, "m2_gp2": 19}                                         # motor 2 on GP21 + GP19 (slices 2, 1)
+    assert fw.servo_gpios({**cfg, "s0_gp": 22}) == (22, 15, 16)
+    assert fw.servo_gpios({**cfg, "s0_gp": 20}) == (14, 15, 16)               # GP20: on motor 2's slice (GP21's)
+    assert fw.servo_gpios({**cfg, "s0_gp": 18}) == (14, 15, 16)               # GP18: on GP19's slice
+    assert fw.servo_gpios({"s0_gp": 10}) == (14, 15, 16)                      # a motor's pin
+    assert fw.servo_gpios({"s0_gp": 6}) == (14, 15, 16)                       # an encoder's pin
+    assert fw.servo_gpios({"s0_gp": 22, "s1_gp": 22}) == (22, 15, 16)         # two servos on one pin
+    assert fw.Base(FakeBoard()).handle("SET s0_gp 22") == ["OK s0_gp 22"]
+
