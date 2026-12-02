@@ -289,41 +289,17 @@ class WakeConfig(_Section):
 
 
 class AIConfig(_Section):
-    provider: Literal["mock", "anthropic", "openai", "chatgpt"] = "mock"
-    anthropic_model: str = "claude-haiku-5-5"
-    openai_model: str = "gpt-4o-mini"
-    timeout_seconds: float = 12.0
-    max_output_tokens: int = 120
-    max_words: int = 60  # validated after generation, independent of the prompt (two to four sentences)
-    max_requests_per_hour: int = 60
-    max_requests_per_day: int = 200
-    daily_budget_usd: float = 0.50
-    min_age_months_for_cloud: int = 0  # below this, scripted responses only (0: any age, the parent decides)
-    store_transcripts: bool = False
+    """The family's AI choices shared by the voices (the assistant, GPT-Live) and the cloud speech voice. The old
+    push-to-talk voice's own keys (``RETIRED_AI_KEYS``) are ignored with a log note when a config still sets them."""
+
+    # The longest answer for a child (the assistant's prompt; safety/policy.py max_reply_words).
+    max_words: int = 60
+    min_age_months_for_cloud: int = 0  # below this the cloud brain and cloud voice stay off (0: any age)
     # Who made LittleBot, told to the AI so it knows (littlebot/brain/identity.py); None: not said.
     creator: str | None = Field(default=None, max_length=40)
     creator_relation: str | None = Field(default=None, max_length=60)  # e.g. "the little one's dad"
-    # --- brain module extensions (see docs/modules/brain.md) ---
-    # Anthropic request tuning. Current Claude models think adaptively by default and
-    # thinking tokens count toward max_tokens, so we ask for low effort and add headroom.
-    anthropic_effort: Literal["low", "medium", "high"] | None = "low"
-    anthropic_thinking: Literal["adaptive", "disabled"] = "adaptive"  # "disabled": Haiku 5.5 only
-    thinking_headroom_tokens: int = 400
-    anthropic_base_url: str = "https://api.anthropic.com"
-    openai_base_url: str = "https://api.openai.com/v1"
-    # Estimated USD per million tokens {model: [input, output]}; overrides the built-in table.
-    price_per_mtok: dict[str, tuple[float, float]] = Field(default_factory=dict)
-    # Tiny in-memory conversation context (never persisted unless store_transcripts).
-    context_turns: int = 3
-    context_ttl_seconds: float = 120.0
-    max_input_chars: int = 300
-    listen_timeout_seconds: float = 8.0
-    say_didnt_hear: bool = True
-    # Reply to audio.utterance events that arrive while LittleBot is idle (not mid-activity).
-    reply_to_utterance_events: bool = True
     # The child's nickname (Settings -> profile) is told to the AI so it can use it; the parent can switch it off.
     share_child_name: bool = True
-    share_interests: bool = False
     # Safety-rule groups (littlebot/safety/content.py BLOCK_RULES) switched off for AI replies: the parent's
     # choice, [] = every rule on. The rules only stop what could harm a small child (e.g. "personal_info").
     relaxed_rules: list[str] = Field(default_factory=list)
@@ -513,10 +489,26 @@ class AssistantConfig(_Section):
     # think_harder: hard questions go to this model (adaptive thinking) while a short line plays. None: off.
     deep_model: str | None = "claude-sonnet-5-5"
     deep_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
+    # A brake on the cloud brain: at most this many requests a day (answers and backup cards; littlebot/assistant/
+    # care.py), then a short "my internet brain is resting until tomorrow". 0 = no cap.
+    max_requests_per_day: int = Field(default=1000, ge=0, le=100000)
     # Turn-taking without a streaming STT: quiet this long after speech ends the turn (shorter after a complete
     # sentence, longer after "and", "um" ...).
     end_of_turn_ms: int = Field(default=650, ge=200, le=3000)
     max_turn_seconds: float = Field(default=30.0, ge=3.0, le=120.0)
+    # Who has the floor (littlebot/assistant/floor.py): the first voice of a round is the one answered as soon as
+    # IT stops, even if others keep talking; others are ignored while LittleBot answers and only that voice can talk
+    # over it; anyone may talk once the answer was said. Their voice: as loud as them, give or take floor_level_db
+    # (people further away are quieter), at their pitch (and voiceprint, with voice recognition on).
+    first_speaker: bool = True
+    floor_level_db: float = Field(default=12.0, ge=3.0, le=30.0)
+    # In a busy room their turn ends this long after THEIR voice stopped (longer after "and", "um"; x1.4 for a
+    # child's voice: children pause more mid-sentence).
+    busy_end_of_turn_ms: int = Field(default=800, ge=300, le=3000)
+    # Each person's own memories (littlebot/assistant/people.py): after a chat with someone it recognised (anyone
+    # on Who's who), one small model request picks out what is worth remembering about the people it knows, kept
+    # on the robot (the Assistant page lists them). False: only what it is asked to remember.
+    people_memories: bool = True
     # After an answer LittleBot keeps listening this long for a follow-up (no wake word needed), then the
     # session ends. 0: one question per wake word.
     follow_up_seconds: float = Field(default=8.0, ge=0.0, le=60.0)
@@ -599,6 +591,11 @@ class SkillsConfig(_Section):
     heads_up_weather: bool = True  # rain, snow or storms expected within a few hours
     heads_up_quiet_hours: str = "21:30-07:00"  # nothing said out loud then (the phone still gets it); "" = never
     ntfy_server: str = "https://ntfy.sh"  # or your own ntfy server
+    # "Find my phone" (littlebot/skills/find_phone.py, docs/FIND_PHONE.md): Apple's Find My rings an iPhone for real
+    # once scripts/setup_find_my.py signed in; any phone with the ntfy app gets a loud alert, sent again every few
+    # seconds for find_phone_ring_seconds.
+    find_phone: bool = True
+    find_phone_ring_seconds: int = Field(default=30, ge=0, le=180)
     # Doorbell and camera alerts (littlebot/skills/doorbell.py, docs/DOORBELL.md): a secret web address a phone or
     # Home Assistant calls when the doorbell rings or a camera sees someone; LittleBot says it. Off: no address, no
     # tools. What is said changes by voice ("stop telling me about motion") or on the dashboard.
@@ -867,6 +864,34 @@ class CallsConfig(_Section):
     # (setting ``calls.contacts``) starts from this.
     contacts: dict[str, str] = Field(default_factory=dict)
     extra_args: list[str] = Field(default_factory=list)  # more Chromium switches
+class DoorCameraConfig(_Section):
+    """The Aosu doorbell / camera's live view on LittleBot's screen (littlebot/doorcam, docs/DOORBELL.md): Aosu has
+    no stream LittleBot can read, so the Android phone with the Aosu app opens its live view (adb) and that phone's
+    screen is mirrored (littlebot/mirror, scrcpy). By voice, from the dashboard, or by itself on a door alert.
+
+    The parent's switch (``door_camera.enabled``, dashboard Assistant page) starts off: LittleBot works that phone.
+    ``enabled: false`` here switches the feature off whatever the parent chose."""
+
+    enabled: bool = True
+    app_package: str = Field(default="com.glazero.android",  # the Aosu app (Google Play: "aosu", AosuLife)
+                             pattern=r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
+    # A view opened by a door alert closes by itself after this long; one asked for after max_minutes. Battery
+    # cameras run down while their live view is open.
+    auto_seconds: float = Field(default=45.0, ge=10.0, le=600.0)
+    max_minutes: float = Field(default=5.0, ge=1.0, le=60.0)
+    # After the app opens it gets this long before LittleBot looks for the camera's name on its screen to tap.
+    app_start_seconds: float = Field(default=3.0, ge=0.5, le=20.0)
+    # Taps when no camera's name can be found on the app's screen: [x, y] as parts of the phone's screen
+    # (0.5, 0.3 = the middle, a third of the way down), one after the other. [] = none (the app as it opens).
+    taps: list[tuple[float, float]] = Field(default_factory=list, max_length=5)
+
+    @field_validator("taps")
+    @classmethod
+    def _taps_on_the_screen(cls, v: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        for x, y in v:
+            if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                raise ValueError("each tap is [x, y] with both between 0 and 1 (parts of the phone's screen)")
+        return v
 
 
 class PowerConfig(_Section):
@@ -949,15 +974,15 @@ class MediaConfig(_Section):
 class ServoChannelConfig(_Section):
     # Angles are joint angles in degrees (0..180). See docs/modules/motion.md.
     # Validated by littlebot.motion.joints (invalid values disable motion, they never crash the app).
+    # channel: the RP2040 base's servo number (v5: 0 head, 1 left arm, 2 right arm). A joint on any other
+    # channel (head_tilt: v5 has no tilt servo) moves in the simulation only.
     channel: int
     neutral: float = 90.0
     min_angle: float = 45.0
     max_angle: float = 135.0
-    max_speed_dps: float = 90.0  # degrees per second
+    max_speed_dps: float = 90.0  # degrees per second (also the speed the base's firmware ramps the servo at)
     max_accel_dps2: float = 200.0  # acceleration limit, degrees per second^2
     inverted: bool = False  # servo angle = 180 - joint angle (mirrored mounting)
-    min_pulse_us: int = 500  # servo pulse at servo angle 0 (absolute bounds 500..2500)
-    max_pulse_us: int = 2500  # servo pulse at servo angle 180
     # Which limit a positive normalised gesture value moves toward: "raise" for arms,
     # "look to the robot's left" for the head (pan), "look up" for head_tilt.
     positive_toward: Literal["max", "min"] = "max"
@@ -969,6 +994,7 @@ class ServoChannelConfig(_Section):
 def _default_servos() -> dict[str, ServoChannelConfig]:
     # "head" is the PAN axis (turn left / right; name kept for compatibility), "head_tilt" the TILT axis
     # (nod up / down). A robot without one of them lists the others only (motion.servos replaces this whole map).
+    # v5 has servos 0..2 only: head_tilt (channel 3) nods in the simulation and on the face, never on a servo.
     return {
         "head": ServoChannelConfig(channel=0, neutral=90, min_angle=50, max_angle=130, max_speed_dps=60),
         "left_arm": ServoChannelConfig(channel=1, neutral=20, min_angle=10, max_angle=150, max_speed_dps=90),
@@ -1001,9 +1027,9 @@ class DriveConfig(_Section):
     voice tools (littlebot/skills/wheels.py) and anything else are refused until ``enabled``."""
 
     enabled: bool = False  # commands are refused while false
-    # rp2040: v5's base, the RP2040 on the deck over the Pi's UART (firmware/base_controller, "D <l> <r>" lines);
-    # motor_hat: placeholder for a motor HAT driver
-    backend: Literal["mock", "motor_hat", "rp2040"] = "mock"
+    # rp2040: v5's base, the RP2040 on the deck over the Pi's UART (firmware/base_controller, "D <l> <r>" lines).
+    # The servos (motion.servo_output: rp2040) share that same connection.
+    backend: Literal["mock", "rp2040"] = "mock"
     port: str = "/dev/ttyAMA0"  # rp2040: the Pi's UART (dtparam=uart0=on)
     top_speed_mm_s: float = 350.0  # rp2040: the firmware's max_mm_s, the wheel speed "D 100 100" asks for
     max_linear_mps: float = 0.15  # forward / back speed limit (hard ceiling in code: 0.5)
@@ -1020,14 +1046,14 @@ class DriveConfig(_Section):
 
 
 class MotionConfig(_Section):
-    backend: Literal["mock", "pca9685"] = "mock"
-    physical_enabled: bool = False  # MUST stay false until hardware is verified and calibrated
-    i2c_bus: int = 1
-    i2c_address: int = 0x40
-    pwm_frequency: int = 50
+    # The first key of two for anything that really moves (the wheels and the servos): false = everything is
+    # simulated. The second key is a parent's arming on the dashboard ("ARM MOTORS", never remembered).
+    physical_enabled: bool = False
+    # The arms and the head's pan servo: off = simulated (the drawing moves, nothing else); rp2040 = the v5 base's
+    # servo outputs, over the wheels' UART (needs motion.drive.backend: rp2040 and physical_enabled, then arming).
+    servo_output: Literal["off", "rp2040"] = "off"
     update_hz: float = 50.0
     servos: dict[str, ServoChannelConfig] = Field(default_factory=_default_servos)
-    calibration_file: str = "config/calibration.yaml"
     positions_hz: float = 10.0  # motion.positions event rate while moving
     speed_scale: float = 1.0  # global slow-down factor for every movement (0 < x <= 1)
     min_move_seconds: float = 0.25  # no movement is ever shorter than this
@@ -1043,6 +1069,12 @@ class MotionConfig(_Section):
     look: LookConfig = Field(default_factory=LookConfig)
     drive: DriveConfig = Field(default_factory=DriveConfig)
 
+    @field_validator("servo_output", mode="before")
+    @classmethod
+    def _off_is_off(cls, v: Any) -> Any:
+        # YAML reads a bare `off` as false: `servo_output: off` means "off" here, as it reads.
+        return "off" if v is False else v
+
 
 class DashboardConfig(_Section):
     enabled: bool = True
@@ -1056,6 +1088,12 @@ class DashboardConfig(_Section):
     # Always allowed: localhost / 127.0.0.1 / ::1, this machine's hostname and <hostname>.local and,
     # with lan_access, its LAN IP addresses. Anything else gets 400 (DNS-rebinding protection).
     allowed_hosts: list[str] = Field(default_factory=list)
+    # Away from home through Tailscale (littlebot/dashboard/remote.py, docs/REMOTE.md): the dashboard stays on
+    # 127.0.0.1 and `tailscale serve` passes on requests from the family's own Tailscale devices. auto: answer the
+    # robot's <name>.ts.net while serve points at this port and Funnel is off; off: never.
+    remote: Literal["auto", "off"] = "auto"
+    remote_check_seconds: float = Field(default=60.0, ge=10.0, le=3600.0)  # how often Tailscale's state is read
+    tailscale_command: str = Field(default="tailscale", min_length=1, max_length=300)
 
 
 class ActivitiesConfig(_Section):
@@ -1113,6 +1151,7 @@ class LittleBotConfig(BaseModel):
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     android: AndroidConfig = Field(default_factory=AndroidConfig)
     calls: CallsConfig = Field(default_factory=CallsConfig)
+    door_camera: DoorCameraConfig = Field(default_factory=DoorCameraConfig)
     decide: DecideConfig = Field(default_factory=DecideConfig)
     power: PowerConfig = Field(default_factory=PowerConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)
@@ -1309,6 +1348,71 @@ def migrate_local(local: dict[str, Any]) -> dict[str, Any]:
     return {**local, "display": fixed}
 
 
+# Settings of the old PCA9685 servo board (before v5's RP2040 base drove the servos). A robot's config/local.yaml
+# may still have them: they are dropped with a warning instead of stopping LittleBot from starting.
+RETIRED_MOTION_KEYS = ("backend", "i2c_bus", "i2c_address", "pwm_frequency", "calibration_file")
+RETIRED_SERVO_KEYS = ("min_pulse_us", "max_pulse_us")
+
+
+def drop_retired_motion_keys(data: dict[str, Any]) -> dict[str, Any]:
+    """``data`` without the old servo board's motion settings (and ``motion.drive.backend: motor_hat``, a placeholder
+    that never drove anything, read as ``mock``), with one warning naming what was ignored."""
+    motion = data.get("motion") if isinstance(data, dict) else None
+    if not isinstance(motion, dict):
+        return data
+    fixed = dict(motion)
+    said = [f"motion.{k}" for k in RETIRED_MOTION_KEYS if k in fixed]
+    for k in RETIRED_MOTION_KEYS:
+        fixed.pop(k, None)
+    servos = fixed.get("servos")
+    if isinstance(servos, dict):
+        new_servos = {}
+        for name, entry in servos.items():
+            if isinstance(entry, dict) and any(k in entry for k in RETIRED_SERVO_KEYS):
+                said.extend(f"motion.servos.{name}.{k}" for k in RETIRED_SERVO_KEYS if k in entry)
+                entry = {k: v for k, v in entry.items() if k not in RETIRED_SERVO_KEYS}
+            new_servos[name] = entry
+        fixed["servos"] = new_servos
+    drive = fixed.get("drive")
+    if isinstance(drive, dict) and drive.get("backend") == "motor_hat":
+        fixed["drive"] = {**drive, "backend": "mock"}
+        said.append("motion.drive.backend motor_hat")
+    if not said:
+        return data
+    logging.getLogger("littlebot.config").warning(
+        "ignoring the old servo board's settings: %s (v5 moves the servos through the RP2040 base: "
+        "motion.servo_output). Remove them from config/local.yaml (scripts/set_config.py --unset <key>) to stop this "
+        "warning.", ", ".join(said))
+    return {**data, "motion": fixed}
+
+
+# The old push-to-talk voice's settings (brain/conversation.py, removed when the AI voice became the only voice). A
+# config/local.yaml (or a LITTLEBOT__AI__... variable) that still sets one is not an error: it is ignored, with one
+# note in the log saying which.
+RETIRED_AI_KEYS = frozenset({
+    "provider", "anthropic_model", "openai_model", "timeout_seconds", "max_output_tokens", "max_requests_per_hour",
+    "max_requests_per_day", "daily_budget_usd", "store_transcripts", "anthropic_effort", "anthropic_thinking",
+    "thinking_headroom_tokens", "anthropic_base_url", "openai_base_url", "price_per_mtok", "context_turns",
+    "context_ttl_seconds", "max_input_chars", "listen_timeout_seconds", "say_didnt_hear", "reply_to_utterance_events",
+    "share_interests",
+})
+
+
+def drop_retired(data: dict[str, Any]) -> dict[str, Any]:
+    """``data`` without the retired ``ai.*`` keys (RETIRED_AI_KEYS), with a log note naming any it had."""
+    ai = data.get("ai") if isinstance(data, dict) else None
+    if not isinstance(ai, dict):
+        return data
+    old = sorted(k for k in ai if k in RETIRED_AI_KEYS)
+    if not old:
+        return data
+    logging.getLogger("littlebot.config").info(
+        "config: ignoring settings of the old push-to-talk voice, which was removed: %s. The AI voice "
+        "(assistant.*, claude.*) is used instead; remove them with scripts/set_config.py --unset to stop this note.",
+        ", ".join(f"ai.{k}" for k in old))
+    return {**data, "ai": {k: v for k, v in ai.items() if k not in RETIRED_AI_KEYS}}
+
+
 def load_config(
     mode: str | Mode | None = None,
     config_file: str | Path | None = None,
@@ -1342,8 +1446,9 @@ def load_config(
     data.pop("typesafe_api_key", None)
     for name, _env, _file in EXTRA_KEYS:
         data.pop(name, None)
+    data = drop_retired_motion_keys(data)
 
-    cfg = LittleBotConfig.model_validate(data)
+    cfg = LittleBotConfig.model_validate(drop_retired(data))
     if chosen != Mode.OFFLINE:
         from littlebot.core import keys  # noqa: PLC0415 - it uses this module's file helpers
 
@@ -1358,5 +1463,4 @@ def load_config(
     if chosen == Mode.OFFLINE:
         # Offline demo: never touch the network, whatever the overrides say.
         cfg.privacy.cloud_enabled = False
-        cfg.ai.provider = "mock"
     return cfg

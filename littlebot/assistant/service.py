@@ -429,6 +429,11 @@ class AssistantService(Service):
             self.last_call = session.summary()
             if self._remake and self._session is None:
                 self._remake_services()
+        diary = getattr(session, "diary", None)
+        if diary is not None and diary.turns:  # each person's memories of this chat, and when they last talked
+            from littlebot.assistant import people  # noqa: PLC0415
+
+            self._background(people.keep(self, diary))
         done = await session.run_handover()
         if done and self.last_call is not None:
             self.last_call["handed_over"] = done

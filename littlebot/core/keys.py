@@ -258,17 +258,14 @@ def _write_private(folder: Path, name: str, value: str) -> None:
 
 
 def _apply(ctx: Any, s: KeySpec, value: str | None) -> None:
-    """Use ``value`` from now on (None: no key), and give a voice, speech-to-text or brain that stopped using this
-    key after it was refused another go with the new one."""
+    """Use ``value`` from now on (None: no key), and give a voice or speech-to-text that stopped using this key after
+    it was refused another go with the new one. (The brains read the key at each request: ``LiveKey``.)"""
     setattr(ctx.config, s.attr, SecretStr(value) if value else None)
     assistant = getattr(ctx, "assistant", None)
     for chain in (getattr(assistant, "_tts", None), getattr(assistant, "_stt", None)):
         resting = getattr(chain, "_resting", None)  # tts/stt chains: provider name -> (why, until)
         if isinstance(resting, dict):
             resting.pop(s.name, None)
-    refused = getattr(getattr(ctx, "brain", None), "_auth_errors", None)  # brain/conversation.py: provider names
-    if isinstance(refused, set):
-        refused.discard(s.name)
 
 
 def save(ctx: Any, name: str, value: str) -> dict[str, Any]:

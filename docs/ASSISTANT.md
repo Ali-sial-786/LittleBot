@@ -8,6 +8,11 @@ is heard by Vosk; LittleBot's own trained wake word model can listen next to it 
   finished → **one** Claude call that talks, uses LittleBot's tools, sets the face and puts a card on the screen →
   a natural streaming voice. It starts talking as soon as the first sentence is written.
 * **GPT-Live** (as before, `littlebot/chatgpt`): ChatGPT's own voice, which hands harder questions to a text model.
+  It is the assistant's fallback while the assistant's keys aren't set.
+
+The assistant is LittleBot's voice. The old built-in push-to-talk voice (the brain's conversation engine, the AI
+page's push-to-talk) was removed on 2026-11-29; its safety checks moved into the assistant (below, "Keeping the
+family safe"). SPACE on the robot's keyboard now starts the assistant like the wake word does.
 
 ## Why a new pipeline
 
@@ -73,6 +78,28 @@ wins over both). After an ssh change restart: `systemctl --user restart littlebo
    it's still thinking are added to your question.
 5. "Play a video", "start peekaboo", "go to sleep": it says so, then hands over the screen and speaker.
 
+### In a busy room: whoever asked first is answered
+
+With several people talking (dinner, a party, the TV on), speech-to-text hears everyone and only ends a turn on a
+pause that never comes, so LittleBot used to say nothing (or answer a mash of everyone after 30 s). Now each round
+has one voice holding **the floor** (`assistant.first_speaker`, `littlebot/assistant/floor.py`):
+
+* The first voice heard holds it: the one that said "Hey LittleBot", or the first to talk after an answer. Its
+  loudness at the microphone (whoever talks *to* LittleBot is near it, louder than the room) and its pitch (a
+  child's ~250-450 Hz, a grown-up's ~85-260 Hz) are learned from its first second. With voice recognition on
+  (Who's who, opt-in) its voiceprint too, which tells people apart best.
+* Their turn ends when **their** voice stops (`busy_end_of_turn_ms`, 800 ms; less after a whole sentence, more after
+  "and"/"um"; x1.4 for a child, who pauses more), however much the others go on. Log:
+  `assistant: their voice stopped 560 ms ago, others still talking: their turn ends now`.
+* While it thinks and talks, other people's words are left out (`assistant: 7 words from someone else while it
+  answers the one who asked; left out`), its answer doesn't wait for them to stop, and only the floor holder can
+  talk over it. A child it is answering can interrupt it too (before, children never could). "Stop" and "wait"
+  still work for anyone.
+* Once the answer was said completely the floor is free (`assistant: floor free again (its answer was said)`):
+  whoever talks next is answered next.
+
+`first_speaker: false` goes back to the old way (everyone's words are one turn).
+
 The last 12 exchanges (15 minutes, `history_turns` / `history_minutes`) are kept **in memory only**, so "and
 tomorrow?" works across follow-ups and the next wake word. Nothing is recorded or written anywhere.
 With them goes a short note of what the tools did in the last 4 turns (an instant command such as "send this
@@ -100,6 +127,37 @@ brain is asked, and it says "Let me look." meanwhile. An answer you talked over 
   card holding the details. A sentence of the brain's own plan ("no tools needed, keep it brief") or about its card
   ("I'll put it on the screen") is never said, nor a second "Done, I've..." for an action it already announced.
 
+## Keeping the family safe
+
+`littlebot/assistant/care.py`, used by the brain on every question (moved from the old push-to-talk voice):
+
+* **Worrying words** ("help", "he swallowed a coin", "there's a fire", "a stranger said ..."): what was heard is
+  checked on the robot (`safety.content.classify_child_input`) before the brain is asked. The parents get the
+  dashboard alert "Your child may need you" with **only the category** (swallowed, emergency, stranger, hurt ...),
+  never the words. The brain is told it may be an emergency: calm "get a grown-up right now" for a child, clear
+  first-aid steps and "call emergency services" for a grown-up. If the brain fails, or answers nothing, LittleBot
+  says the gentle grown-up line itself instead of "sorry, try me again". No backup card is made for them.
+* **An answer that urges a grown-up about a hazard** ("Tell a grown-up right now!") alerts the parents the same way.
+* **Personal details stay on the robot**: phone numbers, e-mail and home addresses, long numbers, a school and
+  "my name is ..." are replaced by `[phone]`, `[address]` ... in the question and in the earlier exchanges before
+  they go to the cloud (also the camera's question and the backup card's). The child's nickname too, unless
+  "Share your child's nickname" is on (`ai.share_child_name`). Only the kinds removed are logged.
+* **Children talk to it too**: the prompt describes your child with their real age from the Child profile (and
+  their nickname when shared) and tells the brain that children may talk to it (yours as they grow, and visiting
+  children). When the words sound like a child's (simple words, the child's name, a who-is-talking note saying a
+  child), it answers simply, warmly and in at most `ai.max_words` words (60; "Longest answer to a child" on the
+  Assistant page), keeping grown-up topics for grown-ups.
+* **A minimum age** (`ai.min_age_months_for_cloud`, 0 = any age): under it the brain isn't asked and LittleBot
+  says its internet brain is switched off.
+* **A daily brake**: at most `assistant.max_requests_per_day` (1000) brain requests a day, answers and backup cards
+  together (0 = no cap). Then LittleBot says its internet brain is resting until tomorrow. The count (a number per
+  day, no words) shows on the Assistant page.
+* **"I didn't hear that"**: `care.DIDNT_HEAR` is ready for a turn that ends with no words, but the voice session
+  doesn't say it yet: a wake with no words is usually a false wake, so it stays quiet then.
+  The session's hook for it would be `VoiceSession._on_event`: on an `end_of_turn` with empty text after a real
+  voice (the microphone heard someone louder than `VOICE_RMS` for a while), say `care.DIDNT_HEAR` once and keep
+  listening.
+
 ## Who is talking
 
 Both are opt-in and run on the robot only (only a name reaches the brain, never a voiceprint or a picture):
@@ -120,6 +178,37 @@ Both are opt-in and run on the robot only (only a name reaches the brain, never 
 * **"Do you know who I am?"**: the brain takes a fresh look and puts the face and the voice together (`who_is_here`),
   and never guesses a name.
 
+### The people it knows: their own memories, and chatting
+
+Everyone on **Who's who** (dashboard → Profile) is someone LittleBot knows: the family and regular visitors, such
+as a nephew or niece who comes over often (`littlebot/assistant/people.py`). Tick **A child who talks to
+LittleBot** for a child (not for the little one of the profile, who doesn't talk yet). From a shell:
+`.venv/bin/python scripts/add_person.py Sam "Ali's nephew" --child`.
+
+* **Who it is**: by voice or face as above, or by saying so. "I'm Sam" from someone on the list counts at once,
+  also with voice recognition off, and it holds for the chat. A bare "Sam" in answer to "who's this?" works too
+  (the brain's `talking_with` tool). A child's voice it can't put a name to is asked who it is, once.
+* **Their own memories**: after a chat in which it recognised someone, one small model request reads who said what
+  and keeps what is worth remembering about the people on the list: lasting facts (age, school or daycare,
+  friends, favourite things) and what is going on in their life (a football game on Saturday, a loose tooth).
+  Each is a memory about that person in the Memory skill, on the robot. The next time they talk, the brain is
+  told what it remembers about them and when it was said ("3 days ago"), so it can ask how the game went.
+  Dashboard → Assistant → "What LittleBot remembers" lists every memory with a **Forget** button.
+  `people_memories: false` switches the keeping off (it then only keeps what it is asked to remember).
+* **Just chatting**: when someone it knows is only talking with it, not asking for something, it answers and then
+  asks one easy question to keep the chat going: about their day, school or daycare, friends, or something it
+  remembers. With a child it does this every time they are just talking, and it waits 15 s for their answer
+  (10 s for a grown-up); with a grown-up only when they are clearly in the mood to chat. After a request or a
+  factual question it still just answers.
+* **After a while away**: the first turns of a chat say when they last talked ("a week ago"), so it asks how they
+  have been.
+
+Privacy: nothing is kept from a chat in which nobody was recognised. The words go through the same scrub as any
+question (phone numbers, addresses, long numbers taken out) and the request obeys offline mode, the cloud switch,
+the minimum age and the daily cap. The model is told never to keep addresses, phone numbers, passwords, health or
+money worries, or anything said in confidence. Children are asked about their day, never for a full name, an
+address or where their school is.
+
 ## Skills (both pipelines)
 
 `littlebot/skills`: each skill adds tools and a note to the brain, and GPT-Live's hand-offs get the same tools.
@@ -130,7 +219,9 @@ Both are opt-in and run on the robot only (only a name reaches the brain, never 
 | Reminders & alarms | "Remind me at 6 to call mom", "Wake me at 7 on weekdays", "Snooze", "What are my reminders?" | announced by voice with a card, even outside a conversation |
 | Calendar | "What's on today?", "When is the dentist?", "Add the dentist on Tuesday at 3", "Move it to 4", "Cancel it", "What's on Sara's calendar?" | Google Calendar or a secret iCal address (read only), the family's and each grown-up's own: whoever is talking (voice or face) gets theirs and the family's. Set up on the dashboard (Assistant → Calendars and phones) or `scripts/setup_calendar.py [--person NAME]`: [CALENDAR.md](CALENDAR.md) |
 | Heads-ups | (by itself) "Heads up, Ali: Dentist at 3 pm, in 30 minutes", "Heads up: rain is likely around 3 pm"; "stop telling me about the weather" | quiet hours 9:30 pm to 7 am; also to the phone of whoever the event is for, with ntfy (dashboard, or `scripts/setup_phone.py [--person NAME]`), and "send the list to my phone" |
-| Doorbell & cameras | (by itself) "Someone's at the front door.", "A package was left at the front door."; "Who was at the door?", "Stop telling me about motion" | a phone (Android: MacroDroid or Home Assistant's app) or Home Assistant calls a secret address on the robot; no video: [DOORBELL.md](DOORBELL.md) |
+| Doorbell & cameras | (by itself) "Someone's at the front door.", "A package was left at the front door."; "Who was at the door?", "Stop telling me about motion" | a phone (Android: MacroDroid or Home Assistant's app) or Home Assistant calls a secret address on the robot; the alert has no video (see the door camera): [DOORBELL.md](DOORBELL.md) |
+| Door camera (Aosu) | "Show me the front door", "Switch to the doorbell camera", "Close the door camera"; and by itself on a ring | the Aosu app's live view, opened on the paired Android phone that has it and mirrored full screen; off until switched on on the dashboard; that phone needs no screen lock: [DOORBELL.md](DOORBELL.md#the-door-camera-on-littlebots-screen) |
+| Find my phone | "Find my phone", "Ring Sara's phone", "Where's my iPad?", "Found it" | an iPhone rings through Apple's Find My, on silent too, once `scripts/setup_find_my.py` signed in; any phone with the ntfy app gets a loud alert; Google's Find Hub can't be reached by a program ([FIND_PHONE.md](FIND_PHONE.md)) |
 | Phone mirroring | "Mirror my iPhone", "Show my Android phone on your screen", "Stop mirroring" | an iPhone by AirPlay (pick LittleBot under Screen Mirroring) or a paired Android phone by scrcpy over Wi-Fi; only while asked for. Install with `scripts/setup_mirroring.sh`, pair Android phones on the dashboard (Assistant → Phone mirroring): [MIRRORING.md](MIRRORING.md) |
 | Baby camera | "Show the baby camera", "Let me see the nursery", "Close the camera" | the Nanit camera's live picture full screen, with sound, through an unofficial bridge on the robot; closes by itself after 30 minutes. Set up once with `bash ~/LittleBot/scripts/setup_nanit.sh` (you sign in to Nanit there): [NANIT.md](NANIT.md) |
 | WhatsApp calls | "Call Dad", "Video call Mum on WhatsApp", "Voice call Dad", "Open WhatsApp", "Answer on WhatsApp", "Hang up" | a video (or voice) call through WhatsApp Web on the robot's screen, on your own WhatsApp (linked once with a QR code). Only people on your list (dashboard: Assistant → WhatsApp calls), only a grown-up. Your chats stay hidden behind LittleBot's cover. The robot doesn't ring by itself, and WhatsApp is shut down when the call ends. Not tried on the robot yet: [CALLS.md](CALLS.md) |
@@ -183,8 +274,13 @@ ssh alisial3@littlebot.local "grep -a assistant.turn ~/LittleBot/data/logs/littl
 | `pronunciations` | `{Genghis: Jenghis}` | words the voice says wrong, respelled for it (whole words, any case); add your own, e.g. a name |
 | `follow_up_seconds` | `8` | listening after an answer without the wake word (0: one question per wake word) |
 | `deep_model` | `claude-sonnet-5-5` | think_harder's model (null: off) |
+| `max_requests_per_day` | `1000` | the brain's daily brake (answers and backup cards); 0 = no cap |
 | `barge_in` | `true` | talk over LittleBot to interrupt it |
 | `end_of_turn_ms` | `650` | without Deepgram: quiet this long ends your turn (shorter after a full sentence, longer after "and", "um") |
+| `first_speaker` | `true` | whoever spoke first is answered, in a busy room too (see "In a busy room") |
+| `floor_level_db` | `12` | their voice: as loud as it was give or take this; people further away are someone else |
+| `busy_end_of_turn_ms` | `800` | busy room: their turn ends this long after their own voice stopped (x1.4 for a child) |
+| `people_memories` | `true` | after a chat with someone it recognised, keep what it learned about the people it knows (see "The people it knows") |
 | `history_turns` / `history_minutes` | `12` / `15` | earlier exchanges sent with each question (RAM only) |
 | `expressions` | `true` | the face follows the brain's mood tags |
 | `card_backup` | `true` | an answer with facts said without a card gets one made from its words (a cheap Haiku call, no wait) |
@@ -205,6 +301,11 @@ Change one with `scripts/set_config.py`, e.g.
 | `assistant: no voice for a sentence (...)` | every voice failed for one sentence (it was skipped) |
 | `assistant: the brain failed (timeout)` | no answer in time: LittleBot says sorry; check the internet |
 | `assistant: no speech-to-text is available; GPT-Live answers instead` | no key, no OpenAI key and no Vosk model |
+| `assistant: worrying words heard (category=...)` | the parents were alerted on the dashboard; the brain was told it may be an emergency |
+| `assistant: removed personal info before thinking: phone,email` | what kinds were taken out before the cloud (never the words) |
+| `assistant: the brain was not asked (too_young)` | the child is under `ai.min_age_months_for_cloud` |
+| `assistant: the brain's daily cap (1000 requests) is reached` | raise `assistant.max_requests_per_day`, or wait until tomorrow (4 am) |
+| `config: ignoring settings of the old push-to-talk voice ...` | `config/local.yaml` still has the old `ai.*` keys: harmless; remove them with `scripts/set_config.py --unset` |
 
-Code: `littlebot/assistant/` (service, session, agent, sentences, intents, voice_out, tts/, stt/),
+Code: `littlebot/assistant/` (service, session, agent, care, sentences, intents, voice_out, tts/, stt/),
 `littlebot/skills/`, `littlebot/games/voice/`. Tests: `tests/assistant/`, `tests/skills/`.

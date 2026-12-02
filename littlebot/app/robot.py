@@ -35,7 +35,6 @@ SUBSYSTEMS: tuple[tuple[str, str], ...] = (
     ("vision", "littlebot.vision"),
     ("motion", "littlebot.motion"),
     ("media", "littlebot.media"),
-    ("brain", "littlebot.brain"),
     ("activities", "littlebot.activities"),
     ("games", "littlebot.games"),  # on-screen games: draws over the face, uses audio + activities
     ("screens", "littlebot.screens"),  # info cards over the face while the voice talks (a game wins)
@@ -46,6 +45,7 @@ SUBSYSTEMS: tuple[tuple[str, str], ...] = (
     ("android", "littlebot.android"),  # Android (Waydroid) when asked, shut down once it isn't on the screen
     ("calls", "littlebot.calls"),  # video calls through WhatsApp Web, Chromium only while it is on the screen
     ("capture", "littlebot.capture"),  # photos and videos by voice, the gallery, sharing to a phone (uses vision)
+    ("doorcam", "littlebot.doorcam"),  # the Aosu door camera: its app on a paired Android phone, mirrored (uses mirror)
     ("skills", "littlebot.skills"),  # tools for both voices (memory, reminders, lists, games ...): before them
     ("live", "littlebot.chatgpt"),
     ("assistant", "littlebot.assistant"),  # the fast voice pipeline (GPT-Live stays the fallback)

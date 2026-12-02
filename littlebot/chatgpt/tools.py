@@ -7,7 +7,7 @@ JSON result, and the model then answers in words. Ported from WatchGPT's ``Toolb
 is untrusted, so every argument is checked here and a tool never raises (a crash becomes an
 ``error: ...`` result). Results never contain tokens or personal details.
 
-Used by typed / push-to-talk chat (``brain.conversation``, ``mode="chat"``) and by live-voice
+Used by the AI voice and its typed chat (``assistant.session`` / ``assistant.agent``, ``mode="chat"``) and by live-voice
 hand-offs (``chatgpt.live``, ``mode="live"``). Everything runs on the asyncio loop; blocking reads
 (system monitor, Wi-Fi) go to a worker thread.
 
@@ -522,7 +522,10 @@ class RobotToolbox:
         motion = ctx.motion
         if motion is not None:
             mst = _safe(motion.status) or {}
-            dev["motors"] = "on" if mst.get("physical_enabled") else "simulated only (no motors moving)"
+            wheels = "real" if (mst.get("drive") or {}).get("physical") else "simulated"
+            arms = "real" if mst.get("simulation_only") is False else "simulated"
+            dev["motors"] = (f"wheels {wheels}, arms and head {arms}" if mst.get("physical_enabled")
+                             else "simulated only (no motors moving)")
         return dev
 
     def _auth_status(self) -> dict[str, Any]:

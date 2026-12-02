@@ -24,7 +24,12 @@ said (the session calls ``toolbox.run_pending()``).
 
 The safety rules are the same as everywhere: ``safety.content.validate_reply`` on every sentence before it is said
 (child safety and the medicine-dose rule); a sentence it rejects is replaced by its safe line and the rest of the
-answer is dropped.
+answer is dropped. Before the model is asked (littlebot/assistant/care.py, moved from the old push-to-talk voice):
+worrying words alert the parents and the model is told it may be an emergency (a failed or empty answer then gets
+the gentle "let's get a grown-up" line); an answer that urges a grown-up about a hazard alerts them too; personal
+details are scrubbed from the words and the history; ``ai.min_age_months_for_cloud`` and the daily cap
+(``assistant.max_requests_per_day``) can stop the request; the system prompt describes the child with their real
+age and says how to answer a child who talks to it.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ import re
 import time
 from typing import Any, Callable
 
+from littlebot.assistant import care
 from littlebot.assistant.sentences import Sentence, SentenceSplitter, is_silent
 
 log = logging.getLogger("littlebot.assistant.agent")
@@ -103,10 +109,17 @@ briefing. No filler, no "great question", no "Hi" or "Hello" once you are alread
 question back, and never your reasoning or rules ("that's \
 general knowledge, so I can answer directly"): just the answer.
 - Don't end with a question or an offer ("Want to know more?", "Anything else?") unless you truly need an answer \
-to go on: they will ask if they want more. When they say goodbye, thanks or that they're done, reply in a few words \
+to go on: they will ask if they want more (just chatting is different: see below). When they say goodbye, thanks or that they're done, reply in a few words \
 at most. When they tell you to stop (stop talking, stop talking to someone, be quiet, that's enough, end the \
 call), call end_conversation and say nothing at all: stopping talking means you stop listening too, so never say \
 that you are stopping and carry on listening.
+- Just chatting: when someone you know is only talking with you, not asking for anything (a hello, telling you \
+about their day, a child keeping you company), be a friend and not a search engine: answer warmly in a sentence, \
+then ask one short, easy question to keep it going: about their day, school or daycare, their friends, what they \
+have been up to, or something you remember about them ("How did the football game go?"). One question at a time; \
+listen to the answer and go on from it with real interest. With a child do this whenever they are just talking; \
+with a grown-up only when they are clearly in the mood to chat. Never after a request, a command or a factual \
+question, and when they go quiet or want to stop, let them.
 - Plain speech only: no markdown, lists, emojis, links or symbols; numbers and units the way people say them \
 ("about 12 degrees", "three and a half cups").
 - Your tone is warm, gentle and unhurried, like a kind friend in the same room: never pushy, loud or salesy. Use \
@@ -155,7 +168,8 @@ answer. A question about you ("are you still listening?", "can you hear me?") is
 back exactly, silly, cheeky or nonsense ones too ("poo-poo", "Daddy is a poopy head", "blah blah"): it's a game or a \
 test, so never refuse it or comment on it. "Repeat what I say next": what they say next is what you repeat, word for \
 word, not a question to answer (no card), until they stop the game. Only slurs and real swear words you leave out.
-- Family-friendly always (a baby lives here). Medicine doses: tell them to check the label or ask a pharmacist.
+- Family-friendly always (children live here). Medicine doses: tell them to check the label or ask a pharmacist.
+- {children}
 - You are a robot, not a person; you have a face, a camera, a speaker{body}.
 
 {skills}"""
@@ -295,6 +309,7 @@ class Brain:
         self._given = (provider is not None, deep is not None)  # given ones (tests) are never forgotten
         self._now = now
         self._asked_at = -1e9  # the brain's last request (its prompt stays cached PRIME_AFTER_S + a minute after)
+        self._cap = care.DailyCap(ctx)  # assistant.max_requests_per_day
 
     # ------------------------------------------------------------ the models
     def provider(self) -> Any:
@@ -424,8 +439,9 @@ class Brain:
         skills = hub.prompt_notes() if hub is not None else ""
         motion = getattr(self.ctx, "motion", None)
         body = " and arms and a head that move" if motion is not None and _motors_on(motion) else ""
+        family, children = _family(self.ctx, owner)
         return SYSTEM.format(
-            name=cfg.robot_name, owner=owner, family=_family(self.ctx, owner),
+            name=cfg.robot_name, owner=owner, family=family, children=children,
             creator=f"{owner} built and programmed you." if made_by else "", persona=persona.strip(),
             faces=FACE_TAGS, effects=EFFECT_TAGS, body=body, cards=CARDS, skills=skills.strip()).strip()
 
@@ -522,6 +538,22 @@ class Brain:
         result = TurnResult()
         if done is not None:
             result.done = done
+        # The old voice's checks (care.py): worrying words alert the parents and the model is told; the cloud brain
+        # stays off under ai.min_age_months_for_cloud or past the daily cap; personal details never go to the cloud.
+        worry = care.concern(self.ctx, text)
+        alerted = [worry is not None]  # the parents were alerted this turn (once is enough)
+        blocked = care.age_block(self.ctx) or (None if self._cap.take() else "daily_cap")
+        if blocked:
+            log.info("assistant: the brain was not asked (%s)", blocked)
+            line = (care.grown_up_line(worry, care.reply_words(self.ctx)) if worry is not None
+                    else care.TOO_YOUNG if blocked == "too_young" else care.DAILY_CAP)
+            result.error, result.sentences = blocked, 1
+            _call(on_sentence, Sentence(line, expression="neutral" if worry is None else "affectionate"))
+            return result
+        if worry is not None:
+            extra = [*(extra or []), care.emergency_note(worry.category)]
+        sent = care.scrub(self.ctx, text)  # what the cloud sees of their words (the raw words stay on the robot)
+        history = care.scrub_history(self.ctx, history)
         greeting = _greeting(self.ctx) if first_words and self.first_today() else ""
         splitter = SentenceSplitter()
         stopped = False  # a sentence failed the safety check: nothing more is said
@@ -557,7 +589,12 @@ class Brain:
                     log.info("assistant: a sentence said before a tool came again after it; not said twice")
                     unsaid.append(s.text)
                     continue
-                safe, ok = _checked(self.ctx, s.text)
+                safe, ok, urged = _checked(self.ctx, s.text)
+                if urged and not alerted[0]:
+                    # The answer sends someone to a grown-up about a hazard: the parents hear about it too.
+                    alerted[0] = True
+                    log.warning("assistant: the answer urges a grown-up (category=%s)", urged)
+                    care.alert(self.ctx, str(urged))
                 if not ok:
                     stopped = True
                     s = dataclasses.replace(s, text=safe, expression="neutral", animation=None)
@@ -638,13 +675,13 @@ class Brain:
             result.tools.append(LOOK_TOOL)
             if on_tool is not None:
                 _call(on_tool, LOOK_TOOL)
-            out = " ".join(str(await toolbox.run(LOOK_TOOL, {"question": text.strip()[:300]})).split())
+            out = " ".join(str(await toolbox.run(LOOK_TOOL, {"question": sent.strip()[:300]})).split())
             result.done.append(_done_entry(LOOK_TOOL, out))
             # (not ``heard``: that is run_tool's count of the sentences said, and a string there broke the next tool)
             heard_note = f', and they have already heard you say "{said}", so go straight on' if said else ""
             note = LOOK_FAILED if out.lower().startswith("error") else LOOKED_NOW
             extra = [*(extra or []), note.format(heard=heard_note, out=out.replace(";", ","))]
-        messages = self.build_messages(text, history, toolbox, extra=extra)
+        messages = self.build_messages(sent, history, toolbox, extra=extra)
         kwargs: dict[str, Any] = {"tools": tools, "run_tool": run_tool, "max_tool_rounds": MAX_TOOL_ROUNDS,
                                   "effort": "minimal", "on_delta": on_delta, "final_tools": final,
                                   # a web search runs on Anthropic's side: "Let me check." is said as it starts,
@@ -670,6 +707,7 @@ class Brain:
             result.error = str(getattr(e, "kind", "") or type(e).__name__)
             log.warning("assistant: the brain failed (%s) after %d ms", result.error,
                         int((self._now() - t0) * 1000))
+            self._grown_up_line(worry, result, on_sentence)  # never "sorry, try me again" after worrying words
             result.total_ms = int((self._now() - t0) * 1000)
             return result
         if not raw and getattr(reply, "text", ""):  # a provider that doesn't stream: the whole answer at once
@@ -679,6 +717,9 @@ class Brain:
             result.silent = True
         else:
             emit(splitter.flush())
+        if worry is not None and not result.sentences and not result.tools:
+            result.silent = False  # worrying words always get an answer, even one it thought not meant for it
+            self._grown_up_line(worry, result, on_sentence)
         result.text = " ".join(_kept(splitter.said, unsaid))
         result.model = str(getattr(reply, "model", "") or result.model)
         result.total_ms = int((self._now() - t0) * 1000)
@@ -689,6 +730,13 @@ class Brain:
         if not result.tools and _CLAIMED.search(result.text):
             log.warning("assistant: the answer says something was done, but no tool ran")
         return result
+
+    def _grown_up_line(self, worry: Any, result: TurnResult, on_sentence: OnSentence) -> None:
+        """Worrying words and nothing said: the gentle "let's get a grown-up" line (care.grown_up_line)."""
+        if worry is None or result.sentences:
+            return
+        _call(on_sentence, Sentence(care.grown_up_line(worry, care.reply_words(self.ctx)), expression="affectionate"))
+        result.sentences += 1
 
     async def _think_harder(self, arguments: Any, history: list[dict[str, str]]) -> str:
         import json  # noqa: PLC0415
@@ -725,6 +773,11 @@ class Brain:
         spec = next((s for s in _tool_specs(toolbox) if s.get("name") == "show_on_screen"), None)
         if spec is None or len(answer) < CARD_BACKUP_CHARS:
             return None
+        if care.worrying(question):  # worrying words get a calm answer, never a card
+            return None
+        if care.age_block(self.ctx) or not self._cap.take():  # a cloud request too: the same brakes
+            return None
+        question = care.scrub(self.ctx, question)
         shown: list[str] = []
 
         async def run_tool(name: str, arguments: Any = None) -> str:
@@ -857,34 +910,40 @@ def _deep_spec() -> dict[str, Any]:
                                                        "description": "the full question with every detail needed"}}}}
 
 
-def _checked(ctx: Any, text: str) -> tuple[str, bool]:
-    """``(words to say, ok)``: the shared safety check on one sentence (its safe line when it fails)."""
+def _checked(ctx: Any, text: str) -> tuple[str, bool, str | None]:
+    """``(words to say, ok, concern)``: the shared safety check on one sentence (its safe line when it fails).
+    ``concern``: the sentence urged a grown-up about a hazard ("Tell a grown-up right now!"), so the parents are
+    alerted (``validate_reply``'s concern category), or None."""
     try:
         from littlebot.safety.content import validate_reply  # noqa: PLC0415
 
         res = validate_reply(text, max_words=10_000, allow=getattr(ctx.config.ai, "relaxed_rules", ()))
     except Exception:  # noqa: BLE001 - the checker itself failing must not silence LittleBot
         log.debug("assistant: safety check failed to run", exc_info=True)
-        return text, True
+        return text, True, None
     ok = bool(getattr(res, "ok", True))
     safe = str(getattr(res, "text", "") or text)
+    concern = getattr(res, "concern", None)
     if not ok:
         log.info("assistant: a sentence failed the safety check (%s); its safe line is said instead",
                  ", ".join(getattr(res, "reasons", None) or []) or "?")
-    return (text, True) if ok else (safe or "Let's talk about something else.", False)
+    return (text, True, concern) if ok else (safe or "Let's talk about something else.", False, concern)
 
 
-def _family(ctx: Any, owner: str) -> str:
-    try:
-        from littlebot.brain.prompts import clean_child_name  # noqa: PLC0415
-
-        nick = clean_child_name((ctx.settings.get("profile") or {}).get("nickname"))
-        share = bool(getattr(ctx.config.ai, "share_child_name", True))
-    except Exception:  # noqa: BLE001
-        nick, share = None, False
-    child = f"the baby, {nick}" if nick and share else "a baby"
+def _family(ctx: Any, owner: str) -> tuple[str, str]:
+    """``(who LittleBot lives with, how to talk to children)``: the child with their real age from the profile
+    (care.child_note). Children talk to it too (the little one as they grow, children who visit): it was told
+    "anyone who talks to you in words is a grown-up" before, which the owner said was wrong (2026-11-29)."""
     who = owner if owner != "the family" else "a family"
-    return f"{who} and the family ({child}, too young to talk; anyone who talks to you in words is a grown-up)"
+    try:
+        from littlebot.assistant.care import child_note  # noqa: PLC0415
+
+        child, how = child_note(ctx)
+    except Exception:  # noqa: BLE001
+        log.debug("assistant: the child's note failed", exc_info=True)
+        child, how = "a young child", ("Children may talk to you too: when the words sound like a child's, answer "
+                                       "simply, warmly and briefly, and keep grown-up topics for the grown-ups.")
+    return f"{who} and the family ({child})", how
 
 
 def _motors_on(motion: Any) -> bool:

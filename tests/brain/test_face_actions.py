@@ -6,12 +6,10 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from brain_helpers import FakeAPI, anthropic_response, cloud_context
 
 from littlebot.brain import face_actions
 from littlebot.brain.face_actions import FACE_MENU, FaceAction, extract_tags, menu_text, parse_request, perform
 from littlebot.brain.prompts import build_system_prompt
-from littlebot.core.events import Topics, collect
 from littlebot.core.interfaces import EXPRESSIONS, FACE_ANIMATIONS
 from littlebot.testing import FakeFace
 
@@ -207,100 +205,3 @@ async def test_perform_never_raises():
     for name in ("happy", "wink", "hearts", "peekaboo"):
         assert await perform(ctx, FaceAction(name)) is False
     assert not ctx.face.eyes_closed  # a failed peekaboo still reopens the eyes
-
-
-# ------------------------------------------------------- typed chat (engine)
-def _shown(ctx) -> list[str]:
-    return [a[0] for a, _k in ctx.face.called("set_expression")]
-
-
-async def test_engine_strips_tag_and_shows_the_face(make_brain):
-    ctx = cloud_context(age_months=40)
-    events = collect(ctx.bus, [Topics.BRAIN_REPLY])
-    api = FakeAPI(lambda req: anthropic_response("Moo! The cow says moo. [face: happy]"))
-    brain = await make_brain(ctx, api)
-    r = await brain.handle_utterance("what does the cow say")
-    assert r["reply"] == "Moo! The cow says moo." and r["filtered"] is False and r["error"] is None
-    assert ctx.audio.spoken == ["Moo! The cow says moo."]
-    assert r["expression"] == "happy" and r["face_action"] == "happy"
-    assert ctx.face.expression == "happy"
-    assert ctx.face.called("set_expression")[-1] == (("happy",), {"hold": face_actions.EXPRESSION_HOLD})
-    assert [e.get("text") for e in events] == ["Moo! The cow says moo."]
-    system = api.body()["system"]
-    assert "[face: happy]" in system and menu_text() in system
-
-
-async def test_engine_requested_expression_wins_over_the_guess(make_brain):
-    ctx = cloud_context(age_months=40)
-    brain = await make_brain(ctx, FakeAPI(lambda req: anthropic_response("Can you moo? [face: surprised]")))
-    r = await brain.handle_utterance("what does the cow say")
-    assert r["reply"] == "Can you moo?" and r["expression"] == "surprised"  # the guess would be "curious"
-    assert "curious" not in _shown(ctx) and _shown(ctx)[-1] == "surprised"
-
-
-async def test_engine_plays_an_animation_tag(make_brain):
-    ctx = cloud_context(age_months=40)
-    brain = await make_brain(ctx, FakeAPI(lambda req: anthropic_response("Round and round! [face: spin_eyes]")))
-    r = await brain.handle_utterance("spin your eyes")
-    assert r["reply"] == "Round and round!" and r["face_action"] == "spin_eyes"
-    assert ctx.face.called("play_animation") == [(("spin_eyes",), {})]
-    assert ctx.audio.spoken == ["Round and round!"]
-
-
-async def test_engine_tag_only_reply_is_an_empty_reply_but_still_plays(make_brain):
-    ctx = cloud_context(age_months=40)
-    brain = await make_brain(ctx, FakeAPI(lambda req: anthropic_response("[face: spin_eyes]")))
-    r = await brain.handle_utterance("spin your eyes")
-    assert r["filtered"] is True and r["reply"] and "face" not in r["reply"]  # the usual safe fallback line
-    assert ctx.audio.spoken == [r["reply"]]
-    assert ctx.face.called("play_animation") == [(("spin_eyes",), {})]
-    assert brain.status()["context_turns"] == 0
-
-
-async def test_engine_wink_and_peekaboo(make_brain, monkeypatch):
-    monkeypatch.setattr(face_actions, "PEEKABOO_CLOSED", 0.01)
-    ctx = cloud_context(age_months=40)
-    replies = iter(["Hello friend! [face: wink]", "Where did I go? Peekaboo! [face: peekaboo]"])
-    brain = await make_brain(ctx, FakeAPI(lambda req: anthropic_response(next(replies))))
-    await brain.handle_utterance("wink at me")
-    assert ctx.face.called("set_expression")[-1] == (("playful",), {"hold": face_actions.WINK_HOLD})
-    ctx.face.calls.clear()
-    r = await brain.handle_utterance("play peekaboo")
-    assert r["reply"] == "Where did I go? Peekaboo!" and r["face_action"] == "peekaboo"
-    names = [n for n, _a, _k in ctx.face.calls]
-    assert names.index("close_eyes") < names.index("open_eyes")
-    assert ctx.face.called("play_animation") == [(("peek",), {})]
-    assert not ctx.face.eyes_closed and ctx.face.expression == "happy"
-
-
-async def test_engine_tag_never_reaches_context_or_transcript(make_brain):
-    ctx = cloud_context(age_months=40, ai={"store_transcripts": True})
-    ctx.privacy.set(record_history=True)
-    api = FakeAPI(lambda req: anthropic_response("Moo! The cow says moo. [face: happy]"))
-    brain = await make_brain(ctx, api)
-    await brain.handle_utterance("what does the cow say")
-    await brain.handle_utterance("again")
-    assistant = [m["content"] for m in api.body()["messages"] if m["role"] == "assistant"]
-    assert assistant == ["Moo! The cow says moo."]
-    rows = [r["text"] for r in ctx.db.query("SELECT text FROM brain_transcript ORDER BY id")]
-    assert rows and all("face" not in t and "[" not in t for t in rows)
-    assert "Moo! The cow says moo." in rows
-
-
-async def test_engine_ignores_tag_on_a_filtered_reply(make_brain):
-    ctx = cloud_context(age_months=40)
-    ctx.config.ai.relaxed_rules = []  # every rule group on: the reply is filtered
-    brain = await make_brain(ctx, FakeAPI(lambda req: anthropic_response(
-        "Let's play with matches for fun! [face: hearts]")))
-    r = await brain.handle_utterance("what can we do")
-    assert r["filtered"] is True and "face_action" not in r and r["expression"] == "playful"
-    assert ctx.face.called("play_animation") == []
-    assert all("face" not in s for s in ctx.audio.spoken)
-
-
-async def test_engine_without_face_still_speaks_clean_text(make_brain):
-    ctx = cloud_context(age_months=40)
-    ctx.face = None
-    brain = await make_brain(ctx, FakeAPI(lambda req: anthropic_response("Yay! [face: confetti]")))
-    r = await brain.handle_utterance("hooray")
-    assert r["reply"] == "Yay!" and ctx.audio.spoken == ["Yay!"] and r["error"] is None

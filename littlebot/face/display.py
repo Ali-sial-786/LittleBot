@@ -108,7 +108,7 @@ HELP_LINES: tuple[tuple[str, str], ...] = (
     ("T", "test speech (mouth animation)"),
     ("M", "demo sequence on / off"),
     ("P / C", "start peekaboo activity / caregiver confirm"),
-    ("SPACE", "push-to-talk"),
+    ("SPACE", "talk to LittleBot (like \"Hey LittleBot\")"),
     ("W", "wave gesture"),
     ("X / E", "STOP everything / motion emergency stop"),
     ("Esc (game)", "stop the on-screen game (taps, 1-9, space play it)"),
@@ -1534,10 +1534,14 @@ class DisplayLoop:
         elif key == pg.K_e:
             self.emergency_stop("keyboard")
         elif key == pg.K_SPACE:
-            if ctx.brain is not None:
-                self._submit(lambda: ctx.brain.converse_once(), "push-to-talk")
+            # Like saying "Hey LittleBot": the AI voice listens (the assistant, or GPT-Live without its keys).
+            from littlebot.assistant import voice_front  # noqa: PLC0415
+
+            voice = voice_front(ctx)
+            if voice is not None:
+                self._submit(lambda: voice.start_session(parent_present=True), "voice chat")
             else:
-                log.info("brain unavailable; push-to-talk ignored")
+                log.info("no AI voice on this robot; SPACE ignored")
         elif key == pg.K_w:
             if ctx.motion is not None:
                 self._submit(lambda: ctx.motion.run_gesture("wave"), "wave gesture")

@@ -29,7 +29,7 @@ async def test_status_aggregates_everything(authed):
     r = await authed.get("/api/status")
     assert r.status_code == 200
     s = r.json()
-    for key in ("state", "face", "audio", "vision", "motion", "media", "brain", "activities", "system", "privacy",
+    for key in ("state", "face", "audio", "vision", "motion", "media", "activities", "system", "privacy",
                 "mode", "uptime_seconds", "age_group_label", "settings"):
         assert key in s, key
     assert s["state"]["state"] == "IDLE"
@@ -40,14 +40,12 @@ async def test_status_aggregates_everything(authed):
 
 async def test_status_marks_missing_subsystems_unavailable(dctx, app):
     dctx.vision = None
-    dctx.brain = None
     async with make_client(app) as c:
         await do_setup(c, app)
         s = (await c.get("/api/status")).json()
         assert s["vision"] == {"status": "unavailable"}
-        assert s["brain"] == {"status": "unavailable"}
+        assert "brain" not in s  # the old push-to-talk voice is gone
         assert (await c.post("/api/vision/simulate-no-face")).status_code == 503
-        assert (await c.post("/api/ai/test", json={"provider": "mock"})).status_code == 503
 
 
 async def test_status_without_robot_facade(dctx):
@@ -431,34 +429,22 @@ async def test_profile_validation(authed, bad):
 
 
 # ------------------------------------------------------------------ AI
-async def test_ai_settings(authed, dctx, fakes):
+async def test_ai_settings(authed, dctx):
     info = (await authed.get("/api/ai")).json()
     assert info["settings"]["enabled"] is False and info["keys"]["has_anthropic_key"] is True
-    # no minimum age by default: cloud AI is the parent's choice at any age
-    assert info["policy"]["cloud_ai_age_ok"] is True and info["brain"]["usage"]["requests_today"] == 3
-    assert info["policy"]["min_age_months_for_cloud"] == 0
-    r = await authed.put("/api/ai/settings", json={"enabled": True, "provider": "anthropic", "max_words": 20,
-                                                   "max_requests_per_hour": 10, "max_requests_per_day": 50,
-                                                   "daily_budget_usd": 0.25})
+    # no minimum age by default: the cloud brain at any age
+    assert info["policy"]["cloud_ai_age_ok"] is True and info["policy"]["min_age_months_for_cloud"] == 0
+    assert info["usage"] == {"requests_today": 0, "limit": 1000}  # the AI voice's daily cap
+    assert "brain" not in info and "providers" not in info  # the old push-to-talk voice is gone
+    r = await authed.put("/api/ai/settings", json={"enabled": True, "max_words": 20})
     assert r.status_code == 200
-    assert dctx.settings.get("ai.enabled") is True and dctx.settings.get("ai.provider") == "anthropic"
-    assert dctx.settings.get("ai.daily_budget_usd") == 0.25
-    assert (await authed.put("/api/ai/settings", json={"provider": "skynet"})).status_code == 422
+    assert dctx.settings.get("ai.enabled") is True and dctx.settings.get("ai.max_words") == 20
+    for gone in ({"provider": "anthropic"}, {"daily_budget_usd": 0.25}, {"share_interests": True}):
+        assert (await authed.put("/api/ai/settings", json=gone)).status_code == 422, gone
     assert (await authed.put("/api/ai/settings", json={"max_words": 1000})).status_code == 422
     assert (await authed.put("/api/ai/settings", json={"max_words": 120})).status_code == 200  # room for long answers
-    providers = (await authed.get("/api/ai/providers")).json()["providers"]
-    assert {p["name"] for p in providers} == {"mock", "anthropic", "openai"}
-
-
-async def test_ai_provider_test(authed, dctx, fakes):
-    r = await authed.post("/api/ai/test", json={"provider": "mock"})
-    assert r.status_code == 200 and r.json()["result"]["ok"] is True
-    assert fakes["brain"].called("test_provider") == [(("mock",), {})]
-    r = await authed.post("/api/ai/test", json={"provider": "anthropic"})
-    assert r.status_code == 403  # cloud communication is off
-    dctx.privacy.set(cloud_enabled=True)
-    assert (await authed.post("/api/ai/test", json={"provider": "anthropic"})).status_code == 200
-
+    for path in ("/api/ai/providers", "/api/ai/test", "/api/ai/push-to-talk"):
+        assert (await authed.post(path, json={})).status_code in (404, 405), path
 
 async def test_ai_cannot_be_enabled_offline():
     from pydantic import SecretStr  # noqa: F401
@@ -495,8 +481,8 @@ async def test_privacy_toggles_change_manager_and_publish(authed, dctx):
 
 async def test_privacy_clear_history_and_stop(authed, fakes):
     r = await authed.post("/api/privacy/clear-history")
-    assert r.status_code == 200 and set(r.json()["cleared"]) == {"activities", "brain"}
-    assert fakes["activities"].history_cleared and fakes["brain"].called("clear_history")
+    assert r.status_code == 200 and set(r.json()["cleared"]) == {"activities"}
+    assert fakes["activities"].history_cleared
     assert (await authed.post("/api/privacy/stop-interactions")).status_code == 200
     assert fakes["robot"].called("stop_all") == [(("privacy",), {})]
 
@@ -524,6 +510,57 @@ async def test_audio_endpoints(authed, dctx):
     assert (await authed.post("/api/audio/stop")).status_code == 200
 
 
+async def test_status_has_sound_for_the_top_bar(authed, dctx):
+    """The top bar's volume / microphone chips read ``sound`` from the regular status poll."""
+    s = (await authed.get("/api/status")).json()
+    snd = s["sound"]
+    assert snd["available"] is True
+    assert snd["volume"] == 0.5 and snd["muted"] is False
+    assert snd["max_volume"] == dctx.config.audio.speaker.max_volume
+    assert snd["input_gain_min"] == 0.5 and snd["input_gain_max"] == 4.0
+    assert snd["mic_enabled"] is True and snd["listening"] is False
+    assert snd["mic_level"] is None  # the fake audio service keeps no level
+    assert "alerts" in s and "server_time" in s  # nothing pushed out by the status size cap
+
+
+async def test_sound_follows_changes_made_elsewhere(authed, dctx):
+    """Voice commands / the robot's own screen change the volume through the audio service: the poll follows."""
+    dctx.audio.set_volume(0.3)
+    dctx.audio.mic_level = 0.12
+    dctx.settings.set("audio.input_gain", 2.0, source="voice")
+    snd = (await authed.get("/api/status")).json()["sound"]
+    assert snd["volume"] == 0.3 and snd["input_gain"] == 2.0 and snd["mic_level"] == 0.12
+    dctx.audio.set_volume(0.0)
+    assert (await authed.get("/api/status")).json()["sound"]["muted"] is True
+    dctx.privacy.set(microphone_enabled=False)
+    snd = (await authed.get("/api/status")).json()["sound"]
+    assert snd["mic_enabled"] is False and snd["mic_level"] is None
+
+
+async def test_audio_settings_returns_sound(authed, dctx):
+    r = (await authed.put("/api/audio/settings", json={"volume": 0.95})).json()
+    assert r["settings"] == {"volume": 0.8}
+    assert r["sound"]["volume"] == 0.8 and r["sound"]["max_volume"] == dctx.config.audio.speaker.max_volume
+    r = (await authed.put("/api/audio/settings", json={"volume": 0})).json()
+    assert r["sound"]["muted"] is True
+    r = (await authed.put("/api/audio/settings", json={"input_gain": 1.5})).json()
+    assert r["sound"]["input_gain"] == 1.5
+    assert (await authed.get("/api/status")).json()["sound"]["input_gain"] == 1.5
+    assert (await authed.put("/api/audio/settings", json={"volume": 1.5})).status_code == 422
+
+
+async def test_sound_without_audio_service(dctx):
+    dctx.audio = None
+    dctx.settings.set("audio.volume", 0.4, source="test")
+    app = create_app(dctx)
+    async with make_client(app) as c:
+        await do_setup(c, app)
+        snd = (await c.get("/api/status")).json()["sound"]
+        assert snd["available"] is False and snd["volume"] == 0.4
+        r = (await c.put("/api/audio/settings", json={"volume": 1.0})).json()
+        assert r["settings"]["volume"] <= dctx.config.audio.speaker.max_volume
+
+
 async def test_vision_endpoints(authed, dctx, fakes):
     info = (await authed.get("/api/vision")).json()
     assert info["status"]["camera"] == "ok" and info["follow_faces"] is True
@@ -541,6 +578,7 @@ async def test_motion_info_is_simulation_only(authed):
     assert "wave" in info["gestures"] and set(info["servos"]) == {"head", "head_tilt", "left_arm", "right_arm"}
     assert info["reason"] == "fake motion"  # the motion module's own explanation is passed through
     assert info["status"]["joints"]["left_arm"]["position"] == 0.0
+    assert info["servo_output"] == "off" and info["servo_hint"] and info["drive"] is None  # the fake has no wheels
 
 
 async def test_motion_gesture_joint_neutral(authed, dctx):
@@ -603,19 +641,13 @@ async def test_motion_arming_requires_typed_confirmation():
 
 
 # ------------------------------------------------------------------ simulator
-async def test_sim_speech_routes(authed, dctx, fakes):
-    r = await authed.post("/api/sim/speech", json={"text": "doggy!"})
-    assert r.status_code == 200 and r.json()["route"] == "brain" and r.json()["reply"] == "You said doggy!!"
-    assert fakes["brain"].called("handle_utterance") == [(("doggy!",), {"source": "simulated", "speak": True})]
-    await fakes["activities"].start("animal_sounds")
+async def test_sim_speech_goes_to_the_microphone(authed, dctx):
     r = await authed.post("/api/sim/speech", json={"text": "moo"})
-    assert r.json()["route"] == "microphone"
+    assert r.status_code == 200 and r.json()["route"] == "microphone" and r.json()["reply"] is None
     assert dctx.audio.called("inject_utterance") == [(("moo",), {})]
-    r = await authed.post("/api/sim/speech", json={"text": "hi", "route": "brain", "speak": False})
-    assert fakes["brain"].called("handle_utterance")[-1] == (("hi",), {"source": "simulated", "speak": False})
+    assert (await authed.post("/api/sim/speech", json={"text": "hi", "route": "brain"})).status_code == 422  # gone
     assert (await authed.post("/api/sim/speech", json={"text": "   "})).status_code == 422
     assert (await authed.post("/api/sim/speech", json={"text": "x" * 201})).status_code == 422
-
 
 async def test_sim_caregiver_and_camera(authed, dctx, fakes):
     assert (await authed.post("/api/sim/caregiver", json={"response": "done"})).status_code == 409
@@ -657,7 +689,7 @@ async def test_system_info_config_and_events(authed, dctx):
     assert info["mode"] == "simulation" and info["dashboard"]["lan_access"] is False
     cfg = (await authed.get("/api/system/config")).json()
     assert cfg["dashboard"]["host"] == "127.0.0.1" and cfg["has_openai_key"] is True
-    assert cfg["ai"]["max_output_tokens"] == 120  # not mistaken for a secret
+    assert cfg["assistant"]["max_reply_tokens"] == 400  # not mistaken for a secret
     dctx.bus.publish("test.event", {"value": 42})
     ev = (await authed.get("/api/system/events?n=5")).json()["events"]
     assert ev[0]["topic"] == "test.event" and ev[0]["data"] == {"value": 42}
@@ -728,22 +760,20 @@ async def test_attention_alerts_reach_the_parent(authed, dctx):
     assert (await authed.get("/api/status")).json()["alerts"] == []
 
 
-async def test_ai_sharing_opt_ins(authed, dctx):
+async def test_ai_sharing_opt_in(authed, dctx):
     info = (await authed.get("/api/ai")).json()
-    assert info["settings"]["share_child_name"] is True and info["settings"]["share_interests"] is False
-    r = await authed.put("/api/ai/settings", json={"share_child_name": False, "share_interests": True})
-    assert r.status_code == 200
-    assert dctx.settings.get("ai.share_child_name") is False and dctx.settings.get("ai.share_interests") is True
+    assert info["settings"]["share_child_name"] is True
+    r = await authed.put("/api/ai/settings", json={"share_child_name": False})
+    assert r.status_code == 200 and dctx.settings.get("ai.share_child_name") is False
     assert (await authed.put("/api/ai/settings", json={"share_child_name": "maybe"})).status_code == 422
 
 
-async def test_push_to_talk(authed, fakes, dctx, app):
-    r = await authed.post("/api/ai/push-to-talk")
-    assert r.status_code == 200 and r.json()["ok"] and r.json()["provider"] == "mock"
-    assert fakes["brain"].called("converse_once") == [((), {})]
-    dctx.brain = None
-    assert (await authed.post("/api/ai/push-to-talk")).status_code == 503
+async def test_the_assistant_alert_reaches_the_parent(authed, dctx):
+    from littlebot.assistant import care
 
+    care.alert(dctx, "swallowed")  # what the AI voice publishes on worrying words (the category only)
+    alerts = (await authed.get("/api/status")).json()["alerts"]
+    assert [a["kind"] for a in alerts] == ["attention"] and "swallowed" in alerts[0]["detail"]
 
 async def test_media_playlist_kind_passed_only_when_chosen(authed, fakes):
     url = "https://www.youtube.com/watch?v=abcdefghijk"

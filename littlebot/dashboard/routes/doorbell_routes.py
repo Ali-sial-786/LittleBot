@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -101,11 +101,13 @@ def read_event(raw: bytes, content_type: str) -> dict[str, Any]:
 # ---------------------------------------------------------------- the dashboard (behind the login)
 def _hook_urls(dash: DashState, request: Request, token: str) -> tuple[list[str], bool]:
     """Every address the hook answers on, the ones a phone can use first; and whether a phone can reach it."""
+    from littlebot.dashboard.remote import link_bases  # noqa: PLC0415
+
     lan = bool(getattr(dash.ctx.config.dashboard, "lan_access", False))
     bases = [u for u in dash.urls if u] or [str(request.base_url)]
-    outside = [b for b in bases if (urlsplit(b).hostname or "") not in ("127.0.0.1", "localhost", "::1")]
-    inside = [b for b in bases if b not in outside]
-    return [b.rstrip("/") + HOOK_PATH + token for b in outside + inside], lan and bool(outside)
+    # Tailscale's address first while it works (docs/REMOTE.md): a phone passing alerts on keeps working away
+    ordered, reachable, _away = link_bases(bases, dash.remote.info.url, lan=lan)
+    return [b + HOOK_PATH + token for b in ordered], reachable
 
 
 def _view(dash: DashState, request: Request, skill: Any) -> dict[str, Any]:

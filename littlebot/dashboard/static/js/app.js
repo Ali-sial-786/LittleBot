@@ -2,6 +2,7 @@
 
 import { ApiError, get, onUnauthorized, post, setCsrf } from './api.js';
 import { button, clear, h, icon, miniFace, setText, stateLabel, toast } from './ui.js';
+import { soundBar } from './soundbar.js';
 
 import home from './pages/home.js';
 import assistant from './pages/assistant.js';
@@ -12,9 +13,7 @@ import face from './pages/face.js';
 import camera from './pages/camera.js';
 import games from './pages/games.js';
 import profile from './pages/profile.js';
-import ai from './pages/ai.js';
 import privacy from './pages/privacy.js';
-import motion from './pages/motion.js';
 import devices from './pages/devices.js';
 import simulator from './pages/simulator.js';
 import settings from './pages/settings.js';
@@ -31,9 +30,7 @@ export const NAV = [
   { id: 'camera', label: 'Camera & drive', icon: 'camera', page: camera, blurb: 'Live view, and drive LittleBot' },
   { id: 'games', label: 'Games', icon: 'star', page: games, blurb: 'Fun games on the robot\'s screen' },
   { id: 'profile', label: 'Child profile', icon: 'user', page: profile, blurb: 'Age, name and favourites' },
-  { id: 'ai', label: 'AI', icon: 'sparkles', page: ai, blurb: 'Optional cloud conversation' },
   { id: 'privacy', label: 'Privacy', icon: 'shield', page: privacy, blurb: 'Camera, microphone, cloud' },
-  { id: 'motion', label: 'Motion', icon: 'robot', page: motion, blurb: 'Gestures and emergency stop' },
   { id: 'devices', label: 'Audio & devices', icon: 'speaker', page: devices, blurb: 'Speaker, microphone, camera' },
   { id: 'simulator', label: 'Simulator', icon: 'gamepad', page: simulator, blurb: 'Pretend speech and faces' },
   { id: 'keys', label: 'Keys', icon: 'key', page: keys, blurb: 'API keys for Claude, the voices, the smart home' },
@@ -223,9 +220,10 @@ function startShell(session) {
   const stateEl = h('span', { text: 'Connecting…' });
   const stopBtn = h('button', { type: 'button', class: 'btn-stop-top', 'aria-label': 'Stop everything now' }, icon('stop'), h('span', { text: 'STOP' }));
   stopBtn.addEventListener('click', () => stopEverything());
+  const sound = soundBar(app); // speaker volume + microphone chips, on every page
   const topbar = h('header', { class: 'topbar' },
     h('a', { class: 'topbar-brand', href: '#/home', 'aria-label': 'Home' }, face0, h('span', { class: 'brand-text' }, nameEl, h('span', { class: 'brand-state' }, dot, stateEl))),
-    stopBtn);
+    sound.el, stopBtn);
   const offline = h('div', { class: 'offline-bar', role: 'alert', hidden: true, text: "Can't reach LittleBot right now - retrying…" });
   const promptBar = h('a', { class: 'prompt-bar', hidden: true, href: '#/home' });
   const alertsBox = h('div', { class: 'alerts', role: 'alert', 'aria-live': 'assertive', hidden: true });
@@ -235,8 +233,8 @@ function startShell(session) {
   const tabs = h('nav', { class: 'tabbar', 'aria-label': 'Main' },
     [...NAV.filter((n) => n.tab), PAGES.more].map((n) => h('a', { class: 'tab', href: `#/${n.id}`, dataset: { id: n.id } }, icon(n.icon), h('span', { text: n.id === 'more' ? 'More' : n.label }))));
   root.append(h('div', { class: 'shell' }, topbar, offline,
-    h('div', { class: 'layout' }, side, h('div', { class: 'main-col' }, promptBar, alertsBox, view)), tabs));
-  shell = { face0, nameEl, dot, stateEl, view, side, tabs, offline, promptBar, alertsBox, alertsKey: '' };
+    h('div', { class: 'layout' }, side, h('div', { class: 'main-col' }, promptBar, alertsBox, view)), tabs, sound.panels));
+  shell = { face0, nameEl, dot, stateEl, sound, view, side, tabs, offline, promptBar, alertsBox, alertsKey: '' };
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', onVisibility);
   route();
@@ -254,6 +252,7 @@ function stopShell() {
   pollTimer = null;
   if (current?.ctl?.destroy) { try { current.ctl.destroy(); } catch { /* ignore */ } }
   current = null;
+  shell?.sound?.destroy();
   shell = null;
   app.session = null;
   app.status = null;
@@ -336,6 +335,7 @@ function applyStatus(st) {
   shell.face0.update(asleep ? 'sleepy' : fs.expression || 'neutral', fs.gaze, !!fs.eyes_closed || asleep);
   setText(shell.nameEl, st.name || 'LittleBot');
   setText(shell.stateEl, stateLabel(st));
+  try { shell.sound.update(st); } catch (e) { console.error('sound chips update failed', e); }
   renderAlerts(st.alerts || []);
   if (current?.ctl?.update) safeUpdate(current.ctl, st);
   for (const fn of app.listeners) { try { fn(st); } catch { /* ignore */ } }

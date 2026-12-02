@@ -45,6 +45,30 @@ def test_an_old_3in5_local_yaml_gets_the_7in_screen(tmp_path, caplog):
     assert migrate_local({"audio": {}}) == {"audio": {}}
 
 
+def test_an_old_servo_board_local_yaml_still_starts_and_keeps_the_wheels(tmp_path, caplog):
+    """v5 drives the servos through the RP2040 base: a robot's local.yaml from the PCA9685 days (motion.backend,
+    calibration_file, pulse widths, the motor_hat placeholder) must not stop LittleBot from starting."""
+    import logging
+    import shutil
+
+    from littlebot.core.config import CONFIG_DIR
+
+    for name in ("default.yaml", "pi.yaml"):
+        shutil.copy(CONFIG_DIR / name, tmp_path / name)
+    (tmp_path / "local.yaml").write_text(
+        "motion:\n  backend: mock\n  physical_enabled: true\n  i2c_address: 0x40\n  pwm_frequency: 50\n"
+        "  calibration_file: config/calibration.yaml\n  servos:\n    head: {channel: 0, min_pulse_us: 600}\n")
+    with caplog.at_level(logging.WARNING, logger="littlebot.config"):
+        cfg = load_config("pi", config_dir=tmp_path, environ={}, use_dotenv=False)
+    assert cfg.motion.physical_enabled is True and cfg.motion.servo_output == "off"
+    assert cfg.motion.drive.backend == "rp2040" and cfg.motion.drive.enabled is True  # the wheels as before
+    said = " ".join(r.getMessage() for r in caplog.records)
+    assert "motion.backend" in said and "motion.servos.head.min_pulse_us" in said and "--unset" in said
+    (tmp_path / "local.yaml").write_text("motion:\n  servo_output: off\n  drive:\n    backend: motor_hat\n")
+    cfg = load_config("pi", config_dir=tmp_path, environ={}, use_dotenv=False)
+    assert cfg.motion.servo_output == "off" and cfg.motion.drive.backend == "mock"  # YAML's bare off is "off"
+
+
 def test_default_config_loads_for_every_mode():
     for mode in ("simulation", "pi", "offline"):
         cfg = load_config(mode, environ={}, use_dotenv=False, include_local=False)
@@ -77,7 +101,7 @@ def test_offline_mode_forces_cloud_off_and_ignores_keys():
     cfg = load_config("offline", environ={"OPENAI_API_KEY": "sk-x"}, use_dotenv=False, include_local=False,
                       overrides={"privacy": {"cloud_enabled": True}, "ai": {"provider": "openai"}})
     assert cfg.privacy.cloud_enabled is False
-    assert cfg.ai.provider == "mock"
+    assert not hasattr(cfg.ai, "provider")  # the old voice's ai.provider is ignored, not an error
     assert cfg.openai_api_key is None
 
 

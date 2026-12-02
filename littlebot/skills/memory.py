@@ -6,6 +6,10 @@ camera, never passwords or card numbers. The most recent ``skills.memory_prompt_
 
 Tools: ``remember(fact, about?, replaces?)``, ``recall(query?)``, ``forget(query?, id?, all?)``, ``list_memories``.
 Saying the same thing again refreshes it instead of keeping a copy; a rephrasing replaces the older wording.
+
+Each person's own memories: a fact's ``about`` names who it is about. :meth:`Memory.about` gives what is remembered
+about one person, each with when it was said, for the turn that person is talking in; :meth:`Memory.keep_about`
+keeps what a chat with a recognised person brought up (littlebot/assistant/people.py does both).
 The notes the live voice kept before (``profile.remembered``, littlebot/brain/remembered.py) are copied in once.
 """
 
@@ -226,6 +230,28 @@ class Memory(Skill):
         """[{id, text}] of every fact, most recent first (the dashboard's Assistant page)."""
         return [{"id": int(r["id"]), "text": self.render(r)} for r in self._rows()]
 
+    def about(self, name: str, limit: int = 12) -> list[tuple[str, float]]:
+        """``(fact, when it was last said)`` of what is remembered about ``name`` (kept as about them, or naming
+        them), most recently said first."""
+        want = str(name or "").strip().lower()
+        if not want:
+            return []
+        word = re.compile(rf"\b{re.escape(want)}\b", re.I)
+        out = []
+        for r in self._rows():
+            if str(r.get("about") or "").strip().lower() == want or word.search(str(r["fact"])):
+                out.append((self.render(r), float(r["updated"])))
+                if len(out) >= limit:
+                    break
+        return out
+
+    def keep_about(self, name: str, fact: Any) -> str:
+        """Keep ``fact`` as a memory about ``name`` (the same checks and merging as the ``remember`` tool): the
+        tool's answer ("ok: remembered: ...", "ok: already knew that ...", "error: ...")."""
+        if not self.available():
+            return err("memory is switched off")
+        return self._remember(fact, name, None)
+
     def delete(self, fact_id: int) -> None:
         """Forget one fact by its id (the dashboard)."""
         self._delete([int(fact_id)])
@@ -269,7 +295,8 @@ class Memory(Skill):
         return ("Memory: when the user shares a lasting personal fact or preference (names, birthdays, likes and "
                 "dislikes, allergies, routines, where things are) or says 'remember ...', call remember with one short "
                 "third-person sentence. Never for passing chit-chat, a mood of the moment, or what you can see; never "
-                "passwords or card numbers. Use the facts naturally, without announcing that you remember them; "
+                "passwords or card numbers. Say who a fact is about (about: their name) so each person has their own "
+                "memories. Use the facts naturally, without announcing that you remember them; "
                 "recall when asked what you know or the facts below don't cover it; forget when asked to.")
 
     def context_note(self) -> str:

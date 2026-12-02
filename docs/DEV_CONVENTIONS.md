@@ -16,7 +16,7 @@ littlebot/
   activities/   activity model + engine; scripts live in assets/activities/*.yaml
   media/        YouTube allowlist + embedded IFrame player control
   brain/        conversation engine + AI providers (mock / Anthropic / OpenAI)
-  motion/       servo abstraction, mock + PCA9685 drivers, gestures, e-stop
+  motion/       servo abstraction, simulated + RP2040 base outputs, wheels, gestures, e-stop
   dashboard/    FastAPI parent dashboard + static vanilla-JS frontend
   safety/       age policy, privacy manager, AI content validation
   hardware/     platform detection, system monitor (+ device helpers per subsystem)

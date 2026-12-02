@@ -95,14 +95,11 @@ def build_defaults(cfg: LittleBotConfig) -> dict[str, Any]:
         "doorbell.events": ["doorbell", "person", "package"],
         "doorbell.at_night": True,
         # ai
-        "ai.enabled": False,  # cloud conversation, parent must opt in
-        "ai.provider": cfg.ai.provider,
-        "ai.max_words": cfg.ai.max_words,
-        "ai.max_requests_per_hour": cfg.ai.max_requests_per_hour,
-        "ai.max_requests_per_day": cfg.ai.max_requests_per_day,
-        "ai.daily_budget_usd": cfg.ai.daily_budget_usd,
+        # (the old push-to-talk voice's ai.provider, ai.max_requests_* and ai.daily_budget_usd are gone: a value still
+        # stored for one is ignored when the settings load)
+        "ai.enabled": False,  # the cloud speech voice for spoken lines (audio/service.py), parent must opt in
+        "ai.max_words": cfg.ai.max_words,  # the longest answer for a child (the AI voice's prompt)
         "ai.share_child_name": cfg.ai.share_child_name,  # send nickname to cloud AI only with opt-in
-        "ai.share_interests": cfg.ai.share_interests,  # favourite animals / interests in cloud prompt
         # media
         "media.enabled": True,
         "media.volume": cfg.media.default_volume,
@@ -169,6 +166,15 @@ def build_defaults(cfg: LittleBotConfig) -> dict[str, Any]:
         "calls.enabled": True,
         "calls.contacts": dict(cfg.calls.contacts),
         "calls.hide_chats": True,
+        # the Aosu door camera on the screen (littlebot/doorcam): LittleBot opens the Aosu app on a paired Android
+        # phone and mirrors it, so it is off until a parent switches it on; whether a door alert opens it by itself
+        # and for which kinds; which paired phone has the app ("" = the one that answers: its guid or address); and
+        # the camera's name in the app to open when none is named ("" = the app as it opens)
+        "door_camera.enabled": False,
+        "door_camera.auto": True,
+        "door_camera.auto_events": ["doorbell", "person", "package"],
+        "door_camera.phone": "",
+        "door_camera.camera": "",
         # fast decision models (littlebot/decide): the provider (off | jev | openai | claude) and each feature's mode
         # (off | shadow | on); {} = the config's decide.modes / decide.default_mode
         "decide.provider": cfg.decide.provider,

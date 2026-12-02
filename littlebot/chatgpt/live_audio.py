@@ -207,6 +207,7 @@ class _Run:
     high: list[float] = dataclasses.field(default_factory=list)  # the pitches above a grown-up's
     grown_up: bool = False  # voice recognition: a grown-up
     vetoed: bool = False  # voice recognition: a child
+    other_voice: bool = False  # not the voice being answered (the floor): can't talk over it, a stop word still works
     voice: str | None = None  # their name, from voice recognition
     asked: bool = False
 
@@ -242,6 +243,10 @@ class BargeInDetector:
         self.recent: collections.deque[_Run] = collections.deque(maxlen=8)
         self.fired: _Run | None = None  # the run that interrupted last
         self._quiet_after: float = float("-inf")  # no echo measuring until then (someone may still talk)
+        # The pitch band (Hz) of the voice LittleBot is answering (the assistant's floor holder,
+        # littlebot/assistant/floor.py), or None. When set, a voiced frame in it counts as theirs ("adult" below)
+        # and any other pitch as someone else's ("child"): a child it is answering can talk over it, nobody else.
+        self.floor_band: tuple[float, float] | None = None
 
     def reset_run(self) -> None:
         self.run = None
@@ -280,8 +285,16 @@ class BargeInDetector:
             run.last_loud, run.loud = now, run.loud + 1
             self._quiet_after = now + 1.0
             f0, voicing = estimate_pitch(window, PITCH_RATE)
+            band = self.floor_band
             if voicing >= VOICED_R and f0 > 0:
-                if ADULT_MIN_HZ <= f0 <= self.s.max_pitch_hz:
+                if band is not None:  # the voice it is answering (theirs) or anyone else's
+                    if band[0] <= f0 <= band[1]:
+                        run.adult += 1
+                        run.pitches.append(f0)
+                    else:
+                        run.child += 1
+                        run.high.append(f0)
+                elif ADULT_MIN_HZ <= f0 <= self.s.max_pitch_hz:
                     run.adult += 1
                     run.pitches.append(f0)
                 elif f0 > self.s.max_pitch_hz:
@@ -445,6 +458,8 @@ class LiveAudio:
         self._played_low: collections.deque[tuple[float, np.ndarray, float]] = collections.deque(maxlen=OWN_PITCH_KEEP)
         self._identify: Callable[..., Any] | None = None  # ctx.voices.identify (optional)
         self._talking_with: Callable[[], Any] | None = None  # the call's current grown-up (optional)
+        self._floor_band: Callable[[], tuple[float, float] | None] | None = None  # the voice being answered's pitch
+        self._same_voice: Callable[..., Any] | None = None  # async: is it the voice being answered? (voiceprint)
         self._voice_said: Callable[[], str] | None = None  # the voice's words lately (optional)
         self._on_barge: Callable[[str, dict[str, Any]], None] | None = None
         self._stop_words: Any = None  # littlebot/chatgpt/stop_words.StopWords (optional)
@@ -538,13 +553,20 @@ class LiveAudio:
     def setup_barge_in(self, *, identify: Callable[..., Any] | None = None,
                        on_change: Callable[[str, dict[str, Any]], None] | None = None,
                        talking_with: Callable[[], Any] | None = None, stop_words: Any = None,
-                       voice_said: Callable[[], str] | None = None) -> None:
+                       voice_said: Callable[[], str] | None = None,
+                       floor_band: Callable[[], tuple[float, float] | None] | None = None,
+                       same_voice: Callable[..., Any] | None = None) -> None:
         """The call's hooks: ``identify(samples, rate)`` (ctx.voices, optional) and ``on_change(what, info)``
         with what = "interrupted" (the voice stopped for them), "heard" (ChatGPT has their words) or
         "carried_on" (a false alarm: the voice plays on). ``talking_with()``: the person_id of the grown-up
         the voice is talking with, or None: someone else recognised cutting in doesn't stop the voice (they
         were talking to each other). ``stop_words``: a ``StopWords`` (closed with the audio). ``voice_said()``:
-        the voice's words lately (a stop word it said itself is its own echo). Called in the event loop."""
+        the voice's words lately (a stop word it said itself is its own echo). ``floor_band()``: the pitch band of
+        the voice being answered (the assistant's floor holder), or None; ``same_voice(samples, rate)``: async,
+        True / False / None: that voice or not, by voiceprint (decides before ``identify``; with a floor holder a
+        child isn't turned down for being a child). Called in the event loop."""
+        self._floor_band = floor_band if callable(floor_band) else None
+        self._same_voice = same_voice if callable(same_voice) else None
         self._identify = identify if callable(identify) else None
         self._on_barge = on_change
         self._talking_with = talking_with if callable(talking_with) else None
@@ -783,6 +805,7 @@ class LiveAudio:
         if self._bstate == _WATCH:
             if now - self._last_loud < self.echo_tail_s:  # the voice is audible: watch for someone cutting in
                 guard = now - self._voice_onset < ONSET_GUARD_S
+                det.floor_band = self._floor_band_now()
                 if det.step(out, self._echo_ref(now), now, voice_on=True, guard=guard) or self._stop_word(out, now):
                     self._interrupt(now)
                     return self._send(None)
@@ -824,7 +847,7 @@ class LiveAudio:
             log.info("live voice: heard '%s' while the voice talked (%d ms ago), but nothing louder than its own "
                      "echo then: it carried on", said, late)
             return False
-        if run.vetoed:
+        if run.vetoed and not run.other_voice:
             log.info("live voice: heard '%s', but it sounded like the child (voice recognition): it carried on", said)
             return False
         if self._said_it_itself(said):
@@ -898,7 +921,8 @@ class LiveAudio:
         """Ask voice recognition (ctx.voices) once per run, in the background: a grown-up interrupts sooner,
         a child not at all. The detector never waits for it."""
         run = self._detector.run if self._detector is not None else None
-        if run is None or run.asked or self._identify is None or now - run.onset < ID_AFTER_S:
+        if run is None or run.asked or (self._identify is None and self._same_voice is None) \
+                or now - run.onset < ID_AFTER_S:
             return
         run.asked = True
         frames = max(1, round((now - run.onset) / FRAME_S))
@@ -912,6 +936,24 @@ class LiveAudio:
         task.add_done_callback(self._id_tasks.discard)
 
     async def _identify_run(self, run: _Run, samples: np.ndarray) -> None:
+        if self._same_voice is not None:  # the voice it is answering, by voiceprint: that alone decides
+            try:
+                same = await asyncio.wait_for(self._same_voice(samples, 16000), ID_TIMEOUT_S)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - optional: the pitch band and voice recognition decide
+                log.debug("the floor's voice check for barge-in failed", exc_info=True)
+                same = None
+            if same is False:
+                run.vetoed = run.other_voice = True
+                if self._bstate == _HELD and self._barge_run is run:
+                    self._carry_on("not the voice it is answering")
+                return
+            if same is True:
+                run.grown_up = True  # (a child it is answering too: they asked)
+                return
+        if self._identify is None:
+            return
         try:
             match = await asyncio.wait_for(self._identify(samples, 16000), ID_TIMEOUT_S)  # type: ignore[misc]
         except asyncio.CancelledError:
@@ -924,7 +966,7 @@ class LiveAudio:
         if match is None:
             return
         run.voice = str(getattr(match, "name", "") or "") or None
-        if getattr(match, "is_child", False):
+        if getattr(match, "is_child", False) and self._floor_band_now() is None:  # (answering a child: they may)
             run.vetoed = True
             if self._bstate == _HELD and self._barge_run is run:
                 self._carry_on("voice recognition says it was a child")
@@ -938,6 +980,15 @@ class LiveAudio:
                                "talking with")
             return
         run.grown_up = True
+
+    def _floor_band_now(self) -> tuple[float, float] | None:
+        if self._floor_band is None:
+            return None
+        try:
+            band = self._floor_band()
+        except Exception:  # noqa: BLE001 - optional: the grown-up pitch rule then
+            return None
+        return (float(band[0]), float(band[1])) if band else None
 
     def _partner(self) -> Any:
         if self._talking_with is None:

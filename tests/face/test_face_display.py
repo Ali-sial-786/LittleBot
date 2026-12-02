@@ -6,7 +6,7 @@ import threading
 import time
 
 import pytest
-from face_stubs import StubActivities, StubBrain, StubRobot, StubVision
+from face_stubs import StubActivities, StubRobot, StubVision, StubVoice
 
 from littlebot.core.events import Topics, collect
 from littlebot.core.runtime import AsyncRuntime
@@ -177,7 +177,7 @@ def loop_env(runtime):
     ctx.audio = None
     ctx.vision = StubVision()
     ctx.activities = StubActivities()
-    ctx.brain = StubBrain()
+    ctx.live = StubVoice()
     ctx.motion = FakeMotion()
     loop = D.DisplayLoop(robot, max_frames=2)
     loop.open()
@@ -248,9 +248,10 @@ def test_robot_action_keys(loop_env):
     loop.handle_key(pygame.K_w, 0)
     loop.handle_key(pygame.K_e, 0)
     assert _wait_until(lambda: "start" in ctx.activities.names() and robot.stop_all_calls
-                       and "converse_once" in ctx.brain.names())
+                       and "start_session" in ctx.live.names())
     assert ("start", ("peekaboo",), {"source": "keyboard"}) in ctx.activities.calls
     assert ("respond", ("done",), {}) in ctx.activities.calls
+    assert ("start_session", (), {"parent_present": True}) in ctx.live.calls  # SPACE: like "Hey LittleBot"
     assert robot.stop_all_calls == ["keyboard"]
     assert ctx.motion.estop is True
     assert _wait_until(lambda: ctx.motion.called("run_gesture"))

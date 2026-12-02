@@ -3,43 +3,48 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.abc
-from pathlib import Path
 from typing import Any, Callable
 
-import yaml
-
 from littlebot.motion.controller import MotionController
+from littlebot.motion.rp2040 import LinkError
 
-FULL_CALIBRATION = {
-    "version": 1,
-    "servos": {
-        "head": {"channel": 0, "neutral": 92.0, "min_angle": 55.0, "max_angle": 125.0},
-        "left_arm": {"channel": 1, "neutral": 22.0, "min_angle": 12.0, "max_angle": 140.0},
-        "right_arm": {"channel": 2, "neutral": 158.0, "min_angle": 40.0, "max_angle": 168.0, "inverted": True,
-                      "positive_toward": "min"},
-        "head_tilt": {"channel": 3, "neutral": 88.0, "min_angle": 72.0, "max_angle": 108.0},
-    },
-}
 DEFAULT_JOINTS = {"head", "head_tilt", "left_arm", "right_arm"}
+# v5 for real: the wheels and the servos on the RP2040 base (a parent still has to arm them)
+REAL_BASE = {"physical_enabled": True, "servo_output": "rp2040", "drive": {"enabled": True, "backend": "rp2040"}}
 
 
-def write_calibration(path: Path, data: dict[str, Any] | None = None) -> Path:
-    path.write_text(yaml.safe_dump(data if data is not None else FULL_CALIBRATION), encoding="utf-8")
-    return path
+class FakeLink:
+    """Stands in for RP2040Link (no port): records every line; ``fail = True`` makes sends raise like a dead UART."""
 
+    def __init__(self, port: str = "/dev/fake") -> None:
+        self.port = port
+        self.lines: list[str] = []
+        self.fail = False
+        self.closed = False
 
-class Smbus2Blocker(importlib.abc.MetaPathFinder):
-    """Fails any import of smbus2 and records the attempt."""
+    def send(self, line: str) -> None:
+        if self.fail:
+            raise LinkError("the base's port won't take more bytes")
+        if not self.closed:
+            self.lines.append(line)
 
-    def __init__(self) -> None:
-        self.attempts = 0
+    def ping(self, timeout_s: float = 1.0) -> bool:
+        return not self.fail
 
-    def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Any:
-        if fullname == "smbus2" or fullname.startswith("smbus2."):
-            self.attempts += 1
-            raise ImportError("smbus2 blocked by test")
-        return None
+    def close(self) -> None:
+        self.closed = True
+
+    def describe(self) -> dict[str, Any]:
+        return {"port": self.port, "open": not self.closed}
+
+    def servo_lines(self, n: int | None = None) -> list[tuple[int, float, float]]:
+        """The ``S <n> <deg> <dps>`` lines as numbers (only servo ``n`` when given)."""
+        out = []
+        for ln in self.lines:
+            parts = ln.split()
+            if parts[0] == "S" and (n is None or int(parts[1]) == n):
+                out.append((int(parts[1]), float(parts[2]), float(parts[3])))
+        return out
 
 
 async def run_until(predicate: Callable[[], bool], max_iterations: int = 20000) -> None:
@@ -52,14 +57,14 @@ async def run_until(predicate: Callable[[], bool], max_iterations: int = 20000) 
 
 
 def record_writes(controller: MotionController) -> list[tuple[float, int, float]]:
-    """Wrap the controller's driver so every pulse write is recorded as (clock time, channel, pulse)."""
+    """Wrap the controller's servo output so every target sent is recorded as (clock time, channel, servo degrees)."""
     log: list[tuple[float, int, float]] = []
-    driver = controller.driver
-    original = driver.set_pulse_us
+    servos = controller.servos
+    original = servos.set_angle
 
-    def _rec(channel: int, pulse_us: float) -> None:
-        log.append((controller._clock.now(), channel, pulse_us))  # noqa: SLF001
-        original(channel, pulse_us)
+    def _rec(channel: int, degrees: float, dps: float) -> None:
+        log.append((controller._clock.now(), channel, degrees))  # noqa: SLF001
+        original(channel, degrees, dps)
 
-    driver.set_pulse_us = _rec  # type: ignore[method-assign]
+    servos.set_angle = _rec  # type: ignore[method-assign]
     return log

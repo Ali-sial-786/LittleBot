@@ -123,7 +123,6 @@ _DOZE_ENDS: dict[str, str] = {
 _DOZE_POKES: dict[str, str] = {
     "audio.wake_word": "the wake word",  # littlebot/audio/wakeword.py
     Topics.AUDIO_UTTERANCE: "someone spoke",
-    Topics.BRAIN_REPLY: "a reply",
     Topics.CAREGIVER_RESPONSE: "a grown-up answered",
     Topics.ACTIVITY_STEP: "an activity",
     "android.started": "Android is starting",  # littlebot/android/service.py

@@ -18,7 +18,7 @@ from littlebot.core.clock import Clock
 from littlebot.core.config import LittleBotConfig, load_config
 from littlebot.core.events import EventBus
 from littlebot.core.interfaces import (
-    ActivityAPI, AudioAPI, BrainAPI, FaceAPI, MediaAPI, MotionAPI, SystemMonitorAPI, VisionAPI,
+    ActivityAPI, AudioAPI, FaceAPI, MediaAPI, MotionAPI, SystemMonitorAPI, VisionAPI,
 )
 from littlebot.core.runtime import AsyncRuntime
 from littlebot.core.settings import Settings, build_defaults, link_config
@@ -45,7 +45,6 @@ class RobotContext:
     vision: VisionAPI | None = None
     motion: MotionAPI | None = None
     media: MediaAPI | None = None
-    brain: BrainAPI | None = None
     activities: ActivityAPI | None = None
     games: Any = None  # on-screen games (littlebot.games.service.GamesService)
     screens: Any = None  # info cards over the face (littlebot.screens.service.ScreenService)
@@ -55,6 +54,7 @@ class RobotContext:
     android: Any = None  # Android (Waydroid) while it's on the screen (littlebot.android.service.AndroidService)
     calls: Any = None  # video calls through WhatsApp Web (littlebot.calls.service.CallsService)
     capture: Any = None  # photos and videos by voice, the gallery (littlebot.capture.service.CaptureService)
+    doorcam: Any = None  # the Aosu door camera through a mirrored phone (littlebot.doorcam.service.DoorCameraService)
     live: Any = None  # live voice (littlebot.chatgpt.live.LiveVoiceService)
     wake: Any = None  # wake word, "Hey LittleBot" (littlebot.audio.wakeword.WakeWordService)
     voices: Any = None  # the family's voices, opt-in (littlebot.voices.service.VoiceRecognition; get_voices(ctx))

@@ -13,7 +13,6 @@ import pytest
 from pydantic import SecretStr
 
 from littlebot.brain.providers.claude import ClaudeProvider
-from littlebot.brain.providers.openai import OpenAIProvider
 from littlebot.core import keys
 from littlebot.core.config import load_config
 from littlebot.testing import make_test_context
@@ -141,10 +140,9 @@ def test_unknown_key():
 def test_a_live_key_follows_the_config_and_never_shows(tmp_path):
     cfg = _cfg(tmp_path)
     live = keys.live_key(cfg, "openai_api_key")
-    p = OpenAIProvider(api_key=live)
-    assert not p.configured() and live.get_secret_value() == ""
+    assert not live and live.get_secret_value() == ""
     cfg.openai_api_key = SecretStr("fake-openai-key-0008")
-    assert p.configured() and p._secret() == "fake-openai-key-0008"
+    assert live and live.get_secret_value() == "fake-openai-key-0008"
     assert "fake-openai" not in repr(live) and "fake-openai" not in str(live) and len(live) == 20
 
 

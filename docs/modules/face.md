@@ -240,7 +240,7 @@ cached by the quantised shape.
 | M | demo sequence on/off (`--demo` starts it looping) |
 | P | start the "peekaboo" activity (`activities.start`) - a refusal shows a brief confused face |
 | C | caregiver confirm (`activities.respond("done")`) |
-| SPACE | push-to-talk (`brain.converse_once()`) |
+| SPACE | talk to LittleBot: starts the AI voice like "Hey LittleBot" (`assistant.voice_front(ctx).start_session()`) |
 | W | wave gesture (`motion.run_gesture("wave")`) |
 | X | STOP everything (`robot.stop_all("keyboard")`) |
 | E | motion emergency stop (also: click the E-STOP pill in the panel) |

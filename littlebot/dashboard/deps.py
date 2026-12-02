@@ -26,6 +26,7 @@ from littlebot.core.context import RobotContext
 from littlebot.core.events import Event, Subscription, Topics
 from littlebot.core.state import RobotState
 from littlebot.dashboard.auth import AuthManager, Session, log_setup_code
+from littlebot.dashboard.remote import RemoteAccess
 from littlebot.safety.policy import age_group_label
 
 log = logging.getLogger("littlebot.dashboard")
@@ -37,7 +38,7 @@ SUBSYSTEM_LABELS = {
     "vision": "The camera / vision system",
     "motion": "The motion system",
     "media": "The video player",
-    "brain": "The conversation system",
+    "assistant": "The AI voice",
     "activities": "The activities engine",
     "live": "Live voice",
 }
@@ -46,7 +47,7 @@ SUBSYSTEM_LABELS = {
 ALERT_TTL_SECONDS = 30 * 60
 
 # Subsystems included in the aggregated status, in display order.
-STATUS_SUBSYSTEMS = ("face", "audio", "vision", "motion", "media", "brain", "activities")
+STATUS_SUBSYSTEMS = ("face", "audio", "vision", "motion", "media", "activities")
 
 
 class DashState:
@@ -58,10 +59,13 @@ class DashState:
                                         attempts_per_minute=cfg.login_attempts_per_minute)
         self.tasks: set[asyncio.Task[Any]] = set()
         self.named_tasks: dict[str, asyncio.Task[Any]] = {}
+        self.motion_hold: dict[str, Any] = {}  # the Drive card's hold-to-move: which joint, last keep-alive
         self.started_at = time.time()
         self.bind_host: str | None = None
         self.port: int | None = None
         self.urls: list[str] = []
+        # Away from home through Tailscale (littlebot/dashboard/remote.py): read by HostAllowlist and the links
+        self.remote = RemoteAccess(cfg)
         self.hosts = HostAllowlist(self)
         # Parent alerts (e.g. the brain heard "I'm hurt"): category labels only, never the child's words.
         self._alerts: collections.deque[dict[str, Any]] = collections.deque(maxlen=20)
@@ -107,7 +111,7 @@ class DashState:
             category = str(event.get("detail") or "safety")[:40]
             self._add_alert("attention", "Live voice stopped",
                             f"LittleBot cut off the ChatGPT voice and ended the call because what it was saying broke "
-                            f"a safety rule ({category}). You can start a new conversation from the AI page.",
+                            f"a safety rule ({category}). You can start a new conversation from the Assistant page.",
                             f"live_safety:{category}")
         if event.get("status") == "attention":
             category = str(event.get("detail") or "safety")[:40]
@@ -254,11 +258,19 @@ class DashState:
             "follow_faces": settings.get("vision.follow_faces"),
             "motion_armed": settings.get("motion.physical_armed"),
         }
-        out["dashboard"] = {"lan_access": ctx.config.dashboard.lan_access, "port": self.port or ctx.config.dashboard.port}
+        out["dashboard"] = {"lan_access": ctx.config.dashboard.lan_access, "port": self.port or ctx.config.dashboard.port,
+                            "remote_url": self.remote.info.url or None}
         if not isinstance(out.get("power"), dict):
             from littlebot.dashboard.routes.power_routes import power_view  # noqa: PLC0415
 
             out["power"] = power_view(ctx)
+        from littlebot.dashboard.routes.device_routes import sound_view  # noqa: PLC0415
+
+        try:  # the top bar's volume / microphone chips
+            out["sound"] = sound_view(ctx, out.get("audio"))
+        except Exception:  # noqa: BLE001 - one part must never break the whole poll
+            log.exception("sound status failed")
+            out["sound"] = {"available": False}
         out["alerts"] = self.alerts()
         out["server_time"] = time.time()
         return out
@@ -442,7 +454,9 @@ class HostAllowlist:
     * this machine's hostname, its first label and ``<first label>.local``;
     * with ``dashboard.lan_access``: this machine's LAN IP addresses (the address the
       connection actually arrived on, plus ``lan_addresses()`` / the dashboard URLs);
-    * every ``dashboard.allowed_hosts`` entry and the host of ``media.player_base_url``.
+    * every ``dashboard.allowed_hosts`` entry and the host of ``media.player_base_url``;
+    * the robot's Tailscale name (``<robot>.<tailnet>.ts.net``, no port or 443), only while ``tailscale serve``
+      passes it on to this dashboard and Funnel is off (:class:`littlebot.dashboard.remote.RemoteAccess`).
 
     Loopback names (``localhost``, ``127.x``, ``::1``) match any port (SSH tunnels). Other
     names given without a port match the dashboard's port or no port; an entry with an
@@ -501,6 +515,9 @@ class HostAllowlist:
             return False
         name, port = parsed
         dash_port = self._dash.port or self._dash.ctx.config.dashboard.port
+        remote = self._dash.remote.name()
+        if remote and name == remote and port in (None, 443):  # through tailscale serve (https on 443)
+            return True
         for allowed_name, allowed_port in self._configured():
             if name == allowed_name and (port == allowed_port if allowed_port is not None
                                          else port in (None, dash_port)):

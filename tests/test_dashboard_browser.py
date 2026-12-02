@@ -242,8 +242,8 @@ def test_a_video_paused_for_a_chat_shows_on_home_and_videos_and_resumes(desktop)
     desktop.errors[:] = [e for e in desktop.errors if e != "Failed to load resource: net::ERR_FAILED"]
 
 
-def test_ai_page_offers_chatgpt_sign_in_and_live_voice(phone):
-    page = phone.open("ai")
+def test_assistant_page_offers_chatgpt_sign_in_and_live_voice(phone):
+    page = phone.open("assistant")
     expect(page.get_by_role("heading", name="ChatGPT account")).to_be_visible()
     expect(page.get_by_role("button", name="Sign in with ChatGPT")).to_be_visible()
     expect(page.get_by_role("heading", name="Live voice (GPT-Live)")).to_be_visible()
@@ -255,11 +255,12 @@ def test_ai_page_offers_chatgpt_sign_in_and_live_voice(phone):
     assert phone.api("GET", "/chatgpt")["live"]["active"] is False
     if os.environ.get("LITTLEBOT_AI_SCREENSHOT"):  # for eyeballing the layout
         page.screenshot(path=os.environ["LITTLEBOT_AI_SCREENSHOT"], full_page=True)
-    assert page.locator("#ai-provider option[value=chatgpt]").count() == 1
+    expect(page.get_by_role("heading", name="What the AI may know")).to_be_visible()
+    assert page.locator("#ai-provider").count() == 0  # the old voice's provider picker is gone
 
 
 def test_ask_what_littlebot_sees_card_and_privacy_switch(phone):
-    page = phone.open("ai")
+    page = phone.open("assistant")
     card = page.locator("section.card", has=page.get_by_role("heading", name="Ask what LittleBot sees"))
     card.scroll_into_view_if_needed()
     expect(card).to_be_visible()
@@ -521,8 +522,8 @@ def test_home_battery_card_with_a_battery_fitted(phone):
     assert "null" not in card.inner_text() and "undefined" not in card.inner_text()
 
 
-def test_ai_page_fast_decisions_panel_saves_the_provider_and_modes(phone):
-    page = phone.open("ai")
+def test_assistant_page_fast_decisions_panel_saves_the_provider_and_modes(phone):
+    page = phone.open("assistant")
     panel = page.locator("section.card", has_text="Fast decisions")
     panel.scroll_into_view_if_needed()
     expect(panel).to_be_visible()

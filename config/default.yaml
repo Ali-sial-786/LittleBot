@@ -75,32 +75,13 @@ audio:
     provider: auto       # auto | mock | vosk | openai
 
 ai:
-  provider: mock         # mock | anthropic | openai  (cloud needs parent opt-in in the dashboard)
-  max_output_tokens: 120
-  max_words: 60          # reply length cap (any age): room for two to four sentences
-  timeout_seconds: 12
-  max_requests_per_hour: 60
-  max_requests_per_day: 200
-  daily_budget_usd: 0.50
-  min_age_months_for_cloud: 0   # 0: cloud AI at any age once a parent switches it on; e.g. 24 for 2 years+
-  store_transcripts: false   # true AND the parent "record history" setting are both needed to keep transcripts
+  # Shared by the AI voice (littlebot/assistant) and GPT-Live. The old push-to-talk voice's keys (ai.provider,
+  # the budget, ...) are gone; a local.yaml that still sets them is fine (they are ignored, with a log note).
+  max_words: 60          # the longest answer for a child (the AI voice keeps grown-ups' answers short by itself)
+  min_age_months_for_cloud: 0   # 0: the cloud brain at any age; e.g. 24 keeps it off until the child is 2
   creator: Ali              # who made LittleBot (the AI knows; null: not said)
   creator_relation: the little one's dad
-  anthropic_model: claude-haiku-5-5   # fast, low-cost current Claude model
-  openai_model: gpt-4o-mini
-  anthropic_effort: low      # low | medium | high (thinking depth on current Claude models)
-  anthropic_thinking: adaptive  # adaptive | disabled (disabled is accepted by Haiku 5.5, not by Opus/Sonnet 5.5)
-  thinking_headroom_tokens: 400  # extra max_tokens so thinking never starves the short reply
-  context_turns: 3           # in-memory only; cleared on stop / sleep / STOP ALL / after context_ttl_seconds
-  context_ttl_seconds: 120
-  max_input_chars: 300
-  listen_timeout_seconds: 8
-  say_didnt_hear: true
-  reply_to_utterance_events: true
   share_child_name: true     # tell the AI the child's nickname (Settings profile); the parent can switch it off
-  share_interests: false     # favourite animals / interests in the cloud prompt only with parent opt-in
-  # price_per_mtok:          # optional overrides of the built-in price estimates (USD per 1M tokens)
-  #   claude-haiku-5-5: [0.10, 0.50]
 
 screens:
   # Info cards on LittleBot's screen while it talks (weather, a word, a recipe step, a timer).
@@ -129,9 +110,17 @@ assistant:  # the fast voice pipeline (docs/ASSISTANT.md): speech-to-text -> Cla
   follow_up_seconds: 8   # keeps listening this long after an answer: no wake word for the next question
   deep_model: claude-sonnet-5-5   # think_harder: hard questions go to this model while a short line plays
   barge_in: true         # talk over LittleBot to interrupt it (needs echo cancelling, like GPT-Live)
+  first_speaker: true    # the first voice of a round is answered as soon as it stops, even in a busy room; only it
+                         # can talk over the answer; anyone may talk once the answer was said (docs/ASSISTANT.md)
+  floor_level_db: 12     # that voice: as loud as it was, give or take this (people further away are quieter)
+  busy_end_of_turn_ms: 800  # busy room: their turn ends this long after THEIR voice stopped (x1.4 for a child)
+  people_memories: true  # after a chat with someone it recognised, keep what it learned about the people it knows
+                         # (each person's own memories, on the robot; the Assistant page lists them)
 
 skills:  # LittleBot's abilities for both voices (littlebot/skills); each one can be switched off
   persona: warm          # warm | witty | calm | concise | playful (or by voice: "be more concise")
+  find_phone: true         # "find my phone": Apple's Find My (scripts/setup_find_my.py) or a loud alert in the ntfy app
+  find_phone_ring_seconds: 30  # the loud alert is sent again every few seconds for this long (docs/FIND_PHONE.md)
   home_assistant_url: ""  # e.g. http://homeassistant.local:8123 (token: HOME_ASSISTANT_TOKEN in .env)
   music_provider: auto   # auto (Spotify when it's set up and its speaker is ready, else YouTube) | spotify | youtube
   spotify_client_id: ""  # your app's Client ID from developer.spotify.com (or on the dashboard); docs/SPOTIFY.md
@@ -223,6 +212,16 @@ capture:
   buffer_enabled: true     # false: off whatever the dashboard says
   buffer_minutes: 3
   buffer_dir: /dev/shm/littlebot-buffer   # a RAM disk (tmpfs), never the SD card
+door_camera:
+  # The Aosu doorbell / camera's live view on LittleBot's screen (docs/DOORBELL.md): the Android phone with the
+  # Aosu app opens its live view and that phone is mirrored (phone mirroring, Android). Off until the parent's
+  # switch on the dashboard (Assistant page, Door camera) is on.
+  enabled: true
+  app_package: com.glazero.android   # the Aosu app
+  auto_seconds: 45         # a view opened by a door alert closes by itself after this long
+  max_minutes: 5           # ...and one asked for after this long (battery cameras run down while watched)
+  app_start_seconds: 3     # the app gets this long to open before LittleBot taps the camera's name on it
+  taps: []                 # taps when no camera's name is found: [[x, y], ...] as parts of the phone's screen
 
 power:
   # The battery (docs/POWER.md section 8): an RP2040-Zero battery monitor on a USB port. Without one
@@ -250,33 +249,32 @@ media:
   chat_pause_minutes: 2  # a video paused for a chat ("Hey LittleBot" while it plays) stops this long after the chat
 
 motion:
-  # Servos are SIMULATED unless backend=pca9685 AND physical_enabled=true AND a valid
-  # calibration file exists - and even then outputs stay off until a parent arms motion
-  # in the dashboard (never remembered across restarts). Read docs/MOTION_SAFETY.md first.
-  backend: mock          # mock | pca9685
-  physical_enabled: false   # keep false until servos are wired, powered separately, and calibrated
-  i2c_bus: 1
-  i2c_address: 0x40
-  pwm_frequency: 50      # Hz; analog servos (MG90S) expect 50 Hz (allowed 40..60)
-  update_hz: 50          # motion scheduler rate while moving (idle = no ticks at all)
+  # Everything that moves is SIMULATED unless physical_enabled=true - and even then nothing
+  # moves until a parent arms the motors on the dashboard (Camera & drive page; never
+  # remembered across restarts). Read docs/MOTION_SAFETY.md first.
+  physical_enabled: false   # the wheels and servos of v5's RP2040 base (drive.backend / servo_output)
+  servo_output: "off"      # off | rp2040: the arms and head pan on the base's servo outputs (S <n> <deg> lines)
+  update_hz: 50          # motion scheduler rate while moving (idle = no ticks at all); servo targets go
+                         # to the base at most ~10 times a second, its firmware ramps in between
   positions_hz: 10       # motion.positions events while moving
   speed_scale: 1.0       # global slow-down for every movement (0 < x <= 1)
   min_move_seconds: 0.25
   settle_seconds: 0.5    # hold after energising a joint before moving it
   stop_all_returns_to_neutral: true   # parent STOP: halt smoothly, then return slowly to neutral
   homing_speed_factor: 0.4
-  release_when_idle_seconds: 0        # >0 de-energises servos after idling this long
-  calibration_file: config/calibration.yaml   # written by scripts/calibrate_servos.py (git-ignored)
-  # Per-joint limits (defaults are built in; calibration.yaml overrides them). "head" is the head's
-  # PAN axis (left/right), "head_tilt" its TILT axis (up/down). If you override `servos` here you
-  # must list ALL the joints your robot has (leave out one that is not fitted, e.g. head_tilt):
+  release_when_idle_seconds: 0        # >0 makes the servos limp (OFF) after idling this long
+  # Per-joint limits (defaults are built in). "head" is the head's PAN axis (left/right),
+  # "head_tilt" its TILT axis (up/down: no servo on v5, simulation only). channel = the base's
+  # servo number (0 head, 1 left arm, 2 right arm). If you override `servos` here you must list
+  # ALL the joints your robot has (leave out one that is not fitted, e.g. head_tilt):
   # servos:
   #   head:      {channel: 0, neutral: 90,  min_angle: 50, max_angle: 130, max_speed_dps: 60}
   #   left_arm:  {channel: 1, neutral: 20,  min_angle: 10, max_angle: 150, max_speed_dps: 90}
   #   right_arm: {channel: 2, neutral: 160, min_angle: 30, max_angle: 170, max_speed_dps: 90,
   #               inverted: true, positive_toward: min}
   #   head_tilt: {channel: 3, neutral: 90,  min_angle: 70, max_angle: 110, max_speed_dps: 60}
-  # (each joint also takes max_accel_dps2, min/max_pulse_us and soft_margin_deg: see docs/MOVEMENT.md)
+  # (each joint also takes max_accel_dps2 and soft_margin_deg: see docs/MOVEMENT.md; the pulse widths
+  # and the last word on each servo's limits live in the base's firmware: us_min/us_max, s0_min..s2_max)
   # Body language (littlebot/motion/body.py): gaze, nods and small gestures that follow the conversation.
   # The face parts work without servos; movements stay simulated until real servos are armed.
   body_language: true
@@ -291,9 +289,9 @@ motion:
     gain: 0.8            # how much of the offset one head turn takes
     settle_seconds: 0.6
     speed: 0.5           # fraction of each head joint's max speed
-  drive:                 # the wheels phase (littlebot/motion/drive.py): nothing calls it yet
+  drive:                 # the wheels (littlebot/motion/drive.py): the Drive card and the voice tools
     enabled: false       # commands are refused while false
-    backend: mock        # mock | motor_hat (placeholder: needs physical_enabled + arming, like the servos)
+    backend: mock        # mock | rp2040 (v5's base on the Pi's UART: needs physical_enabled + arming)
     max_linear_mps: 0.15
     max_angular_dps: 60
     max_linear_accel_mps2: 0.3
@@ -313,6 +311,10 @@ dashboard:
   allowed_hosts: []      # extra names the dashboard answers to, e.g. [littlebot.home] (localhost works on any port);
                          # localhost, 127.0.0.1, this machine's hostname(.local) and (with lan_access)
                          # its LAN IPs are always allowed - other Host names get 400 (DNS rebinding)
+  # Away from home through Tailscale (docs/REMOTE.md; set up with scripts/setup_tailscale.sh): the dashboard stays
+  # here and `tailscale serve` passes on requests from your own Tailscale devices, at https://<robot>.<tailnet>.ts.net
+  remote: auto           # auto: answer that name while serve points here and Funnel is off | off: never
+  remote_check_seconds: 60   # how often LittleBot reads Tailscale's settings (read only)
 
 activities:
   time_scale: 1.0

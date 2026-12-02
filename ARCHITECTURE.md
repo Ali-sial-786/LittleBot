@@ -17,7 +17,7 @@ real and which are simulated.
 ┌────────── camera thread ─────────┐   │                              ▼
 │ vision/service.py                │   │   ┌──────────── asyncio runtime thread ─────────────┐
 │ capture → downscale → detect     │───┼──▶│ dashboard (FastAPI/uvicorn)   activities engine  │
-│ → tracker → events               │   │   │ conversation engine (brain)   media controller   │
+│ → tracker → events               │   │   │ AI voice (assistant)          media controller   │
 └──────────────────────────────────┘   │   │ motion scheduler              behaviours (glue)  │
 ┌────────── audio threads ─────────┐   │   └──────────────────────────────────────────────────┘
 │ audio/service.py output worker   │───┘                 ▲            │
@@ -44,7 +44,7 @@ real and which are simulated.
 
 Each package exposes `create_service(ctx)` and implements a protocol from
 `core/interfaces.py`. `app/robot.py` builds them in order (face → audio →
-vision → motion → media → brain → activities → dashboard); later ones receive
+vision → motion → media → activities → ... → skills → live → assistant → wake; app/robot.py SUBSYSTEMS); later ones receive
 earlier ones through `ctx`. A subsystem that fails to build or start is logged
 and reported as degraded — the robot keeps running (only the face is mandatory).
 
@@ -55,14 +55,16 @@ and reported as degraded — the robot keeps running (only the face is mandatory
 | `vision/` | `VisionAPI` | Camera thread, Haar (or YuNet) face detection at reduced resolution and rate, smoothing + presence hysteresis, mirrored gaze mapping, experimental gestures. |
 | `activities/` | `ActivityAPI` | YAML-scripted, age-tagged activities run by an async engine (prompts for caregivers, waits, branches, songs). |
 | `media/` | `MediaAPI` | Parent allowlist of YouTube items, official IFrame Player API page driven through a token-protected bridge, kiosk/desktop browser backends, age gate and time limits. |
-| `brain/` | `BrainAPI` | Conversation turns (listen → think → speak), providers (mock / Anthropic / OpenAI via httpx), code-enforced safety validation, rate + budget limits. |
-| `motion/` | `MotionAPI` | Servo joints with hard limits, eased interpolation, gestures, latched emergency stop, register-level PCA9685 mock; real driver gated behind config + calibration + parent arming. |
+| `assistant/` | — | `ctx.assistant`: **the AI voice** (docs/ASSISTANT.md). Wake word → streaming speech-to-text (Deepgram) → one streamed Claude call that talks, uses LittleBot's tools, sets the face and puts cards up (`agent.py`) → a streaming voice (Cartesia). `care.py`: worrying words alert the parents and the model is told, personal details are scrubbed before the cloud, the child's real age and how to answer a child, `ai.min_age_months_for_cloud`, a daily request cap. GPT-Live (`chatgpt/live.py`, `ctx.live`) is its fallback. |
+| `brain/` | — | Shared by the voices: the text model (Claude with ChatGPT behind it), the Claude provider, the prompts' pieces, identity, remembered notes, face tags. The old push-to-talk conversation engine was removed (2026-11-29). |
+| `motion/` | `MotionAPI` | Servo joints with hard limits, eased interpolation, gestures, latched emergency stop, wheels; v5's RP2040 base drives the wheels and servos over one UART link, gated behind config + parent arming (simulated otherwise). |
 | `power/` | — | `ctx.power`: the battery, read from an RP2040-Zero monitor's JSON lines on a USB serial port (stdlib termios, no pyserial; `firmware/battery_monitor/`). Percent, charging, temperature, time left; low / empty / hot alarms, the gentle low-battery line, the goodbye and clean power-off. Quiet and "not fitted" without a monitor. See docs/POWER.md section 8. |
 | `mirror/` | — | `ctx.mirror`: a phone's screen on LittleBot's screen when a grown-up asks (voice tools in `skills/mirror.py`, the dashboard's Phone mirroring card). iPhone: UxPlay (AirPlay receiver "LittleBot", full screen, software H.264) runs only while asked for and stops after `mirror.wait_seconds` with no phone; its log lines say when mirroring starts and stops. Android: a phone paired once (`adb pair`) is found with adb (mDNS, `adb connect`) and shown with scrcpy, which exits when the phone goes. Takes `Resource.SCREEN` like the browser view (a game or video wins), never the speaker. See docs/MIRRORING.md. |
 | `nanit/` | — | `ctx.nanit`: the Nanit baby camera's live picture on the screen when a grown-up asks (voice tools in `skills/nanit.py`, the dashboard's Baby camera card). An unofficial bridge (indiefan/home_assistant_nanit, pinned, built and signed in by `scripts/setup_nanit.sh`, run as the user unit `littlebot-nanit`, 200 MB cap) keeps the camera sending to its RTMP server on port 1935; ffplay plays `rtmp://127.0.0.1:1935/local/<uid>` full screen, retries until the picture comes (20 s), closes after `nanit.max_minutes`. LittleBot never reads the bridge's sign-in, only `data/nanit/cameras.json` (names, uids). Takes `Resource.SCREEN` at mirroring's priority, never the speaker. See docs/NANIT.md. |
 | `calls/` | — | `ctx.calls`: WhatsApp video and voice calls through WhatsApp Web when a grown-up asks (instant phrases in `assistant/intents.py`, voice tools in `skills/calls.py`, the dashboard's WhatsApp calls card, a row in the on-screen settings). Chromium (the videos' launcher, app window, a saved profile in `data/whatsapp-profile` so the QR link survives, DevTools on localhost) runs only while WhatsApp is on the screen and its whole process group is killed afterwards (no background tab: the robot never rings by itself). The camera and microphone are granted to `https://web.whatsapp.com` only (`Browser.grantPermissions`); the window can't leave that site (`policy.py`). Every WhatsApp selector lives in `page_scripts.py`, with LittleBot's cover over the page (`calls.hide_chats`, on by default: only the QR code and a call show). Vision lends the camera for the time (`lend_camera` / `return_camera`; always recording pauses). Only people on the parent's list (`calls.contacts`) can be called; nothing of the chats is read, logged or sent anywhere. Not tried on the robot yet: [docs/CALLS.md](docs/CALLS.md). |
 | `capture/` | — | `ctx.capture`: photos and videos when asked (voice tools in `skills/camera.py` and instant phrases in `assistant/intents.py`, the dashboard's Photos page). A photo is vision's own `capture_photo` after a 3-2-1 countdown card with a live viewfinder; a video is a vision frame sink (`add_frame_sink`) feeding one ffmpeg (rawvideo I420 from the camera frames + PipeWire/Pulse sound, H.264 veryfast + AAC, wall-clock timestamps so picture and sound line up) until "stop recording" or `capture.max_video_minutes`. Files stay in `data/gallery` (mode 600, never uploaded). The gallery card (`screens/cards/gallery.py`) shows them; videos play full screen with ffplay. Sharing: a 24-hour secret link `/share/<token>` on the dashboard's server (no login), sent as an ntfy notification (only the link passes through ntfy) and/or a QR code card (`capture/qr.py`, no library). See docs/PHOTOS.md. |
-| `dashboard/` | — | FastAPI + vanilla JS parent dashboard; setup-code first run, scrypt passwords, server-side sessions, CSRF tokens, localhost-only by default. |
+| `doorcam/` | — | `ctx.doorcam`: the Aosu door camera's live view on the screen (voice tools in `skills/doorcam.py`, the dashboard's Door camera card, and by itself on a `doorbell.event`). Aosu has no stream to read, so the paired Android phone with the Aosu app is worked through mirroring's adb (fixed commands only: wake, open a PIN-less lock screen, `monkey` the app, `uiautomator dump` + tap the camera's name, then HOME / back to sleep) and shown through mirroring's scrcpy (a session labelled "door camera"). Off until the parent's switch; closes after 45 s (alert) / 5 min (asked). See docs/DOORBELL.md. |
+| `dashboard/` | — | FastAPI + vanilla JS parent dashboard; setup-code first run, scrypt passwords, server-side sessions, CSRF tokens, localhost-only by default. Away from home through Tailscale (`remote.py`, docs/REMOTE.md): it stays on 127.0.0.1 and `tailscale serve` passes on requests from the family's own Tailscale devices; LittleBot only reads Tailscale's state, answers its `.ts.net` name while serve points at its port and Funnel is off, and refuses any request marked as coming through Funnel. |
 | `safety/` | — | `AgePolicy` (video/cloud gates, reply length), `PrivacyManager`, AI content validation. |
 | `app/behaviours.py` | — | Reactive glue in one place: state → face, faces → gaze, person arrives → greeting / wake, idle → sleepy → sleep. |
 
@@ -80,10 +82,8 @@ and reported as degraded — the robot keeps running (only the face is mandatory
 camera thread → detector → tracker → `vision.person_present` + `vision.faces` →
 `behaviours` → `face.track_gaze(x, y)` (soft gaze, explicit `look_at` still wins) and a happy greeting if idle (or wake from sleep).
 
-**Push-to-talk conversation (older child)**
-`brain.converse_once()` → lease (face, speaker, mic) → `LISTENING` → `audio.listen()`
-(mic only open while not speaking) → `THINKING` → provider (mock unless parent-enabled cloud + age ≥ 24 months + key + budget) →
-`validate_reply()` → `SPEAKING` → `audio.say()` → `IDLE`.
+**A voice conversation (Hey LittleBot, or SPACE on the robot)**
+wake word → `assistant.voice_front(ctx).start_session()` → speech-to-text ends the turn → `care.py` checks (worrying words → parent alert; personal details scrubbed; age gate; daily cap) → `agent.Brain.respond()` streams sentences, each through `validate_reply()` → the voice says them while the face follows their mood → follow-up listening, then back to the wake word.
 
 **Video**
 `media.play(id)` → age gate + limits → lease (screen, speaker, face; priority MEDIA) → `PLAYING_MEDIA` →
@@ -112,6 +112,13 @@ the screen → the phone stops (or "stop mirroring", STOP, a video or game) → 
 priority 45) → `ffplay rtmp://127.0.0.1:1935/local/<uid>` → "Input #0" = the picture → "close the camera" (or STOP,
 a video or game, the stream ending, 30 minutes) → ffplay exits → the face is back. No picture in 20 s → it closes
 and the voice says why.
+
+**Door camera**
+The doorbell rings → the Android phone's MacroDroid posts Aosu's notification to `/hooks/doorbell/<secret>` →
+`skills/doorbell.py` says it and publishes `doorbell.event` → `doorcam` (allowed? nobody talking, screen free, phone
+not in use) → `mirror.find_phone(door_camera.phone)` → adb: wake, unlock (no PIN), open Aosu → `mirror.begin(...,
+label="door camera")` (scrcpy, lease priority 45) → tap the camera's name → 45 s (or "close the door camera", STOP,
+a video or game) → mirroring stops → the phone back to what it showed, and to sleep if LittleBot woke it.
 
 **STOP**
 Dashboard STOP / keyboard X → `robot.stop_all()` → `system.stop_all` event, motion cancel, audio cut,

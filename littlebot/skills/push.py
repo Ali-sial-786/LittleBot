@@ -32,7 +32,7 @@ log = logging.getLogger("littlebot.skills.push")
 TIMEOUT_S = 8.0
 MAX_TITLE = 120
 MAX_MESSAGE = 3000
-PRIORITY = {"low": 2, "default": 3, "high": 4}
+PRIORITY = {"low": 2, "default": 3, "high": 4, "urgent": 5}  # urgent: ntfy's "max" (find my phone)
 PERSON_TOPIC = "ntfy_topic_p{id}"  # a person's own phone (Who's who id), chmod 600
 
 
@@ -125,12 +125,13 @@ class Push:
 
     async def send(self, title: str, message: str, *, tags: tuple[str, ...] = (), priority: str = "default",
                    to: int | None = None, click: str | None = None, attach: str | None = None,
-                   filename: str | None = None) -> bool:
+                   filename: str | None = None, more: list[tuple[str, str]] | None = None) -> bool:
         """To one person's phone (``to``) or the whole family's. True when it reached at least one.
 
         ``click``: a web address the notification opens when tapped (it also gets an "Open" button); ``attach``: a
         picture's web address the ntfy app fetches itself and shows (ntfy passes the address on, it doesn't
-        download it), ``filename`` its name. Both only http(s)."""
+        download it), ``filename`` its name; ``more``: other buttons, (label, address), after "Open" (ntfy shows
+        three at most). All only http(s)."""
         why = self.blocked_reason(to)
         if why is not None:
             self.last_error = why
@@ -139,6 +140,10 @@ class Push:
         if click and str(click).startswith(("http://", "https://")):
             extra["click"] = str(click)[:1000]
             extra["actions"] = [{"action": "view", "label": "Open", "url": str(click)[:1000], "clear": True}]
+            for label, url in (more or [])[:2]:
+                if url and str(url).startswith(("http://", "https://")):
+                    extra["actions"].append({"action": "view", "label": str(label)[:40], "url": str(url)[:1000],
+                                             "clear": True})
         if attach and str(attach).startswith(("http://", "https://")):
             extra["attach"] = str(attach)[:1000]
             if filename:

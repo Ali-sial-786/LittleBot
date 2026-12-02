@@ -29,7 +29,7 @@ dependencies = [
 vision = ["opencv-python-headless>=4.8,<5"]  # 5.x dropped the bundled Haar detector (our no-download fallback)
 # Real microphone / speaker access via PortAudio (needs the libportaudio2 system package).
 audio = ["sounddevice>=0.4.6"]
-# PCA9685 servo controller over I2C (Raspberry Pi only; physical motion is disabled by default).
+# The UPS HAT's battery gauge over I2C (Raspberry Pi only).
 pi = ["smbus2>=0.4"]
 # Finding a paired Android phone on the Wi-Fi for mirroring (littlebot/mirror/adb.py): Debian's adb has no mDNS.
 # Pure Python; without it Android mirroring only finds a phone adb is already connected to.
@@ -54,6 +54,9 @@ claude = ["anthropic>=2.3,<3"]
 # The fast voice pipeline (littlebot/assistant, docs/ASSISTANT.md): Deepgram's streaming speech-to-text needs a
 # websocket client (vosk already brings it in for the wake word); Claude is its brain.
 assistant = ["websockets>=12", "anthropic>=2.3,<3"]
+# Optional: "find my phone" rings an iPhone through Apple's Find My (littlebot/skills/find_my_apple.py,
+# docs/FIND_PHONE.md). The maintained pyicloud (the one Home Assistant uses); pure Python, needs Python 3.10+.
+findmy = ["pyicloud>=2026.11"]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-timeout>=2.2"]
 # Optional: drives the YouTube player page in headless Chromium in tests (skipped when absent).
 browser-tests = ["playwright>=1.40"]

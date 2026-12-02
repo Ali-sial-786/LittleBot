@@ -5,12 +5,9 @@ from __future__ import annotations
 import pytest
 
 from littlebot.core.config import MotionConfig, ServoChannelConfig
-from littlebot.motion.controller import decide_backend
-from littlebot.motion.joints import (
-    HEAD_PAN, HEAD_TILT, MotionConfigError, build_joint_specs, load_calibration,
-)
+from littlebot.motion.joints import HEAD_PAN, HEAD_TILT, MotionConfigError, build_joint_specs
 
-from motion_testkit import DEFAULT_JOINTS, FULL_CALIBRATION, record_writes, run_until, write_calibration
+from motion_testkit import DEFAULT_JOINTS, record_writes, run_until
 
 ARMS_AND_PAN = {
     "head": {"channel": 0, "neutral": 90, "min_angle": 50, "max_angle": 130, "max_speed_dps": 60},
@@ -22,7 +19,7 @@ ARMS_AND_PAN = {
 
 def velocities(controller, writes, channel):
     spec = next(s for s in controller.specs.values() if s.channel == channel)
-    series = [(t, spec.pulse_to_angle(p)) for t, ch, p in writes if ch == channel]
+    series = [(t, spec.joint_angle(deg)) for t, ch, deg in writes if ch == channel]
     return [(t1, (a1 - a0) / (t1 - t0)) for (t0, a0), (t1, a1) in zip(series, series[1:]) if t1 > t0], series
 
 
@@ -59,28 +56,6 @@ def test_invalid_soft_margin_rejected(margin):
     servos[HEAD_TILT] = ServoChannelConfig.model_validate({**servos[HEAD_TILT].model_dump(), "soft_margin_deg": margin})
     with pytest.raises(MotionConfigError, match="soft_margin_deg"):
         build_joint_specs(MotionConfig(servos=servos))
-
-
-def test_calibration_covers_head_tilt_and_soft_margin(tmp_path):
-    data = {"version": 1, "servos": {**FULL_CALIBRATION["servos"]}}
-    data["servos"][HEAD_TILT] = {**data["servos"][HEAD_TILT], "soft_margin_deg": 4.0}
-    cal = load_calibration(write_calibration(tmp_path / "cal.yaml", data), known_joints=DEFAULT_JOINTS,
-                           require_all=True)
-    specs = build_joint_specs(MotionConfig(), cal)
-    assert specs[HEAD_TILT].neutral == 88 and specs[HEAD_TILT].soft_margin_deg == 4.0
-    assert specs[HEAD_TILT].soft_max == 104
-
-
-def test_calibration_without_head_tilt_keeps_motion_simulated(tmp_path):
-    """The two-key gate is as strict as before: every configured joint must be calibrated."""
-    data = {"version": 1, "servos": {k: v for k, v in FULL_CALIBRATION["servos"].items() if k != HEAD_TILT}}
-    cal = write_calibration(tmp_path / "cal.yaml", data)
-    d = decide_backend(MotionConfig(backend="pca9685", physical_enabled=True, calibration_file=str(cal)))
-    assert d.use_physical is False and "head_tilt" in d.reason
-    # a robot without the tilt servo lists only the joints it has: then that calibration is complete
-    d = decide_backend(MotionConfig(backend="pca9685", physical_enabled=True, calibration_file=str(cal),
-                                    servos=ARMS_AND_PAN))
-    assert d.use_physical is True
 
 
 # ----------------------------------------------------------------- moving the tilt axis

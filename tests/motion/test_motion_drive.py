@@ -11,7 +11,7 @@ from littlebot.core.clock import ManualClock
 from littlebot.core.config import DriveConfig, MotionConfig
 from littlebot.core.events import EventBus, Topics, collect
 from littlebot.motion.drive import (
-    DRIVE_TOPIC, CommandWatchdog, Drive, DriveBase, MockDrive, MotorHatWheels, SimulatedWheels, create_drive,
+    DRIVE_TOPIC, CommandWatchdog, Drive, DriveBase, MockDrive, RP2040Wheels, SimulatedWheels, create_drive,
     validate_drive_config, wheel_speeds,
 )
 
@@ -266,12 +266,25 @@ async def test_publishes_motion_drive_events():
 def test_create_drive_never_drives_real_motors_by_accident():
     d = create_drive(DriveConfig())
     assert isinstance(d, MockDrive) and d.status()["physical"] is False
-    d = create_drive(DriveConfig(backend="motor_hat"), physical_enabled=False)
+    opened = []
+    d = create_drive(DriveConfig(backend="rp2040"), physical_enabled=False, link_factory=opened.append)
     assert isinstance(d, MockDrive) and "physical_enabled" in d.status()["note"]
-    d = create_drive(DriveConfig(backend="motor_hat", enabled=True), physical_enabled=True)
-    assert isinstance(d, MockDrive) and "not written yet" in d.status()["reason"]  # placeholder: simulation
-    with pytest.raises(Exception, match="not written yet"):
-        MotorHatWheels(DriveConfig())
+    assert opened == []  # the port is not even opened without physical_enabled
+
+
+def test_create_drive_opens_the_base_link_once_and_hands_it_to_the_wheels():
+    from motion_testkit import FakeLink
+
+    links = []
+
+    def factory(port):
+        links.append(FakeLink(port))
+        return links[-1]
+
+    d = create_drive(DriveConfig(backend="rp2040", enabled=True, port="/dev/ttyAMA0"), physical_enabled=True,
+                     link_factory=factory)
+    assert len(links) == 1 and links[0].port == "/dev/ttyAMA0"
+    assert isinstance(d.wheels, RP2040Wheels) and d.wheels.link is links[0] and links[0].lines == ["STOP"]
 
 
 def test_differential_kinematics():

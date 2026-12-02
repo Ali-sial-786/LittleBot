@@ -1,13 +1,16 @@
 // Assistant: type to LittleBot (the same brain as its voice), intercom, notes to its screen, which voice pipeline
 // is on and why, its voices and models (voice_setup_panel.js), Spotify (connect, what plays, where music plays
-// from), and what its skills hold right now (lists, reminders, memories, games ...).
+// from), and what its skills hold right now (lists, reminders, memories, games ...). The AI cards (what the AI may
+// know, the ChatGPT account, GPT-Live and the wake word, camera looks, the decider) come from ai_panel.js.
 
 import { get, post } from '../api.js';
 import { append, banner, button, clear, h, icon, pageHead, setText, switchRow, toast } from '../ui.js';
+import { aiPanel } from './ai_panel.js';
 import { androidPanel } from './android_panel.js';
 import { callsPanel } from './calls_panel.js';
 import { calendarPanel } from './calendar_panel.js';
 import { doorbellPanel } from './doorbell_panel.js';
+import { doorcamPanel } from './doorcam_panel.js';
 import { mirrorPanel } from './mirror_panel.js';
 import { nanitPanel } from './nanit_panel.js';
 import { voiceSetupPanel } from './voice_setup_panel.js';
@@ -200,8 +203,10 @@ export default {
 
     // ---------- Spotify
     const setup = voiceSetupPanel(app); // what listens, compares, thinks and speaks; the Cartesia voice
+    const ai = aiPanel(app); // what the AI may know, ChatGPT, GPT-Live and the wake word, camera looks (ai_panel.js)
     const spotify = spotifySection(app);
     const doorbell = doorbellPanel(app); // doorbell and camera alerts (doorbell_panel.js)
+    const doorcam = doorcamPanel(app); // the Aosu door camera's live view through a mirrored phone (doorcam_panel.js)
     const calendars = calendarPanel(app); // each person's calendar and phone (calendar_panel.js)
     const mirror = mirrorPanel(app); // a phone's screen on LittleBot's screen (mirror_panel.js)
     const nanit = nanitPanel(app); // the Nanit baby camera on LittleBot's screen (nanit_panel.js)
@@ -268,10 +273,12 @@ export default {
           h('div', { class: 'card-head' }, h('h2', {}, icon('mic'), 'Voice'), h('div', { class: 'btn-row' }, talkBtn, stopBtn)),
           pipeBody),
         setup.el,
+        ai.el,
         wakeClips.el,
         spotify.el,
         calendars.el,
         doorbell.el,
+        doorcam.el,
         mirror.el,
         nanit.el,
         android.el,
@@ -315,6 +322,6 @@ export default {
     }
     refresh();
     timer = setInterval(refresh, 4000);
-    return { destroy() { clearInterval(timer); setup.destroy(); doorbell.destroy(); calendars.destroy(); mirror.destroy(); nanit.destroy(); android.destroy(); calls.destroy(); wakeClips.destroy(); } };
+    return { destroy() { clearInterval(timer); setup.destroy(); ai.destroy(); doorbell.destroy(); doorcam.destroy(); calendars.destroy(); mirror.destroy(); nanit.destroy(); android.destroy(); calls.destroy(); wakeClips.destroy(); } };
   },
 };

@@ -1,8 +1,9 @@
 """Doorbell and camera alerts: "Someone rang the doorbell at the front door." out loud and on the screen.
 
 LittleBot can't reach most doorbells and cameras itself (Aosu has no API, no RTSP/ONVIF and no Home Assistant
-integration: its phone app only gets notifications). So it has a small secret web address that anything on the home
-Wi-Fi can call when something happens (docs/DOORBELL.md):
+integration: its phone app only gets notifications; the live view is shown through that phone instead,
+littlebot/doorcam). So it has a small secret web address that anything on the home Wi-Fi can call when something
+happens (docs/DOORBELL.md):
 
     POST http://<robot>:<port>/hooks/doorbell/<secret>   {"event": "doorbell", "camera": "Front Door"}
                                                           or {"title": "...", "text": "Someone is at your Front Door"}
@@ -23,6 +24,8 @@ start with). Not during the heads-ups' quiet hours or while LittleBot sleeps, ex
 The same thing from the same camera is said at most once every ``REPEAT_S`` (a ring: ``RING_REPEAT_S``).
 
 Changed by voice with ``doorbell_settings`` ("stop telling me about motion"); ``door_events`` lists what happened.
+Each event that wasn't dropped (a repeat, a flood, a test) is published as ``doorbell.event`` {kind, camera, said}:
+the door camera (littlebot/doorcam) opens its live view on the screen from it.
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ from littlebot.skills.heads_up import in_quiet, parse_quiet
 log = logging.getLogger("littlebot.skills.doorbell")
 
 KINDS = ("doorbell", "person", "package", "motion", "vehicle", "animal", "other")
+EVENT = "doorbell.event"  # {kind, camera, said}: an event that wasn't dropped (littlebot/doorcam listens)
 DEFAULT_EVENTS = ("doorbell", "person", "package")
 CALM_KINDS = frozenset({"doorbell", "person", "package"})  # said even while a video plays (the rest waits for none)
 RING_REPEAT_S = 30.0
@@ -324,6 +328,11 @@ class Doorbell(Skill):
             self._say(kind, camera, now, test=test)
         log.info("doorbell: %s%s at %s (%s)", "test " if test else "", kind, camera or "?",
                  "said" if said else f"not said: {why}")
+        if not test:
+            try:
+                self.ctx.bus.publish(EVENT, {"kind": kind, "camera": camera, "said": said}, source="doorbell")
+            except Exception:  # noqa: BLE001
+                log.debug("doorbell: publishing the event failed", exc_info=True)
         return {"said": said, "why": why, "kind": kind, "camera": camera}
 
     def _why_not(self, kind: str) -> str | None:
@@ -519,5 +528,5 @@ def _hours(h: float) -> str:
     return f"{n} hour{'s' if n != 1 else ''}"
 
 
-__all__ = ["Doorbell", "KINDS", "camera_of", "hook_token", "kind_of", "new_token", "normalise", "read_token",
-           "token_ok", "words_for"]
+__all__ = ["EVENT", "Doorbell", "KINDS", "camera_of", "hook_token", "kind_of", "new_token", "normalise",
+           "read_token", "token_ok", "words_for"]

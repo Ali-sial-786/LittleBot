@@ -19,8 +19,9 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import Field
 
-from littlebot.dashboard.deps import DashState, client_ip, get_dash, log
+from littlebot.dashboard.deps import DashState, get_dash, log
 from littlebot.dashboard.models import Body
+from littlebot.dashboard.remote import who
 from littlebot.dashboard.scrub import scrub
 
 router = APIRouter(prefix="/api/camera", tags=["camera"])
@@ -63,6 +64,11 @@ def _failed(e: Exception, what: str) -> JSONResponse:
     if reason is None:  # not PhotoUnavailable: a bug or a broken driver
         log.exception("%s failed", what)
     return _blocked(str(reason or "unavailable"), str(getattr(e, "detail", "")))
+
+
+def _label(request: Request, dash: DashState) -> str:
+    """Who watches, for the log: the client's address, or their Tailscale login away from home."""
+    return f"the dashboard ({who(request, dash.remote)})"
 
 
 def _vision(dash: DashState) -> Any:
@@ -112,16 +118,17 @@ async def camera_info(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
 
 @router.get("/frame")
 async def frame(request: Request, viewer: str = Query(pattern=VIEWER_PATTERN), after: int = Query(0, ge=0),
-                dash: DashState = Depends(get_dash)) -> Response:
-    """The next live-view JPEG for this page (``after`` = the last frame it showed). Waits up to ~2 s for one."""
+                small: bool = Query(False), dash: DashState = Depends(get_dash)) -> Response:
+    """The next live-view JPEG for this page (``after`` = the last frame it showed). Waits up to ~2 s for one.
+    ``small``: Data saver (640 px, up to 10 a second; a phone away from home, docs/REMOTE.md)."""
     vision = _vision(dash)
     if vision is None:
         return _blocked("unavailable")
     if not dash.ctx.privacy.camera_enabled:
         return _blocked("camera_off")
     try:
-        jpeg, seq = await vision.live_view_frame(viewer, after=after, label=f"the dashboard ({client_ip(request)})",
-                                                 timeout=FRAME_WAIT_SECONDS)
+        jpeg, seq = await vision.live_view_frame(viewer, after=after, label=_label(request, dash),
+                                                 timeout=FRAME_WAIT_SECONDS, small=small)
     except Exception as e:  # noqa: BLE001 - PhotoUnavailable(reason) or a broken camera
         return _failed(e, "live view frame")
     if not dash.ctx.privacy.camera_enabled:  # switched off while this request waited
@@ -131,7 +138,7 @@ async def frame(request: Request, viewer: str = Query(pattern=VIEWER_PATTERN), a
 
 @router.get("/stream")
 async def stream(request: Request, viewer: str = Query(pattern=VIEWER_PATTERN), after: int = Query(0, ge=0),
-                 dash: DashState = Depends(get_dash)) -> Response:
+                 small: bool = Query(False), dash: DashState = Depends(get_dash)) -> Response:
     """The live view as one response: each new JPEG is sent as soon as the robot makes it and the connection takes
     it, with no round trip per frame (one request per frame held Wi-Fi to ~13-20 fps). Each frame is 8 bytes
     (``STREAM_HEADER``: length, sequence number) then the JPEG. The privacy switch is checked before the first
@@ -142,9 +149,9 @@ async def stream(request: Request, viewer: str = Query(pattern=VIEWER_PATTERN), 
         return _blocked("unavailable")
     if not dash.ctx.privacy.camera_enabled:
         return _blocked("camera_off")
-    label = f"the dashboard ({client_ip(request)})"
+    label = _label(request, dash)
     try:
-        first = await vision.live_view_frame(viewer, after=after, label=label, timeout=FRAME_WAIT_SECONDS)
+        first = await vision.live_view_frame(viewer, after=after, label=label, timeout=FRAME_WAIT_SECONDS, small=small)
     except Exception as e:  # noqa: BLE001 - PhotoUnavailable(reason) or a broken camera
         return _failed(e, "live view stream")
     if not dash.ctx.privacy.camera_enabled:
@@ -156,7 +163,8 @@ async def stream(request: Request, viewer: str = Query(pattern=VIEWER_PATTERN), 
             yield STREAM_HEADER.pack(len(jpeg), int(seq)) + jpeg
             del jpeg
             try:
-                jpeg, seq = await vision.live_view_frame(viewer, after=seq, label=label, timeout=FRAME_WAIT_SECONDS)
+                jpeg, seq = await vision.live_view_frame(viewer, after=seq, label=label, timeout=FRAME_WAIT_SECONDS,
+                                                        small=small)
             except Exception:  # noqa: BLE001 - stopped, paused, no camera...: the page asks /frame for why
                 return
             if not dash.ctx.privacy.camera_enabled:  # switched off while waiting
@@ -189,6 +197,6 @@ async def snapshot(body: ViewerBody, request: Request, dash: DashState = Depends
         return _failed(e, "camera snapshot")
     if not dash.ctx.privacy.camera_enabled:
         return _blocked("camera_off")
-    log.info("camera snapshot sent to the dashboard (%s); nothing kept on the robot", client_ip(request))
+    log.info("camera snapshot sent to the dashboard (%s); nothing kept on the robot", who(request, dash.remote))
     name = time.strftime("littlebot-%Y%m%d-%H%M%S.jpg")
     return Response(jpeg, media_type="image/jpeg", headers={"Content-Disposition": f'attachment; filename="{name}"'})

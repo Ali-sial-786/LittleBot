@@ -1,57 +1,58 @@
 # Motion module (`littlebot/motion/`)
 
-Servo control for the head (pan `head` + tilt `head_tilt`) and both arms: four MG90S servos on a
-PCA9685 over I2C, plus body language and a drive base for the wheels phase (overview and wiring
-guide: [MOVEMENT.md](../MOVEMENT.md)).
-**Simulated by default.** Physical output needs two independent keys (config + parent
-arming); see [MOTION_SAFETY.md](../MOTION_SAFETY.md), which also covers wiring, power,
-calibration and the verification checklist.
+Servo control for the head (pan `head` + tilt `head_tilt`) and both arms, body language, and the wheels. On v5 the
+base's RP2040 drives the wheels and three MG90S servos (servo 0 head, 1 left arm, 2 right arm) over the Pi's UART;
+`head_tilt` has no servo and stays simulated (overview: [MOVEMENT.md](../MOVEMENT.md)).
+**Simulated by default.** Physical output needs two independent keys (config + parent arming); see
+[MOTION_SAFETY.md](../MOTION_SAFETY.md), which also covers wiring, power, setting up the servos and the verification
+checklist.
 
 ## Files
 
 | File | Contents |
 |------|----------|
 | `__init__.py` | `create_service(ctx)` -> `MotionController` |
-| `controller.py` | `MotionController` (`MotionAPI` + `Service`), backend gate `decide_backend()`, scheduler, jobs, leases, stop logic |
-| `drivers.py` | `ServoDriver` protocol; `PCA9685Chip` (register-level emulation); `MockSMBus` (smbus2 look-alike with fault injection); `_PCA9685Base` (register programming); `MockPCA9685` (simulation driver); `PCA9685Driver` (real, lazy `smbus2`) |
-| `joints.py` | `JointSpec` (limits, angle <-> pulse, normalised positions), validation, calibration file load/save |
+| `controller.py` | `MotionController` (`MotionAPI` + `Service`), the servo-output gate `choose_servo_output()`, scheduler, jobs, leases, stop logic |
+| `rp2040.py` | `RP2040Link`: the one UART connection to the base (open once, `PING` probe, whole lines under a lock, replies drained) |
+| `drivers.py` | `ServoOutput` protocol; `SimulatedServos` (records angles, fault injection); `RP2040Servos` (`S <n> <deg> <dps>` / `OFF [n]` / `CENTER` on the shared link) |
+| `joints.py` | `JointSpec` (limits, joint angle <-> servo angle, normalised positions), validation |
 | `interpolation.py` | minimum-jerk segments, duration planning under speed + acceleration limits, brake segments, rate limiter |
 | `gestures.py` | gesture library (keyframes in normalised positions) + validation |
 | `look.py` | `LookPlanner`: gaze target -> head pan / tilt, the eyes-lead-head-follows rule (pure logic) |
 | `body.py` | `BodyLanguage`: conversation events -> face glances / nods and gestures (started by `app/behaviours.py`) |
-| `drive.py` | wheels phase: `DriveBase` protocol, `Drive` (limits, ramps, watchdog, e-stop, pose), `MockDrive`, `MotorHatWheels` placeholder |
-| `scripts/calibrate_servos.py` | interactive one-servo-at-a-time calibration (`--simulate` works anywhere) |
-| `scripts/servo_test_pattern.py` | slow sweep within limits (simulated by default, `--fast` for no waiting) |
-| `config/calibration.example.yaml` | calibration file format (the real file `config/calibration.yaml` is git-ignored) |
+| `drive.py` | wheels: `DriveBase` protocol, `Drive` (limits, ramps, watchdog, e-stop, pose), `MockDrive`, `RP2040Wheels`, `create_drive()` (opens the link) |
+| `__main__.py` | `python -m littlebot.motion off [--port ...]`: `STOP` + `OFF` to the base (used by `scripts/safe_shutdown.sh`) |
 
-## Backend selection (key 1) and arming (key 2)
+## Servo output (key 1) and arming (key 2)
 
 ```
-decide_backend(cfg.motion)                       pure, no I/O, never imports smbus2
-  backend != "pca9685"            -> simulation  "motion.backend is 'mock'"
-  physical_enabled == false       -> simulation  "motion.physical_enabled is false"
-  calibration file missing        -> simulation  "... not found - run scripts/calibrate_servos.py"
-  calibration invalid / partial   -> simulation  "calibration invalid: ..." / "missing joints"
-  else                            -> try PCA9685Driver in start() (to_thread)
-                                     failure -> simulation "PCA9685 unavailable: ..." (DEGRADED)
+create_drive(cfg.drive, physical_enabled)        opens RP2040Link(port) once when drive.backend is rp2040
+  physical_enabled false          -> MockDrive  "rp2040 configured but motion.physical_enabled is false"
+  no PONG / can't open            -> MockDrive  "the RP2040 base unavailable: ..."
+  else                            -> RP2040Wheels(link)
 
-physical driver active:
-  motion.physical_armed == false  -> every command refused, outputs off ("NOT armed")
-  armed                           -> commands run; disarm = immediate all_off + halt
+choose_servo_output(cfg.motion, drive)           no I/O of its own
+  servo_output == "off"           -> SimulatedServos  "motion.servo_output is off ..."
+  physical_enabled == false       -> SimulatedServos  "motion.physical_enabled is false ..."
+  drive.backend != "rp2040"       -> SimulatedServos  "motion.drive.backend is not rp2040"
+  the base didn't answer          -> SimulatedServos  the drive's note (health DEGRADED)
+  else                            -> RP2040Servos(drive.wheels.link)
+
+physical output active:
+  motion.physical_armed == false  -> every command refused, servos OFF ("NOT armed")
+  armed                           -> commands run; disarm = immediate OFF + halt
 ```
 
-In simulation the arming setting does not gate anything. `status()` reports
-`simulation_only` and `reason`. A valid calibration file is applied in simulation too, so the
-simulator shows calibrated limits. An invalid one is ignored and reported in
-`status().calibration.error`.
+In simulation the arming setting does not gate the servos. `status()` reports `simulation_only` and `reason`.
+Joints whose channel the base has no servo for (`head_tilt`, channel 3) move in the simulation only, even when the
+others are live (`status().joints[*].live`).
 
 ## Angle conventions
 
 * **Joint angle** (config, API, status, events): degrees 0..180.
-* **Servo angle** = joint angle, or `180 - joint angle` if `inverted`.
-* **Pulse** = `min_pulse_us + servo_angle / 180 * (max_pulse_us - min_pulse_us)`.
-* Hard clamps everywhere: commands -> `[min_angle, max_angle]`; pulses ->
-  `[min_pulse_us, max_pulse_us]` and the absolute 500..2500 us (also enforced in the driver).
+* **Servo angle** (what the base is sent) = joint angle, or `180 - joint angle` if `inverted`. The firmware turns
+  degrees into pulses (its `us_min` / `us_max`) and clamps to its own `s<n>_min` / `s<n>_max`.
+* Hard clamps: commands -> `[min_angle, max_angle]`.
 * **Normalised position** (gestures, `status().joints[*].position`): 0 = neutral, +1 = the
   limit named by `positive_toward`, -1 = the other limit. For the arms +1 = fully raised; for
   the head (pan) +1 = looking to the robot's LEFT; for `head_tilt` +1 = looking UP. Default config: `right_arm.positive_toward: min`
@@ -64,13 +65,12 @@ Default joints (`core/config.py::_default_servos`):
 | head | 0 | 90 | 50..130 | 60 deg/s | no | max |
 | left_arm | 1 | 20 | 10..150 | 90 deg/s | no | max |
 | right_arm | 2 | 160 | 30..170 | 90 deg/s | yes | min |
-| head_tilt | 3 | 90 | 70..110 | 60 deg/s | no | max |
+| head_tilt | 3 (simulated) | 90 | 70..110 | 60 deg/s | no | max |
 
-All joints: `max_accel_dps2: 200`, pulses 500..2500 us, `soft_margin_deg: 2` (look_at and body
+All joints: `max_accel_dps2: 200`, `soft_margin_deg: 2` (look_at and body
 language stay that far inside the limits). Hard ceilings: 180 deg/s, 720 deg/s^2. Any subset of
-joints may be configured (a robot without the tilt servo lists the other three): gestures and
-look_at leave missing joints out, and a gesture with nothing left to move (`nod`) is refused.
-
+joints may be configured: gestures and look_at leave missing joints out, and a gesture with nothing left to move
+(`nod`) is refused.
 ## Trajectories
 
 * Every move is a **minimum-jerk** segment (`10t^3 - 15t^4 + 6t^5`), which starts and ends at
@@ -98,10 +98,14 @@ look_at leave missing joints out, and a gesture with nothing left to move (`nod`
   brake smoothly and their awaiters get `False`. The new job starts once its joints are at
   rest. Jobs on disjoint joints run in parallel (`move_joint("head")` alongside
   `move_joint("left_arm")`). A job is refused if an overlapping job has a higher priority.
-* Pulses are written only for energised joints whose pulse changed (>= 0.5 us, plus the exact
-  final value at rest), so a resting robot causes no I2C traffic. The real driver's writes run
-  on a single-thread executor (`blocking_io = True`) so the loop never blocks on I2C.
-* Optional `release_when_idle_seconds > 0` de-energises servos after idling (positions stay
+* The plan runs at `update_hz`, but a servo's target is sent only when it changed (>= `SEND_EPS_DEG`, 0.2 deg)
+  and at most every `SEND_INTERVAL_S` (0.1 s) per servo, with the joint's `max_speed_dps` x `speed_scale` as
+  the firmware's ramp speed; the exact final angle at rest is always sent. A resting robot sends nothing.
+  `RP2040Servos` writes run on a single-thread executor (`blocking_io = True`) so the loop never blocks on the
+  UART.
+* The first target after energising (start, after `OFF` or an e-stop) is the pose the joint was energised at:
+  the firmware has no position for a limp servo and jumps there.
+* Optional `release_when_idle_seconds > 0` sends `OFF <n>` after idling (positions stay
   *known*; the next move re-energises at the same angle).
 
 ## Arbitration (`Resource.MOTION`)
@@ -125,12 +129,12 @@ supersedes it.
 | `cancel()` | brake where it is (STOP_ALL homing is not aborted) | energised | no |
 | `Topics.STOP_ALL` | cancel all, then return energised joints to neutral at `homing_speed_factor` (0.4) if `stop_all_returns_to_neutral` (default true) | energised | no |
 | `emergency_stop(source)` | immediate halt; positions become unknown | `all_off()` synchronously in the caller's thread, before anything else | yes |
-| `reset_emergency_stop()` | only when idle (else `False`); re-probes the chip after driver errors (else `False`) | stay off until the next command | cleared |
+| `reset_emergency_stop()` | only when idle (else `False`); after a link error it tests the output with `OFF` (else `False`) | stay off until the next command | cleared |
 | disarm (`motion.physical_armed` -> false) | immediate halt (physical only) | all off | until re-armed |
-| driver/I2C exception | -> `emergency_stop("driver_error")`, `system.error` published, health DEGRADED | all off attempted | yes |
+| driver / UART exception | -> `emergency_stop("driver_error")`, `system.error` published, health DEGRADED | all off attempted | yes |
 
-The writer checks the e-stop flag inside the same I/O lock that `all_off()` uses, so no pulse can
-be written after an e-stop's `all_off()`.
+The writer checks the e-stop flag inside the same I/O lock that `all_off()` uses, so no servo target can
+be sent after an e-stop's `OFF`. The e-stop also stops the wheels (`STOP`).
 
 ## API
 
@@ -149,16 +153,16 @@ be written after an e-stop's `all_off()`.
 | `status() -> dict` | thread-safe, see below |
 
 `priority` and `owner` are optional keyword extensions to the protocol. Extras:
-`gesture_info()` (`[{name, description}]`), `joint_names()`, `specs`, `driver`, `physical`,
+`gesture_info()` (`[{name, description}]`), `joint_names()`, `specs`, `servos` (the `ServoOutput`), `physical`, `refusal()`,
 `drive` (the wheels, `motion/drive.py`), `health()`.
 
 `status()`:
 ```
-{backend: "mock"|"pca9685", configured_backend, physical_enabled, armed, estop, estop_source,
- moving, gesture, simulation_only, reason, error, outputs_energised, gestures, update_hz,
- calibration: {file, loaded, error}, driver: {...describe()},
- joints: {name: {angle, target, min, max, neutral, channel, known, energised, pulse_us,
-                 position, positive_toward}},
+{backend: "rp2040"|"simulation", servo_output, physical_enabled, armed, estop, estop_source,
+ moving, gesture, simulation_only, reason, refusal, error, outputs_energised, gestures, update_hz,
+ driver: {...describe()},
+ joints: {name: {angle, target, min, max, neutral, channel, known, energised, position,
+                 positive_toward, live, servo_deg}},
  look: {target, off_centre, waiting, follows, camera_on_head},
  drive: {enabled, physical, moving, estop, pose: {x, y, heading}, linear, angular, command, reason, ...}}
 ```
@@ -171,38 +175,36 @@ be written after an e-stop's `all_off()`.
 | `motion.gesture_started` | `{gesture}` | a gesture job begins (after any queued braking) |
 | `motion.gesture_finished` | `{gesture, cancelled}` | completed, superseded, cancelled, preempted or e-stopped |
 | `motion.estop` | `{active, source}` | latch set (`active: true`) / reset (`active: false, source: "reset"`) |
-| `system.error` | `{module: "motion", error, recoverable: true}` | driver/I2C failure |
+| `system.error` | `{module: "motion", error, recoverable: true}` | servo output / UART failure |
 | `motion.drive` | `{x, y, heading, linear, angular, moving, command, estop, simulated}` | wheels: ~5 Hz while moving, once when stopped |
 
 Subscribed: `system.stop_all`, `settings.changed` (`motion.physical_armed`).
 
 ## Configuration (`motion:`)
 
-`backend`, `physical_enabled`, `i2c_bus`, `i2c_address`, `pwm_frequency` (40-60 Hz),
-`update_hz` (5-200), `servos` (per joint: `channel, neutral, min_angle, max_angle,
-max_speed_dps, max_accel_dps2, inverted, min_pulse_us, max_pulse_us, positive_toward`),
-`calibration_file`, `positions_hz`, `speed_scale` (0-1], `min_move_seconds`,
+`physical_enabled`, `servo_output` (`off` | `rp2040`, default `off`; YAML's bare `off` reads as false and
+means the same), `update_hz` (5-200), `servos` (per joint: `channel, neutral, min_angle, max_angle,
+max_speed_dps, max_accel_dps2, inverted, positive_toward, soft_margin_deg`), `positions_hz`, `speed_scale` (0-1], `min_move_seconds`,
 `settle_seconds`, `stop_all_returns_to_neutral`, `homing_speed_factor`,
 `release_when_idle_seconds`, `body_language`, `body_language_gap_seconds`, `idle_motion_seconds`,
 `look: {...}` and `drive: {...}` (see MOVEMENT.md). Invalid values do not crash the app: motion is disabled,
-health is FAILED, and `status().reason` explains why.
+health is FAILED, and `status().reason` explains why. The PCA9685 era's keys (`backend`, `i2c_bus`,
+`i2c_address`, `pwm_frequency`, `calibration_file`, `servos.*.min_pulse_us` / `max_pulse_us`) and
+`drive.backend: motor_hat` are dropped by `core/config.py::drop_retired_motion_keys` with one warning.
 
 ## Testing
 
-* `tests/motion/` (no hardware): register-level checks of the emulated chip against the
-  datasheet formulas (prescale 121 @ 50 Hz, counts 102/205/307/410/512 for 500-2500 us);
-  the real `PCA9685Driver` code runs against `MockSMBus` (init order, verification, close,
-  probe, fault injection); planner limits; gestures; controller end-to-end with
-  `core.clock.ManualClock` (simulated time, so a 10 s gesture runs in milliseconds).
-* Inject a clock and a driver factory: `MotionController(ctx, clock=ManualClock(),
-  driver_factory=lambda cfg: PCA9685Driver(bus=MockSMBus({0x40: PCA9685Chip()})))` exercises
-  the full physical path (arming, executor I/O, I2C faults) without hardware.
-* `smbus2` is never imported unless every key-1 gate is open (tested with an import blocker).
+* `tests/motion/` (no hardware): the gate, arming, the rate-limited `S` lines, priming, `OFF` on e-stop /
+  disarm / release, planner limits, gestures; controller end-to-end with `core.clock.ManualClock` (simulated time,
+  so a 10 s gesture runs in milliseconds).
+* Inject a clock and a link factory: `MotionController(ctx, clock=ManualClock(), link_factory=lambda port:
+  FakeLink())` (`tests/motion/motion_testkit.py`) exercises the full physical path (arming, executor I/O, link
+  faults) without hardware. `test_motion_rp2040_wheels.py` runs the real link against a fake base on a pty (not on
+  Windows).
 
 ## Verified here vs needs hardware
 
-Verified in software: register programming and timing maths (emulated chip), gating, arming,
-limits, easing, stop semantics, fault latching, idle behaviour. **Not verified**: the
-real chip/bus, actual servo pulse range and direction (calibration), mechanical limits,
+Verified in software: the lines sent to the base, gating, arming, limits, easing, stop semantics, fault latching,
+idle behaviour. **Not verified**: the real servos on the base, their range and direction, mechanical limits,
 current draw, heat, how a servo behaves on the first energise, and everything in
 MOTION_SAFETY.md section 8.

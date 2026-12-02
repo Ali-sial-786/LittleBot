@@ -282,6 +282,7 @@ class PersonBody(Body):
 
     name: str = Field(min_length=1, max_length=LABEL_MAX)
     role: str = Field(default="", max_length=LABEL_MAX)
+    child: bool = False  # a child who talks to LittleBot (a visiting nephew): it chats with them as with a child
 
     @field_validator("name")
     @classmethod
@@ -297,6 +298,7 @@ class PersonBody(Body):
 class PersonUpdateBody(Body):
     name: str | None = Field(default=None, min_length=1, max_length=LABEL_MAX)
     role: str | None = Field(default=None, max_length=LABEL_MAX)
+    child: bool | None = None
 
     @field_validator("name")
     @classmethod
@@ -311,18 +313,11 @@ class PersonUpdateBody(Body):
 
 # ----------------------------------------------------------------- AI
 class AISettingsBody(Body):
-    enabled: bool | None = None
-    provider: Literal["mock", "anthropic", "openai", "chatgpt"] | None = None
-    max_words: int | None = Field(default=None, ge=3, le=150)
-    max_requests_per_hour: int | None = Field(default=None, ge=0, le=600)
-    max_requests_per_day: int | None = Field(default=None, ge=0, le=5000)
-    daily_budget_usd: float | None = Field(default=None, ge=0.0, le=20.0)
+    """The AI choices the voices share (the Assistant page's "What the AI may know" card)."""
+
+    enabled: bool | None = None  # the cloud speech voice for activities' spoken lines (audio/service.py)
+    max_words: int | None = Field(default=None, ge=3, le=150)  # the longest answer for a child
     share_child_name: bool | None = None  # send the nickname to the cloud AI (opt-in)
-    share_interests: bool | None = None  # send favourite animals / interests to the cloud AI (opt-in)
-
-
-class ProviderTestBody(Body):
-    provider: Literal["mock", "anthropic", "openai", "chatgpt"]
 
 
 # ----------------------------------------------------------------- privacy
@@ -384,6 +379,13 @@ class JointBody(Body):
     speed_dps: float | None = Field(default=None, gt=0.0, le=360.0)
 
 
+class HoldBody(Body):
+    """Hold-to-move an arm or the head from the Drive card: re-sent while held, direction 0 when let go."""
+
+    joint: str = Field(min_length=1, max_length=40, pattern=r"^[a-z0-9_]+$")
+    direction: Literal[-1, 0, 1]  # +1 = raise the arm / turn the head to the robot's left
+
+
 ARM_PHRASE = "ARM MOTORS"
 
 
@@ -405,8 +407,7 @@ class VisionSettingsBody(Body):
 
 class SpeechSimBody(Body):
     text: str = Field(min_length=1, max_length=200)
-    route: Literal["auto", "brain", "microphone"] = "auto"
-    speak: bool = True
+    route: Literal["auto", "microphone"] = "auto"  # always the microphone (the old conversation route is gone)
 
     @field_validator("text")
     @classmethod

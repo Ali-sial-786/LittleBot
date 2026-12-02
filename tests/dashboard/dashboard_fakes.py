@@ -1,4 +1,4 @@
-"""Fakes for the dashboard tests: activities, media, brain, vision and a robot facade.
+"""Fakes for the dashboard tests: activities, media, vision and a robot facade.
 
 They implement the protocols in ``littlebot.core.interfaces`` and record calls
 like the fakes in ``littlebot.testing``.
@@ -205,36 +205,6 @@ class FakeMediaFull(FakeMedia):
         return self.list_items()
 
 
-class FakeBrain(_Recorder):
-    def __init__(self) -> None:
-        super().__init__()
-
-    async def handle_utterance(self, text: str, *, source: str = "simulated", speak: bool = True) -> dict[str, Any]:
-        self._rec("handle_utterance", text, source=source, speak=speak)
-        return {"reply": f"You said {text}!", "provider": "mock", "filtered": False, "error": None}
-
-    async def converse_once(self) -> dict[str, Any]:
-        self._rec("converse_once")
-        return {"heard": None, "reply": None, "provider": "mock"}
-
-    def providers(self) -> list[dict[str, Any]]:
-        return [{"name": "mock", "configured": True, "available": True, "model": "scripted"},
-                {"name": "anthropic", "configured": True, "available": True, "model": "claude-haiku-5-5"},
-                {"name": "openai", "configured": False, "available": False, "model": "gpt-4o-mini"}]
-
-    async def test_provider(self, name: str) -> dict[str, Any]:
-        self._rec("test_provider", name)
-        return {"ok": True, "latency_ms": 12, "error": None}
-
-    def clear_history(self) -> None:
-        self._rec("clear_history")
-
-    def status(self) -> dict[str, Any]:
-        return {"provider": "mock", "active_provider": "mock", "cloud_allowed": False, "reason": "age",
-                "usage": {"requests_today": 3, "requests_this_hour": 1, "cost_today_usd": 0.0},
-                "last_error": None, "busy": False}
-
-
 class FakeVision(_Recorder):
     def __init__(self) -> None:
         super().__init__()
@@ -274,7 +244,7 @@ class FakeRobot(_Recorder):
             "system": ctx.monitor.status(), "age_months": ctx.settings.child_age_months(),
             "age_group": ctx.age_policy().group, "services": {},
         }
-        for attr in ("face", "audio", "vision", "motion", "media", "brain", "activities"):
+        for attr in ("face", "audio", "vision", "motion", "media", "activities"):
             svc = getattr(ctx, attr)
             out[attr] = svc.status() if svc is not None else {"status": "unavailable"}
         return out
@@ -311,10 +281,9 @@ def install_fakes(ctx: RobotContext) -> dict[str, Any]:
     """Attach all dashboard fakes to ``ctx`` (face/audio/motion fakes come from make_test_context)."""
     ctx.activities = FakeActivities(ctx.bus)
     ctx.media = FakeMedia()
-    ctx.brain = FakeBrain()
     ctx.vision = FakeVision()
     robot = FakeRobot(ctx)
-    return {"activities": ctx.activities, "media": ctx.media, "brain": ctx.brain, "vision": ctx.vision,
+    return {"activities": ctx.activities, "media": ctx.media, "vision": ctx.vision,
             "robot": robot}
 
 

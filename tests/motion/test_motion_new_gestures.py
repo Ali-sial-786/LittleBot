@@ -82,15 +82,15 @@ async def test_each_new_gesture_runs_on_the_mock_within_limits(make_controller, 
     assert "rate limiter engaged" not in caplog.text  # the planner alone keeps every joint within its limits
     by_channel = {s.channel: s for s in specs.values()}
     series: dict[int, list[tuple[float, float]]] = {}
-    for t, ch, pulse in writes:
+    for t, ch, deg in writes:
         spec = by_channel[ch]
-        angle = spec.pulse_to_angle(pulse)
-        assert spec.min_angle - 0.01 <= angle <= spec.max_angle + 0.01
+        angle = spec.joint_angle(deg)
+        assert spec.min_angle - 0.06 <= angle <= spec.max_angle + 0.06  # targets are sent to 0.1 degree
         series.setdefault(ch, []).append((t, angle))
     for ch, pts in series.items():
         vmax = by_channel[ch].speed_limit
         for (t0, a0), (t1, a1) in zip(pts, pts[1:]):
-            assert abs(a1 - a0) <= vmax * max(t1 - t0, 1e-9) * 1.05 + 1e-3
+            assert abs(a1 - a0) <= vmax * max(t1 - t0, 1e-9) * 1.05 + 0.11
 
 
 async def test_nod_is_quick_enough_for_a_sentence_end(make_controller):

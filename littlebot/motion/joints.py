@@ -1,42 +1,31 @@
-"""Joint model: limits, angle <-> pulse mapping, config validation and calibration files.
+"""Joint model: limits, joint angle <-> servo angle, and config validation.
 
 Angle conventions (see docs/modules/motion.md):
 
 * A **joint angle** is what config, gestures, the API and status use: degrees 0..180.
 * The **servo angle** is joint angle, or ``180 - joint angle`` when ``inverted`` (a
-  mirrored mounting). The pulse is linear in servo angle:
-  ``pulse = min_pulse_us + servo_angle / 180 * (max_pulse_us - min_pulse_us)``.
-* Every command is HARD-clamped to ``[min_angle, max_angle]`` and every pulse to
-  ``[min_pulse_us, max_pulse_us]`` and to the absolute 500..2500 us window.
+  mirrored mounting). That is what goes to the RP2040 base (``S <n> <servo angle>``); its firmware
+  turns it into a pulse (``us_min`` .. ``us_max``) and clamps it to its own limits (``s<n>_min`` ..).
+* Every command is HARD-clamped to ``[min_angle, max_angle]``.
 * Gestures use **normalised positions**: 0 = neutral, +1 = the limit named by
   ``positive_toward`` (arms: raised; head (pan): looking to the robot's left; head_tilt:
   looking up), -1 = the other.
 * **Soft limits** (``soft_min`` .. ``soft_max``, ``soft_margin_deg`` inside the hard ones) bound
   look_at() and body-language targets; the hard limits bound everything.
 
-Joint names: ``head`` is the head's PAN axis (kept as "head" for compatibility with configs,
-calibration files and activities), ``head_tilt`` its TILT axis, ``left_arm`` / ``right_arm``
-the shoulders. Any subset may be configured: gestures and look_at skip missing joints.
-
-Calibration overrides live in a YAML file (``config/calibration.yaml``, git-ignored),
-written by ``scripts/calibrate_servos.py``; the format is documented in
-``config/calibration.example.yaml``.
+Joint names: ``head`` is the head's PAN axis (kept as "head" for compatibility with configs
+and activities), ``head_tilt`` its TILT axis (no servo on v5: simulation only), ``left_arm`` /
+``right_arm`` the shoulders. Any subset may be configured: gestures and look_at skip missing joints.
 """
 
 from __future__ import annotations
 
-import datetime as _dt
 import math
 import re
-from dataclasses import asdict, dataclass, field
-from pathlib import Path
+from dataclasses import asdict, dataclass
 from typing import Any, Iterable, Mapping
 
-import yaml
-
 from littlebot.core.config import MotionConfig, ServoChannelConfig
-from littlebot.core.paths import PROJECT_ROOT
-from littlebot.motion.drivers import ABS_MAX_PULSE_US, ABS_MIN_PULSE_US, NUM_CHANNELS
 
 SERVO_RANGE_DEG = 180.0
 HARD_MAX_SPEED_DPS = 180.0  # no configuration can make a joint faster than this
@@ -48,18 +37,10 @@ HEAD_TILT = "head_tilt"  # nod up / down (+ = up)
 LEFT_ARM = "left_arm"
 RIGHT_ARM = "right_arm"
 HEAD_JOINTS = (HEAD_PAN, HEAD_TILT)
-MIN_PWM_HZ, MAX_PWM_HZ = 40, 60  # analog hobby servos (MG90S) want ~50 Hz
+NUM_CHANNELS = 16  # channel numbers a joint may use (the v5 base drives 0..2; the others are simulation only)
 MIN_UPDATE_HZ, MAX_UPDATE_HZ = 5.0, 200.0
-CALIBRATION_VERSION = 1
 
 _NAME_RE = re.compile(r"^[a-z0-9_]{1,40}$")
-
-CALIBRATION_JOINT_KEYS = frozenset({
-    "channel", "neutral", "min_angle", "max_angle", "max_speed_dps", "max_accel_dps2", "inverted",
-    "min_pulse_us", "max_pulse_us", "positive_toward", "soft_margin_deg",
-})
-CALIBRATION_REQUIRED_KEYS = frozenset({"neutral", "min_angle", "max_angle"})
-CALIBRATION_TOP_KEYS = frozenset({"version", "created", "tool", "notes", "pwm_frequency", "i2c_address", "servos"})
 
 
 class MotionConfigError(ValueError):
@@ -68,10 +49,6 @@ class MotionConfigError(ValueError):
     def __init__(self, errors: Iterable[str]) -> None:
         self.errors = list(errors)
         super().__init__("; ".join(self.errors) or "invalid motion configuration")
-
-
-class CalibrationError(ValueError):
-    """Calibration file missing, unreadable or invalid."""
 
 
 # --------------------------------------------------------------------------- joint spec
@@ -85,8 +62,6 @@ class JointSpec:
     max_speed_dps: float = 90.0
     max_accel_dps2: float = 200.0
     inverted: bool = False
-    min_pulse_us: float = 500.0
-    max_pulse_us: float = 2500.0
     positive_toward: str = "max"
     soft_margin_deg: float = 0.0
 
@@ -96,8 +71,7 @@ class JointSpec:
             name=name, channel=int(cfg.channel), neutral=float(cfg.neutral),
             min_angle=float(cfg.min_angle), max_angle=float(cfg.max_angle),
             max_speed_dps=float(cfg.max_speed_dps), max_accel_dps2=float(cfg.max_accel_dps2),
-            inverted=bool(cfg.inverted), min_pulse_us=float(cfg.min_pulse_us),
-            max_pulse_us=float(cfg.max_pulse_us), positive_toward=str(cfg.positive_toward),
+            inverted=bool(cfg.inverted), positive_toward=str(cfg.positive_toward),
             soft_margin_deg=float(cfg.soft_margin_deg),
         )
 
@@ -110,14 +84,6 @@ class JointSpec:
     @property
     def accel_limit(self) -> float:
         return max(1e-6, min(float(self.max_accel_dps2), HARD_MAX_ACCEL_DPS2))
-
-    @property
-    def pulse_floor(self) -> float:
-        return max(ABS_MIN_PULSE_US, float(self.min_pulse_us))
-
-    @property
-    def pulse_ceiling(self) -> float:
-        return min(ABS_MAX_PULSE_US, float(self.max_pulse_us))
 
     def clamp(self, angle: float) -> float:
         """Hard-clamp a joint angle to [min_angle, max_angle]. Non-finite values -> ValueError."""
@@ -149,19 +115,13 @@ class JointSpec:
 
     # -- mapping --------------------------------------------------------------
     def servo_angle(self, angle: float) -> float:
+        """Joint angle -> the servo angle sent to the base (clamped to the joint limits first)."""
         a = self.clamp(angle)
         return SERVO_RANGE_DEG - a if self.inverted else a
 
-    def angle_to_pulse(self, angle: float) -> float:
-        """Joint angle -> pulse width (us), clamped twice: angle limits, then pulse limits."""
-        s = self.servo_angle(angle)
-        pulse = self.min_pulse_us + (s / SERVO_RANGE_DEG) * (self.max_pulse_us - self.min_pulse_us)
-        return min(self.pulse_ceiling, max(self.pulse_floor, pulse))
-
-    def pulse_to_angle(self, pulse_us: float) -> float:
-        """Inverse mapping (not clamped to joint limits; used for diagnostics)."""
-        span = self.max_pulse_us - self.min_pulse_us
-        s = (float(pulse_us) - self.min_pulse_us) / span * SERVO_RANGE_DEG
+    def joint_angle(self, servo_angle: float) -> float:
+        """Inverse of ``servo_angle`` (not clamped; for diagnostics and tests)."""
+        s = float(servo_angle)
         return SERVO_RANGE_DEG - s if self.inverted else s
 
     def resolve(self, value: float) -> float:
@@ -197,7 +157,7 @@ def validate_joint(spec: JointSpec) -> list[str]:
     if not _NAME_RE.match(n):
         errs.append(f"joint name {n!r} must be lowercase letters, digits or _")
     nums = {k: getattr(spec, k) for k in ("neutral", "min_angle", "max_angle", "max_speed_dps", "max_accel_dps2",
-                                          "min_pulse_us", "max_pulse_us", "soft_margin_deg")}
+                                          "soft_margin_deg")}
     bad = [k for k, v in nums.items() if not isinstance(v, (int, float)) or not math.isfinite(float(v))]
     if bad:
         return errs + [f"{n}: {', '.join(bad)} must be finite numbers"]
@@ -210,9 +170,6 @@ def validate_joint(spec: JointSpec) -> list[str]:
         errs.append(f"{n}: max_speed_dps must be in (0, {HARD_MAX_SPEED_DPS:g}] (got {spec.max_speed_dps:g})")
     if not 0 < spec.max_accel_dps2 <= HARD_MAX_ACCEL_DPS2:
         errs.append(f"{n}: max_accel_dps2 must be in (0, {HARD_MAX_ACCEL_DPS2:g}] (got {spec.max_accel_dps2:g})")
-    if not ABS_MIN_PULSE_US <= spec.min_pulse_us < spec.max_pulse_us <= ABS_MAX_PULSE_US:
-        errs.append(f"{n}: need {ABS_MIN_PULSE_US:.0f} <= min_pulse_us < max_pulse_us <= {ABS_MAX_PULSE_US:.0f} "
-                    f"(got {spec.min_pulse_us:g}..{spec.max_pulse_us:g})")
     if spec.positive_toward not in ("max", "min"):
         errs.append(f"{n}: positive_toward must be 'max' or 'min'")
     if not 0.0 <= spec.soft_margin_deg <= MAX_SOFT_MARGIN_DEG:
@@ -220,7 +177,7 @@ def validate_joint(spec: JointSpec) -> list[str]:
     return errs
 
 
-def validate_specs(specs: Mapping[str, JointSpec], *, pwm_frequency: float = 50, update_hz: float = 50) -> list[str]:
+def validate_specs(specs: Mapping[str, JointSpec], *, update_hz: float = 50) -> list[str]:
     errs: list[str] = []
     if not specs:
         errs.append("no servos configured")
@@ -232,8 +189,6 @@ def validate_specs(specs: Mapping[str, JointSpec], *, pwm_frequency: float = 50,
         if spec.channel in channels:
             errs.append(f"{name}: channel {spec.channel} already used by {channels[spec.channel]}")
         channels.setdefault(spec.channel, name)
-    if not MIN_PWM_HZ <= float(pwm_frequency) <= MAX_PWM_HZ:
-        errs.append(f"pwm_frequency must be {MIN_PWM_HZ}..{MAX_PWM_HZ} Hz for analog servos (got {pwm_frequency})")
     if not MIN_UPDATE_HZ <= float(update_hz) <= MAX_UPDATE_HZ:
         errs.append(f"update_hz must be {MIN_UPDATE_HZ:g}..{MAX_UPDATE_HZ:g} (got {update_hz})")
     return errs
@@ -253,141 +208,14 @@ def validate_motion_settings(cfg: MotionConfig) -> list[str]:
         ok = math.isfinite(v) and (lo <= v if lo_inclusive else lo < v) and v <= hi
         if not ok:
             errs.append(f"motion.{key}={v} outside {'[' if lo_inclusive else '('}{lo:g}, {hi:g}]")
-    if not 0x03 <= int(cfg.i2c_address) <= 0x77:
-        errs.append(f"motion.i2c_address 0x{int(cfg.i2c_address):02x} is not a valid 7-bit address")
     return errs
 
 
-# --------------------------------------------------------------------------- calibration
-@dataclass
-class Calibration:
-    path: Path
-    servos: dict[str, dict[str, Any]]
-    meta: dict[str, Any] = field(default_factory=dict)
-
-
-def resolve_path(path: str | Path) -> Path:
-    p = Path(path).expanduser()
-    return p if p.is_absolute() else PROJECT_ROOT / p
-
-
-def load_calibration(path: str | Path, *, known_joints: Iterable[str] | None = None,
-                     require_all: bool = False) -> Calibration:
-    """Read and validate a calibration file (structure + types; limits are checked after merging)."""
-    p = resolve_path(path)
-    if not p.is_file():
-        raise CalibrationError(f"calibration file {p} not found")
-    try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as e:
-        raise CalibrationError(f"cannot read calibration file {p}: {e}") from e
-    if not isinstance(data, dict):
-        raise CalibrationError("calibration file must contain a mapping")
-    unknown_top = set(data) - CALIBRATION_TOP_KEYS
-    if unknown_top:
-        raise CalibrationError(f"unknown top-level keys: {', '.join(sorted(map(str, unknown_top)))}")
-    version = data.get("version", CALIBRATION_VERSION)
-    if version != CALIBRATION_VERSION:
-        raise CalibrationError(f"unsupported calibration version {version!r} (expected {CALIBRATION_VERSION})")
-    servos = data.get("servos")
-    if not isinstance(servos, dict) or not servos:
-        raise CalibrationError("calibration file needs a non-empty 'servos' mapping")
-    known = set(known_joints) if known_joints is not None else None
-    out: dict[str, dict[str, Any]] = {}
-    for name, entry in servos.items():
-        if known is not None and name not in known:
-            raise CalibrationError(f"calibration for unknown joint {name!r} (configured: {', '.join(sorted(known))})")
-        if not isinstance(entry, dict):
-            raise CalibrationError(f"{name}: calibration entry must be a mapping")
-        extra = set(entry) - CALIBRATION_JOINT_KEYS
-        if extra:
-            raise CalibrationError(f"{name}: unknown keys {', '.join(sorted(map(str, extra)))}")
-        missing = CALIBRATION_REQUIRED_KEYS - set(entry)
-        if missing:
-            raise CalibrationError(f"{name}: missing {', '.join(sorted(missing))}")
-        for key, value in entry.items():
-            if key == "inverted":
-                if not isinstance(value, bool):
-                    raise CalibrationError(f"{name}.inverted must be true/false")
-            elif key == "positive_toward":
-                if value not in ("max", "min"):
-                    raise CalibrationError(f"{name}.positive_toward must be 'max' or 'min'")
-            elif key == "channel":
-                if isinstance(value, bool) or not isinstance(value, int):
-                    raise CalibrationError(f"{name}.channel must be an integer")
-            elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-                raise CalibrationError(f"{name}.{key} must be a finite number")
-        out[str(name)] = dict(entry)
-    if require_all and known is not None:
-        missing_joints = known - set(out)
-        if missing_joints:
-            raise CalibrationError(f"calibration missing joints: {', '.join(sorted(missing_joints))}")
-    meta = {k: v for k, v in data.items() if k != "servos"}
-    return Calibration(path=p, servos=out, meta=meta)
-
-
-def apply_calibration(servos: Mapping[str, ServoChannelConfig],
-                      calibration: Calibration | None) -> dict[str, ServoChannelConfig]:
-    if calibration is None:
-        return dict(servos)
-    merged: dict[str, ServoChannelConfig] = {}
-    for name, base in servos.items():
-        override = calibration.servos.get(name)
-        if not override:
-            merged[name] = base
-            continue
-        try:
-            merged[name] = ServoChannelConfig.model_validate({**base.model_dump(), **override})
-        except Exception as e:  # pydantic ValidationError
-            raise CalibrationError(f"{name}: {e}") from e
-    return merged
-
-
-def build_joint_specs(cfg: MotionConfig, calibration: Calibration | None = None) -> dict[str, JointSpec]:
-    """Config (+ calibration overrides) -> validated joint specs. Raises MotionConfigError."""
-    servos = apply_calibration(cfg.servos, calibration)
-    specs = {name: JointSpec.from_config(name, sc) for name, sc in servos.items()}
-    errs = validate_specs(specs, pwm_frequency=cfg.pwm_frequency, update_hz=cfg.update_hz)
+def build_joint_specs(cfg: MotionConfig) -> dict[str, JointSpec]:
+    """Config -> validated joint specs. Raises MotionConfigError."""
+    specs = {name: JointSpec.from_config(name, sc) for name, sc in cfg.servos.items()}
+    errs = validate_specs(specs, update_hz=cfg.update_hz)
     errs += validate_motion_settings(cfg)
     if errs:
         raise MotionConfigError(errs)
     return specs
-
-
-def calibration_document(joints: Mapping[str, Mapping[str, Any]], *, pwm_frequency: int = 50,
-                         i2c_address: int = 0x40, notes: str = "") -> dict[str, Any]:
-    servos: dict[str, dict[str, Any]] = {}
-    for name, values in joints.items():
-        entry = {k: values[k] for k in ("channel", "neutral", "min_angle", "max_angle", "inverted", "positive_toward",
-                                        "min_pulse_us", "max_pulse_us", "max_speed_dps", "max_accel_dps2",
-                                        "soft_margin_deg")
-                 if k in values}
-        for k in ("neutral", "min_angle", "max_angle"):
-            entry[k] = round(float(entry[k]), 1)
-        servos[name] = entry
-    doc: dict[str, Any] = {
-        "version": CALIBRATION_VERSION,
-        "created": _dt.datetime.now().replace(microsecond=0).isoformat(),
-        "tool": "scripts/calibrate_servos.py",
-        "pwm_frequency": int(pwm_frequency),
-        "i2c_address": int(i2c_address),
-    }
-    if notes:
-        doc["notes"] = notes
-    doc["servos"] = servos
-    return doc
-
-
-def save_calibration(path: str | Path, joints: Mapping[str, Mapping[str, Any]], **kwargs: Any) -> Path:
-    """Write a calibration file (validated by re-loading it)."""
-    p = resolve_path(path)
-    doc = calibration_document(joints, **kwargs)
-    header = ("# LittleBot servo calibration - written by scripts/calibrate_servos.py.\n"
-              "# Git-ignored, machine specific. Format: config/calibration.example.yaml.\n"
-              "# Angles are joint angles in degrees; see docs/MOTION_SAFETY.md before editing.\n")
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(header + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    tmp.replace(p)
-    load_calibration(p)
-    return p

@@ -187,6 +187,18 @@ async def test_off_and_the_test_ring(env):
     assert bell.context_note() == "Door alerts: off."
 
 
+async def test_each_real_event_is_published_for_the_door_camera(env):
+    ctx, bell, clock, said = env
+    got = []
+    ctx.bus.subscribe("doorbell.event", lambda e: got.append(dict(e.data)))
+    bell.handle({"title": "aosu", "text": "Someone is at your Front Door"})
+    bell.handle({"event": "motion", "camera": "Backyard"})  # not said (off), still published
+    bell.handle({"event": "person", "camera": "Front Door"})  # a repeat: dropped
+    bell.handle({"event": "doorbell"}, test=True)  # a test: never opens the camera
+    assert got == [{"kind": "person", "camera": "Front Door", "said": True},
+                   {"kind": "motion", "camera": "Backyard", "said": False}]
+
+
 # ------------------------------------------------------------------ for the brain
 async def test_context_note_and_door_events(env):
     ctx, bell, clock, said = env

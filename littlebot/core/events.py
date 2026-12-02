@@ -75,8 +75,8 @@ class Topics:
     VOICE_SPEAKER = "voice.speaker"
 
     # --- conversation ---
-    BRAIN_REPLY = "brain.reply"  # {text, provider, filtered}
-    BRAIN_STATUS = "brain.status"  # {provider, status: ready|ok|error|auth_error|attention, detail}
+    # {provider, status: error|auth_error|attention, detail}: GPT-Live and the AI voice (assistant/care.py) publish it
+    BRAIN_STATUS = "brain.status"
     # (for "attention", detail is only a category label: safety|water|swallowed|emergency|stranger|hurt|lost|scared|help|danger
     #  - never the child's words)
 
