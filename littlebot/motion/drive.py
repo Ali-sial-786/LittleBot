@@ -49,6 +49,7 @@ from typing import Any, Callable, Protocol, runtime_checkable
 
 from littlebot.core.clock import Clock
 from littlebot.core.config import DriveConfig
+from littlebot.motion.rp2040 import LinkError, RP2040Link
 
 log = logging.getLogger("littlebot.motion.drive")
 
@@ -155,7 +156,7 @@ class RP2040Wheels:
 
     The port is an ``RP2040Link`` (motion/rp2040.py), shared with the servos: ``link`` is the one ``create_drive``
     opened; without one the wheels open their own (``opener`` / ``probe_s`` are passed to it). ``close`` closes the
-    link only when ``owns_link`` (``create_drive`` hands it over: the wheels close last, after the servos).
+    link unless ``owns_link`` is false (the wheels close it last, after the servos, which never close it).
     """
 
     physical = True
@@ -172,9 +173,8 @@ class RP2040Wheels:
                 link = RP2040Link(self.port, opener=opener, probe_s=probe_s)
             except LinkError as e:
                 raise DriveError(str(e)) from e
-            owns_link = True if owns_link is None else owns_link
         self.link = link
-        self._owns_link = bool(owns_link)
+        self._owns_link = True if owns_link is None else bool(owns_link)  # the wheels close the link unless told not to
         self._write("STOP")
 
     def percents(self, linear_mps: float, angular_dps: float) -> tuple[float, float]:
