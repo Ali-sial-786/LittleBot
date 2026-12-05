@@ -23,6 +23,7 @@ Hardware-specific advice is **UNVERIFIED** until the robot has been built.
 | Previous boot (after a crash/reset) | `journalctl --user-unit littlebot -b -1`, `journalctl -k -b -1` |
 | Pretty-print the JSON log | `tail -20 data/logs/littlebot.log \| python3 -m json.tool --json-lines` |
 | Microphone "dead" with echo cancelling on, no errors | `nohup python3 scripts/watch_mic.py >> ~/mic_watch.log 2>&1 &`: a line each time the USB microphone heard someone but the echo-cancelled one LittleBot listens to stayed nearly silent |
+| It hears the wake word but not your words since the motors were armed | The servos sit next to the microphone. `grep -a "quiet while listening" data/logs/littlebot.log \| tail`: a line per listening spell in which real servos were kept still (docs/MOVEMENT.md, "Quiet while listening"). `python3 scripts/watch_mic.py --all` for a minute with the motors not armed, then armed and nobody talking: a much larger "average" when armed is the servos (or their power) in the microphone |
 | **What happened lately, readable** (gaps marked, warnings, the Pi's memory and temperature now) | `python3 scripts/log_timeline.py` (`--minutes 90`, `--since 21:40`, `--all`) |
 
 More detail: set `logging.level: DEBUG` in `config/local.yaml` or start with `--debug`.
