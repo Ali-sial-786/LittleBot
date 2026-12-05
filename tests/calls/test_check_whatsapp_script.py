@@ -73,3 +73,37 @@ def test_from_the_command_line(tmp_path: Path) -> None:
     res = subprocess.run([sys.executable, str(SCRIPT), "--profile", str(tmp_path)], capture_output=True, text=True,
                          timeout=60, cwd=PROJECT_ROOT)
     assert res.returncode == 2 and "isn't open" in res.stdout and "Traceback" not in res.stderr
+
+
+async def test_page_skeleton_for_a_page_nothing_matches_on(env: Any, tmp_path: Path) -> None:
+    """--page: what the page is made of, on whatever page the window shows (an error page too)."""
+    mod = _load()
+    dt = env.devtools
+    dt.answers["Target.getTargets"] = {"targetInfos": [
+        {"targetId": PAGE_TARGET, "type": "page", "url": "chrome-error://chromewebdata/"}]}
+    asked: list[str] = []
+
+    def answer(expr: str) -> dict[str, Any]:
+        asked.append(expr)
+        return {"ready": "complete", "host": "chromewebdata", "path": "/", "elements": 40, "rows": 0, "canvases": 0,
+                "videos": 0, "frames": 0, "ids": ["main-frame-error"], "testids": [], "icons": [],
+                "roles": {"button": 1}, "labels": ["button: Reload"], "text": "This site can't be reached"}
+
+    dt.eval_value = answer
+    (tmp_path / "DevToolsActivePort").write_text(f"{dt.port}\n/devtools/browser/fake-id\n")
+    sk = await mod.skeleton(tmp_path)
+    assert asked == [mod.SKELETON] and sk["scheme"] == "chrome-error" and sk["pages"] == 1
+    assert dt.count("Input.dispatchMouseEvent") == 0  # it presses nothing
+    text = mod.render_skeleton(sk)
+    assert "address: chrome-error://chromewebdata/" in text and "list rows: 0" in text
+    assert "button: Reload" in text and "This site can't be reached" in text
+    sk["text"] = None  # a page with a list on it: its words are never printed
+    assert "not printed (there is a list on it)" in mod.render_skeleton(sk)
+
+
+def test_the_skeleton_script_leaves_lists_chats_and_numbers_out() -> None:
+    mod = _load()
+    js = mod.SKELETON
+    assert "el.closest(ROWS) || el.closest('#main')" in js  # no label from a list row or an open chat
+    assert r"/\d{5,}|@/" in js and "rows === 0" in js  # no phone numbers; the words only when there is no list
+    assert "data-id" not in js and "innerText" not in js and "textContent" not in js

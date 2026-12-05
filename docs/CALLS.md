@@ -164,6 +164,11 @@ LittleBot stops at the step that failed, leaves WhatsApp on the screen (covered)
   open, a call ringing, a call on). Everything LittleBot looks for is in one file,
   `littlebot/calls/page_scripts.py` (`SELECTORS`), so that is the only place to fix.
 
+* "WhatsApp didn't load": LittleBot saw neither the QR code nor the chat list within a minute. Leave the screen
+  up and run `.venv/bin/python scripts/check_whatsapp.py --page`. It prints what the page is made of (its address,
+  how far it loaded, its parts' ids and roles, WhatsApp's own button labels, and the words on it only when there is
+  no list on the page), with phone numbers left out. Look at it before you pass it on.
+
 ## What is not known until it is tried on the robot
 
 * Whether WhatsApp Web offers calls in the Pi's Chromium at all (it does in Chrome on a computer).
