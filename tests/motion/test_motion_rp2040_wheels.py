@@ -153,6 +153,43 @@ def test_wheels_and_servos_share_one_link(base):
     assert link.closed
 
 
+def test_following_a_face_leaves_out_the_tilt_v5_has_no_servo_for(base):
+    """Real servos: head_tilt (channel 3) is simulation only. A face high in the view must not start "turns" of it
+    (they can't move the camera, never end, and held up the pan), and the pan follows on its own."""
+    ctx = make_test_context(motion={**REAL_BASE, "settle_seconds": 0.0})
+    clock = ManualClock()
+
+    async def go() -> None:
+        c = MotionController(ctx, clock=clock,
+                             link_factory=lambda port: RP2040Link(port, opener=lambda _p: base.slave))
+        await c.start()
+        try:
+            ctx.settings.set(ARMED_KEY, True)
+            for _ in range(3):  # straight ahead, high in the view: nothing to do
+                assert c.look_at(0.5, 0.05) is True
+                clock.advance(0.5)
+                await asyncio.sleep(0.02)
+            st = c.status()
+            assert st["look"]["follows"] == 0 and st["moving"] is False
+            assert st["joints"]["head_tilt"]["angle"] == pytest.approx(90)
+            for _ in range(2):  # to one side and high: the pan turns, the tilt stays
+                assert c.look_at(0.8, 0.05) is True
+                clock.advance(0.5)
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.3)
+            st = c.status()
+            assert st["look"]["follows"] == 1
+            assert st["joints"]["head_tilt"]["target"] == pytest.approx(90)
+            assert st["joints"]["head"]["target"] != pytest.approx(st["joints"]["head"]["neutral"])
+        finally:
+            await c.stop()
+
+    try:
+        asyncio.run(go())
+    finally:
+        ctx.db.close()
+
+
 def test_controller_drives_servos_on_the_wheels_link(base):
     """The real thing end to end: create_drive opens the port, the servos use the same link, arming gates them."""
     ctx = make_test_context(motion={**REAL_BASE, "settle_seconds": 0.0})

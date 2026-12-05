@@ -20,8 +20,13 @@ def specs():
     return build_joint_specs(MotionConfig())
 
 
+# The timing and the mapping are tested with these plain numbers (a head with no gears), whatever the robot's
+# own defaults are; the defaults have their own test below.
+PLAIN = {"follow_after_seconds": 0.4, "gain": 0.8, "settle_seconds": 0.6, "speed": 0.5, "pan_gear_ratio": 1.0}
+
+
 def planner(**kw) -> LookPlanner:
-    return LookPlanner(LookSettings.from_config(LookConfig(**kw)))
+    return LookPlanner(LookSettings.from_config(LookConfig(**{**PLAIN, **kw})))
 
 
 def follow(p: LookPlanner, x, y, t, s, **kw):
@@ -127,10 +132,42 @@ def test_no_head_joints_means_no_plan():
     assert MIN_TURN_DEG > 0
 
 
+# ----------------------------------------------------------------- v5's geared head, and the robot's defaults
+def test_the_robots_defaults_follow_quickly_and_know_the_head_gears():
+    cfg = LookConfig()
+    assert (cfg.follow_after_seconds, cfg.settle_seconds, cfg.speed, cfg.gain) == (0.25, 0.4, 1.0, 0.85)
+    assert cfg.pan_gear_ratio == 1.5  # 36:24: the servo turns 1.5 degrees for one degree of the head
+    s = LookSettings.from_config(cfg)
+    assert (s.follow_after_seconds, s.settle_seconds, s.speed, s.pan_gear_ratio) == (0.25, 0.4, 1.0, 1.5)
+    assert LookSettings.from_config(LookConfig(pan_gear_ratio=float("nan"))).pan_gear_ratio == 1.0
+    assert LookSettings.from_config(LookConfig(pan_gear_ratio=99)).pan_gear_ratio == 4.0
+
+
+def test_a_geared_head_gets_the_servo_degrees_its_gears_need():
+    s = specs()
+    p = planner(pan_gear_ratio=1.5, gain=1.0)
+    follow(p, 0.7, 0.5, 0.0, s)
+    targets = follow(p, 0.7, 0.5, 0.5, s)
+    # 0.2 of a 70 degree view = 14 degrees of the HEAD = 21 of its servo: one turn faces the person
+    assert targets == {HEAD_PAN: pytest.approx(90 + 0.2 * 70 * 1.5)}
+    assert p.status()["off_centre"] == pytest.approx(0.2)  # still measured in the view, not in servo degrees
+
+
+def test_an_axis_only_joins_a_turn_when_the_target_is_off_centre_along_it():
+    """Someone standing still, high in the view and a little to one side: the head doesn't pan for that."""
+    s = specs()
+    p = planner()
+    follow(p, 0.55, 0.1, 0.0, s)
+    assert follow(p, 0.55, 0.1, 0.5, s) == {HEAD_TILT: pytest.approx(90 + 0.4 * 45 * 0.8)}  # pan: 0.05, left alone
+    p = planner()
+    follow(p, 0.6, 0.1, 0.0, s)
+    assert set(follow(p, 0.6, 0.1, 0.5, s)) == {HEAD_PAN, HEAD_TILT}  # 0.1 off along x too: both
+
+
 # ----------------------------------------------------------------- the controller
 async def test_controller_look_at_turns_the_head_after_the_dwell(make_controller):
     clock = ManualClock()
-    c = await make_controller(clock=clock, settle_seconds=0.0)
+    c = await make_controller(clock=clock, settle_seconds=0.0, look=PLAIN)
     assert c.look_at(0.85, 0.5) is True
     clock.advance(0.2)
     assert c.look_at(0.85, 0.5) is True

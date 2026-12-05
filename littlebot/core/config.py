@@ -1023,10 +1023,13 @@ class LookConfig(_Section):
     # Eyes lead, head follows: the eyes take small shifts at once; the head turns only when the target stays more
     # than follow_offset (0..0.5 of the view) off-centre for longer than follow_after_seconds.
     follow_offset: float = 0.15
-    follow_after_seconds: float = 0.4
-    gain: float = 0.8  # fraction of the offset the head turns per follow (< 1: no overshoot, converges in 2-3 steps)
-    settle_seconds: float = 0.6  # after a head turn, wait this long (the camera catches up) before judging again
-    speed: float = 0.5  # fraction of each head joint's max speed used by look_at moves
+    follow_after_seconds: float = 0.25
+    gain: float = 0.85  # fraction of the offset the head turns per follow (< 1: no overshoot)
+    settle_seconds: float = 0.4  # after a head turn, wait this long (the camera catches up) before judging again
+    speed: float = 1.0  # fraction of each head joint's max speed used by look_at moves
+    # Servo degrees for one degree of the head's pan. v5's head turns through 36:24 gears: 1.5. (1.0: the servo
+    # turns the head directly.) Without it every follow falls a third short and the head needs several turns.
+    pan_gear_ratio: float = 1.5
 
 
 class DriveConfig(_Section):

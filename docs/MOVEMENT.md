@@ -65,7 +65,7 @@ It understands both voice pipelines: the new assistant's `assistant.*` events an
 `ctx.motion.look_at(x, y)` takes the same coordinates as the face and vision (0..1, 0.5/0.5 = the
 centre, x toward the screen's right = the robot's left, y down). The eyes take every small shift at
 once; the head turns only when the target stays more than `follow_offset` (0.15 of the view) away for
-`follow_after_seconds` (0.4 s), and then turns `gain` (80 %) of the way, so it settles in two or three
+`follow_after_seconds` (0.25 s), and then turns `gain` (85 %) of the way, so it settles in one or two
 steps without overshooting. The camera sits in the head's top pod (`camera_on_head: true`), so the
 person drifts back to the middle of the picture as the head turns. On the desktop simulator
 (`config/simulation.yaml`) the camera does not turn with the drawn head, so there
@@ -140,8 +140,9 @@ unlocks my wheels on the dashboard").
 | `idle_motion_seconds` | `90` | a tiny idle shift about this often (0 = never) |
 | `look.camera_on_head` | `true` | camera in the head (x/y relative to where it points) or fixed to the body |
 | `look.fov_h_deg` / `fov_v_deg` | `70` / `45` | the camera's field of view |
-| `look.follow_offset` / `follow_after_seconds` | `0.15` / `0.4` | when the head follows |
-| `look.gain` / `settle_seconds` / `speed` | `0.8` / `0.6` / `0.5` | how far, how often, how fast |
+| `look.follow_offset` / `follow_after_seconds` | `0.15` / `0.25` | when the head follows |
+| `look.gain` / `settle_seconds` / `speed` | `0.85` / `0.4` / `1.0` | how far, how often, how fast (`speed`: share of the head's `max_speed_dps`) |
+| `look.pan_gear_ratio` | `1.5` | servo degrees for one degree of the head (v5's 36:24 head gears; `1.0` = no gears). Too low: the head needs several small turns to face someone and keeps shifting; too high: it overshoots |
 | `drive.enabled` | `false` | wheels off |
 | `drive.backend` | `mock` | `mock` or `rp2040` (v5's base; `config/pi.yaml`) |
 | `drive.port` | `/dev/ttyAMA0` | the base's UART (the servos share it) |

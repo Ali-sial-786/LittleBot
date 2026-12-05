@@ -8,3 +8,4 @@ motion:
   servo_output: "off"
   look:
     camera_on_head: false   # a laptop webcam (or the Simulator's pretend face) doesn't turn with the drawn head
+    pan_gear_ratio: 1.0     # the drawn head has no gears

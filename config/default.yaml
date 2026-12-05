@@ -287,10 +287,11 @@ motion:
     fov_h_deg: 70        # the camera's field of view
     fov_v_deg: 45
     follow_offset: 0.15  # the head turns when the target stays this far off-centre (0..0.5 of the view)...
-    follow_after_seconds: 0.4   # ...for this long
-    gain: 0.8            # how much of the offset one head turn takes
-    settle_seconds: 0.6
-    speed: 0.5           # fraction of each head joint's max speed
+    follow_after_seconds: 0.25  # ...for this long
+    gain: 0.85           # how much of the offset one head turn takes
+    settle_seconds: 0.4
+    speed: 1.0           # fraction of each head joint's max speed
+    pan_gear_ratio: 1.5  # servo degrees per head degree (v5's 36:24 head gears; 1.0 = no gears)
   drive:                 # the wheels (littlebot/motion/drive.py): the Drive card and the voice tools
     enabled: false       # commands are refused while false
     backend: mock        # mock | rp2040 (v5's base on the Pi's UART: needs physical_enabled + arming)

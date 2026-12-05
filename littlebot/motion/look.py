@@ -14,13 +14,21 @@ joints' normalised directions: ``head`` (pan) + = the robot's left, ``head_tilt`
   where the head points now, so the head turns *by* ``(x - 0.5) * fov_h_deg``.
 * otherwise x/y are absolute: the head turns *to* ``neutral + (x - 0.5) * fov_h_deg``.
 
+A geared head
+-------------
+x/y are angles of the HEAD; the joints are servo angles. Where the head turns through gears
+(v5: 36:24, so the head turns 2/3 as far as its servo), ``pan_gear_ratio`` is the servo
+degrees for one head degree (1.5): without it every turn falls a third short and the head
+needs two or three turns, each with its wait, to face someone.
+
 Eyes lead, head follows
 -----------------------
 The eyes (the face) follow every small shift at once; that is the caller's job. The head
 only moves when the target has stayed more than ``follow_offset`` (of the view) away from
 where the head points for longer than ``follow_after_seconds``, and then turns ``gain`` of
-the way (no overshoot; a camera on the head sees the person drift to the centre, so it
-converges in 2-3 steps). While the head moves, and for ``settle_seconds`` afterwards (the
+the way (no overshoot; a camera on the head sees the person drift to the centre). An axis
+joins a turn only when the target is off-centre along that axis itself (half of
+``follow_offset``): someone standing still but high in the view doesn't make the head pan. While the head moves, and for ``settle_seconds`` afterwards (the
 camera catching up), nothing is judged. Targets beyond the soft limits are clamped; a turn
 smaller than ``MIN_TURN_DEG`` is not worth a movement.
 """
@@ -54,10 +62,11 @@ class LookSettings:
     fov_h_deg: float = 70.0
     fov_v_deg: float = 45.0
     follow_offset: float = 0.15
-    follow_after_seconds: float = 0.4
-    gain: float = 0.8
-    settle_seconds: float = 0.6
-    speed: float = 0.5
+    follow_after_seconds: float = 0.25
+    gain: float = 0.85
+    settle_seconds: float = 0.4
+    speed: float = 1.0
+    pan_gear_ratio: float = 1.0
 
     @classmethod
     def from_config(cls, cfg: LookConfig | None) -> "LookSettings":
@@ -68,10 +77,11 @@ class LookSettings:
             fov_h_deg=_f(cfg.fov_h_deg, 70.0, 10.0, 180.0),
             fov_v_deg=_f(cfg.fov_v_deg, 45.0, 10.0, 180.0),
             follow_offset=_f(cfg.follow_offset, 0.15, 0.0, 0.5),
-            follow_after_seconds=_f(cfg.follow_after_seconds, 0.4, 0.0, 10.0),
-            gain=_f(cfg.gain, 0.8, 0.1, 1.0),
-            settle_seconds=_f(cfg.settle_seconds, 0.6, 0.0, 10.0),
-            speed=_f(cfg.speed, 0.5, 0.05, 1.0),
+            follow_after_seconds=_f(cfg.follow_after_seconds, 0.25, 0.0, 10.0),
+            gain=_f(cfg.gain, 0.85, 0.1, 1.0),
+            settle_seconds=_f(cfg.settle_seconds, 0.4, 0.0, 10.0),
+            speed=_f(cfg.speed, 1.0, 0.05, 1.0),
+            pan_gear_ratio=_f(cfg.pan_gear_ratio, 1.0, 0.25, 4.0),
         )
 
 
@@ -104,9 +114,11 @@ class LookPlanner:
         x = min(1.0, max(0.0, float(x)))
         y = min(1.0, max(0.0, float(y)))
         self.target, self.target_at = (x, y), now
-        axes: list[tuple[str, JointSpec, float, float, float]] = []  # name, spec, current angle, offset, fov
+        # name, spec, current angle, offset, the view in JOINT degrees (a geared head: more servo than head)
+        axes: list[tuple[str, JointSpec, float, float, float]] = []
         if pan is not None:
-            axes.append((HEAD_PAN, pan, pan.neutral if pan_angle is None else pan_angle, x - 0.5, self.s.fov_h_deg))
+            axes.append((HEAD_PAN, pan, pan.neutral if pan_angle is None else pan_angle, x - 0.5,
+                         self.s.fov_h_deg * self.s.pan_gear_ratio))
         if tilt is not None:
             axes.append((HEAD_TILT, tilt, tilt.neutral if tilt_angle is None else tilt_angle, 0.5 - y,
                          self.s.fov_v_deg))
@@ -128,7 +140,10 @@ class LookPlanner:
             goal = spec.soft_clamp(spec.toward(spec.neutral, current + self.s.gain * (wanted - current)))
             if abs(goal - angle) < MIN_TURN_DEG:
                 continue  # already there, or held at a soft limit: nothing to gain
-            error = max(error, abs(wanted - current) / fov)
+            off = abs(wanted - current) / fov
+            if off <= self.s.follow_offset / 2.0:
+                continue  # centred along this axis: it doesn't join a turn the other axis asks for
+            error = max(error, off)
             targets[name] = goal
         self.error = error
         if not targets or error <= self.s.follow_offset:

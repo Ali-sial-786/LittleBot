@@ -348,13 +348,17 @@ class MotionController(Service):
         if not (math.isfinite(fx) and math.isfinite(fy)):
             return False
         pan, tilt = self._specs.get(HEAD_PAN), self._specs.get(HEAD_TILT)
+        if self._physical:  # real servos: a joint with no servo (v5 has no tilt) can't turn the camera, so
+            real = set(self._servos.channels)  # following with it never ends and only holds the real one up
+            pan = pan if pan is not None and pan.channel in real else None
+            tilt = tilt if tilt is not None and tilt.channel in real else None
         if pan is None and tilt is None:
             return False
         prio = int(Priority.REACTIVE if priority is None else priority)
         with self._lock:
             if self._refusal() or self._lease_refusal(prio, owner) or self._loop is None:
                 return False
-            heads = [n for n in (HEAD_PAN, HEAD_TILT) if n in self._joints]
+            heads = [n for n, spec in ((HEAD_PAN, pan), (HEAD_TILT, tilt)) if spec is not None and n in self._joints]
             busy = any(self._joints[n].segment is not None or self._joints[n].job_id is not None for n in heads) or \
                 any(job.joints & frozenset(heads) for job in self._jobs)
             targets = self._look.update(
