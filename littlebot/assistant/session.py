@@ -112,6 +112,18 @@ CARRY_OVERLAP_S = 0.02  # the call keeps this much from before the wake word's c
 # (on the robot's clips, 2026-10-31, 0.1 s instead of 0.25 s ended turns another 0.1-0.4 s sooner).
 CARRY_PAUSE_S = 0.15
 CARRY_QUIET_RMS = 0.015  # a 20 ms frame quieter than this is a pause (the echo-cancelled microphone's floor: ~0.002)
+# ... when it is also near the quietest of what was sent (within CARRY_QUIET_OVER of its quietest tenth) and far under
+# the loudest (CARRY_QUIET_SHARE of it, 20 dB); what is under CARRY_QUIET_MIN (twice that floor) always is one. A
+# quiet voice is under CARRY_QUIET_RMS itself (a child across the room; the echo-cancelled microphone at a sixth of
+# the USB microphone's level, scripts/watch_mic.py, 2026-12-05): its words were cut out as pauses.
+CARRY_QUIET_OVER = 3.0
+CARRY_QUIET_SHARE = 0.1
+CARRY_QUIET_MIN = 0.004
+# The microphone is read from the moment the call audio has it; what it hears until speech-to-text is open (and what
+# was said with the wake word has gone first) waits here, in memory, at most this long (the call audio itself keeps
+# only the last second: with speech-to-text a second late, the start of their question was lost).
+HELD_MAX_S = 10.0
+CLIPPED = 0.99  # a sample this near full scale is clipped (the "assistant no turn:" log line counts them)
 # Told to stop (a stop intent, a stop word over the voice, the brain's end_conversation): this short sound, and
 # LittleBot goes to sleep at once instead of waiting idle for system.sleep_after_idle_minutes (the owner's ask,
 # 2026-11-03). The wake word still wakes it.
@@ -139,6 +151,45 @@ class SessionFailed(Exception):
     def __init__(self, kind: str, detail: str = "") -> None:
         super().__init__(detail or kind)
         self.kind = kind
+
+
+class _Sent:
+    """Sound that went to speech-to-text, as numbers only (never the sound): how much, how loud, how much of it
+    clipped. For the log line of a session that ended without a turn (``VoiceSession._log_no_turn``)."""
+
+    def __init__(self) -> None:
+        self.n = self.clipped = self.voice_n = 0
+        self.squares = 0.0
+        self.peak = 0.0
+
+    def add(self, y: np.ndarray) -> None:
+        n = len(y)
+        if not n:
+            return
+        self.n += n
+        self.squares += float(np.dot(y, y))
+        a = np.abs(y)
+        self.peak = max(self.peak, float(a.max()))
+        self.clipped += int(np.count_nonzero(a >= CLIPPED))
+        frame = STT_RATE // 50  # 20 ms: louder than a quiet room (VOICE_RMS) frame by frame
+        frames = n // frame
+        if frames:
+            rms = np.sqrt(np.mean(np.square(y[: frames * frame].reshape(frames, frame)), axis=1))
+            self.voice_n += int(np.count_nonzero(rms >= VOICE_RMS)) * frame
+        elif float(np.sqrt(np.mean(np.square(y)))) >= VOICE_RMS:
+            self.voice_n += n
+
+    @property
+    def seconds(self) -> float:
+        return self.n / float(STT_RATE)
+
+    @property
+    def rms(self) -> float:
+        return float(np.sqrt(self.squares / self.n)) if self.n else 0.0
+
+    @property
+    def clipped_pct(self) -> float:
+        return 100.0 * self.clipped / self.n if self.n else 0.0
 
 
 class VoiceSession:
@@ -217,6 +268,20 @@ class VoiceSession:
             if getattr(self.cfg, "first_speaker", True) else None
         self._partial = ""  # the words so far in the turn being heard
         self._busy_end_at: float | None = None  # their turn was ended by the floor (others still talking) then
+        # The microphone heard while speech-to-text can't take it yet (still opening, or opening again), 16 kHz
+        self._held_audio: list[np.ndarray] = []
+        self._held_n = 0
+        self._mic_goes = False  # what was said with the wake word went first: the microphone follows it
+        # Numbers for the log of a session that ends without a turn (_log_no_turn): never a word or a sound
+        self._sent_carry = _Sent()  # what was said with the wake word, as sent
+        self._sent_mic = _Sent()  # the microphone, as sent
+        self._seen: collections.Counter[str] = collections.Counter()  # speech-to-text's events, by kind
+        self._stt_errors: list[str] = []  # "assemblyai:closed"
+        self._listening_at: float | None = None
+        self._ended_at: float | None = None
+        self._frame_at: float | None = None  # the microphone's latest frame
+        self._gap_s = 0.0  # the longest wait for one
+        self._held_lost_s = 0.0  # more than HELD_MAX_S waiting: dropped
 
     # ------------------------------------------------------------ status
     def snapshot(self) -> dict[str, Any]:
@@ -233,6 +298,7 @@ class VoiceSession:
     def end(self, reason: str) -> None:
         if not self._ended.is_set():
             self.end_reason = self.end_reason or reason
+            self._ended_at = self._now()
             self._ended.set()
 
     @property
@@ -295,6 +361,9 @@ class VoiceSession:
             if not early:
                 await asyncio.to_thread(self.audio.open, self._loop)
                 t_audio = self._now()
+            # The microphone is read from now on: what it hears while speech-to-text is still opening waits in
+            # _to_stt (the call audio keeps only its last second) and goes after what was said with the wake word.
+            self._spawn(self._pump())
             self._log_devices()
             self._setup_barge_in()
             await stt_open
@@ -319,14 +388,20 @@ class VoiceSession:
                 # speech-to-text works through it at about real time: the pause after the wake phrase only delays it
                 short = _squeeze_quiet(both, rate, max(float(getattr(self.carry, "quiet_level", 0.0) or 0.0),
                                                        CARRY_QUIET_RMS))
-                await self.stt.feed(dsp.resample(short, rate, STT_RATE))
+                sent = dsp.resample(short, rate, STT_RATE)
+                self._sent_carry.add(sent)
+                await self.stt.feed(sent)
                 self._phrase_sent = len(phrase) > 0
                 log.info("assistant: %.1f s said with the wake word sent first (after %.1f s of the wake phrase; "
                          "%.1f s of pauses left out)", len(samples) / float(rate), len(phrase) / float(rate),
                          (len(both) - len(short)) / float(rate))
-        self._spawn(self._pump())
+        self._mic_goes = True  # the microphone follows it: first what waited (_to_stt), then as it is heard
         self._spawn(self._watch())
-        self.connect_ms = int((self._now() - t0) * 1000)
+        self._listening_at = self._now()
+        self.connect_ms = int((self._listening_at - t0) * 1000)
+        # The wait for their first words starts now, not at the wake word: after a slow start (the speaker busy,
+        # speech-to-text a few seconds late) little or nothing of it was left.
+        self._deadline = max(self._deadline, self._listening_at + self.cfg.first_words_seconds)
         self.detail = "Listening."
         audio_ms, lent_ms = ((t_audio - t0, t_lent - t_audio) if early else (t_audio - t_lent, t_lent - t0))
         log.info("assistant: listening %d ms after the wake word (speech-to-text: %s; call audio %d ms%s, devices lent "
@@ -416,6 +491,10 @@ class VoiceSession:
         res = StreamResampler(48000, STT_RATE)  # LiveAudio.read_frame: 20 ms at 48 kHz
         while not self._ended.is_set():
             frame = await self.audio.read_frame()
+            now = self._now()
+            if self._frame_at is not None:
+                self._gap_s = max(self._gap_s, now - self._frame_at)  # (for the log: a microphone that stuttered)
+            self._frame_at = now
             x = np.asarray(frame, dtype=np.float32)
             if frame.dtype == np.int16:
                 x = x / 32768.0
@@ -433,17 +512,38 @@ class VoiceSession:
             if len(y) and self.floor is not None:
                 self.floor.feed(y, self._now())
                 self._floor_turn_end()
-            if len(y) and self.stt is not None:
-                try:
-                    await self.stt.feed(y)
-                except Exception as e:  # noqa: BLE001 - the provider died: the next one takes over
-                    await self._stt_failed(str(getattr(e, "kind", "") or type(e).__name__))
+            if len(y):
+                await self._to_stt(y)
+
+    async def _to_stt(self, y: np.ndarray) -> None:
+        """The microphone (16 kHz) into speech-to-text. While it can't take it (still opening, what was said with
+        the wake word not sent yet, opening again after a failure) it waits here, HELD_MAX_S at most, and goes
+        first once it can: without its long pauses, like what was said with the wake word."""
+        stt = self.stt
+        if stt is None or not self._mic_goes:
+            self._held_audio.append(y)
+            self._held_n += len(y)
+            while self._held_n - len(self._held_audio[0]) >= HELD_MAX_S * STT_RATE:
+                gone = self._held_audio.pop(0)
+                self._held_n -= len(gone)
+                self._held_lost_s += len(gone) / float(STT_RATE)
+            return
+        if self._held_audio:
+            waited = np.concatenate(self._held_audio)
+            self._held_audio, self._held_n = [], 0
+            y = np.concatenate([_squeeze_quiet(waited, STT_RATE, CARRY_QUIET_RMS), y])
+        self._sent_mic.add(y)
+        try:
+            await stt.feed(y)
+        except Exception as e:  # noqa: BLE001 - the provider died: the next one takes over
+            await self._stt_failed(str(getattr(e, "kind", "") or type(e).__name__))
 
     async def _stt_failed(self, kind: str) -> None:
         if self._speculating():
             self._cut_answer(silence=True)  # its turn will never be confirmed now
         old, self.stt = self.stt, None
         self._failed_stt.append(self.stt_name)
+        self._stt_errors.append(f"{self.stt_name}:{kind}"[:40])
         log.warning("assistant: speech-to-text %s failed (%s); switching", self.stt_name, kind)
         if old is not None:
             with contextlib.suppress(Exception):
@@ -502,8 +602,14 @@ class VoiceSession:
 
     async def _on_event(self, event: STTEvent) -> None:
         audio = self.audio
+        said = bool(event.text.strip())
         if event.text and event.kind in ("partial", "eager_end_of_turn", "turn_resumed", "end_of_turn"):
             event = dataclasses.replace(event, text=_heard(event.text, phrase_first=self._phrase_sent))
+        if event.kind in ("partial", "end_of_turn"):  # counted for the log (_log_no_turn): never the words
+            words = bool(event.text.strip())
+            self._seen["wake_only" if said and not words else event.kind if words else f"empty_{event.kind}"] += 1
+        else:
+            self._seen[event.kind] += 1
         if event.kind == "start_of_turn":
             if self._hearing_since is None:
                 self._hearing_since = self._now()
@@ -1759,6 +1865,8 @@ class VoiceSession:
                 self._faces.close()
         self._heard_audio.clear()
         self._heard_n = 0
+        waiting_s = self._held_n / float(STT_RATE)  # (speech-to-text never took it)
+        self._held_audio, self._held_n = [], 0
         unsaid, self._unsaid = self._unsaid, []
         for text in unsaid:  # an announcement that came as it ended: the speaker says it now
             self.svc.speak_later(text)
@@ -1767,6 +1875,41 @@ class VoiceSession:
         self._publish(ev.SESSION, {"active": False, "reason": self.end_reason[:60]})
         log.info("assistant: session ended (%s) after %.1f s, %d turn(s)", self.end_reason,
                  self._now() - self._started, self.turns)
+        if self.turns == 0 and self._listening_at is not None:
+            self._log_no_turn(waiting_s)
+
+    def _log_no_turn(self, waiting_s: float) -> None:
+        """It listened and no turn came of it: one line that tells why from the log alone, in numbers and labels
+        only, never a word or a sound (docs/ASSISTANT.md, "It hears its name, then nothing").
+
+        The microphone as sent to speech-to-text (``mic_*``: seconds, loudest sample and RMS of full scale 1.0, the
+        share of clipped samples, seconds louder than a quiet room, how long before the end it was last that loud),
+        what was said with the wake word (``carry_*``), what was lost on the way (the gate shut on LittleBot's own
+        sound, frames not read in time, the longest wait for a frame, what speech-to-text never took), the events
+        speech-to-text gave the session, and its own counts (``stt_*``: ``UniversalStream.stats``)."""
+        end = self._ended_at if self._ended_at is not None else self._now()
+        listened_s = max(0.0, end - (self._listening_at if self._listening_at is not None else end))
+        mic, carry, seen, audio = self._sent_mic, self._sent_carry, self._seen, self.audio
+        quiet_ms = int(max(0.0, end - self._voice_at) * 1000) if self._voice_at is not None else -1
+        try:
+            gain = float(getattr(audio, "mic_gain", 1.0))
+            gated_s = float(getattr(audio, "frames_gated", 0)) * 0.02
+            lost_s = float(getattr(audio, "lost_s", 0.0)) + self._held_lost_s
+        except (TypeError, ValueError):
+            gain, gated_s, lost_s = 1.0, 0.0, self._held_lost_s
+        stats = getattr(self.stt, "stats", None)
+        numbers = _safe(stats) if callable(stats) else {"packets": getattr(self.stt, "packets", None)}
+        own = "".join(f" stt_{re.sub(r'[^a-z0-9_]', '', str(k))[:24]}={v if isinstance(v, int) else round(v, 1)}"
+                      for k, v in (numbers if isinstance(numbers, dict) else {}).items()
+                      if isinstance(v, (int, float)) and not isinstance(v, bool))
+        log.info("assistant no turn: stt=%s listened_s=%.1f carry_s=%.1f carry_peak=%.2f carry_rms=%.3f mic_s=%.1f "
+                 "mic_peak=%.2f mic_rms=%.3f clipped_pct=%.1f voice_s=%.1f quiet_ms=%d gain=%.1f gated_s=%.1f "
+                 "lost_ms=%d gap_ms=%d waiting_s=%.1f starts=%d partials=%d wake_only=%d ends=%d empty_ends=%d "
+                 "errors=%s%s", self.stt_name or "-", listened_s, carry.seconds, carry.peak,
+                 carry.rms, mic.seconds, mic.peak, mic.rms, mic.clipped_pct, mic.voice_n / float(STT_RATE), quiet_ms,
+                 gain, gated_s, int(lost_s * 1000), int(self._gap_s * 1000), waiting_s, seen["start_of_turn"],
+                 seen["partial"], seen["wake_only"], seen["end_of_turn"], seen["empty_end_of_turn"],
+                 ",".join(re.sub(r"[^A-Za-z0-9_:-]", "", e) for e in self._stt_errors) or "-", own)
 
     async def _stop_sound(self) -> None:
         """Told to stop: STOP_SOUND through the call's own speaker, before it closes (nothing else is said)."""
@@ -1853,12 +1996,15 @@ _WAKE_LEAD_SENT = re.compile(r"^\s*(?:(?:hey|hi|hay|hello|a|okay|ok)[\s,.!]+)?(?
 
 def _squeeze_quiet(x: np.ndarray, rate: int, level: float, keep_s: float = CARRY_PAUSE_S) -> np.ndarray:
     """``x`` with every pause (20 ms frames quieter than ``level``) longer than ``keep_s`` shortened to it; the
-    words are untouched."""
+    words are untouched, a quiet voice's too: a pause is also near the quietest of ``x`` (CARRY_QUIET_OVER) and
+    far under its loudest (CARRY_QUIET_SHARE); what is under CARRY_QUIET_MIN always is one."""
     n = max(1, rate // 50)
     frames = len(x) // n
     if frames == 0:
         return x
     rms = np.sqrt(np.mean(np.square(x[: frames * n].reshape(frames, n)), axis=1))
+    quietest, loudest = (float(v) for v in np.percentile(rms, (10, 95)))
+    level = min(level, max(CARRY_QUIET_MIN, min(CARRY_QUIET_OVER * quietest, CARRY_QUIET_SHARE * loudest)))
     keep = max(1, int(round(keep_s * 50)))
     out: list[np.ndarray] = []
     run = 0

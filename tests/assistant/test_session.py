@@ -660,6 +660,176 @@ def test_what_was_said_with_the_wake_word_goes_without_its_long_pauses() -> None
     assert np.array_equal(out[:4800], word) and np.array_equal(out[-4800:], word)
 
 
+def test_a_quiet_voice_said_with_the_wake_word_is_not_cut_out_as_a_pause() -> None:
+    # The echo-cancelled microphone was seen at a sixth of the USB microphone's level: a question at that level is
+    # under the fixed pause level (0.015) from its first word to its last, and all but 0.15 s of it was left out.
+    import numpy as np
+
+    from littlebot.assistant.session import CARRY_PAUSE_S, CARRY_QUIET_RMS, _squeeze_quiet
+
+    rng = np.random.default_rng(5)
+    phrase = (0.2 * rng.standard_normal(9600)).astype(np.float32)  # "...little bot", 0.6 s, loud
+    pause = (0.002 * rng.standard_normal(16000)).astype(np.float32)  # 1 s of the microphone's own floor
+    question = (0.008 * rng.standard_normal(16000)).astype(np.float32)  # 1 s, quiet
+    kept = 16000 + round(CARRY_PAUSE_S * 16000)
+    out = _squeeze_quiet(np.concatenate([phrase, pause, question]), 16000, CARRY_QUIET_RMS)
+    assert np.array_equal(out[-16000:], question)  # every word of it
+    assert abs(len(out) - (9600 + kept)) <= 320  # and the pause before it is still shortened
+    out = _squeeze_quiet(np.concatenate([question, pause, question]), 16000, CARRY_QUIET_RMS)  # nothing loud at all
+    assert np.array_equal(out[:16000], question) and np.array_equal(out[-16000:], question)
+    assert abs(len(out) - (16000 + kept)) <= 320
+    quiet_room = _squeeze_quiet(pause, 16000, CARRY_QUIET_RMS)  # nobody said anything: all of it a pause, as before
+    assert abs(len(quiet_room) - round(CARRY_PAUSE_S * 16000)) <= 320
+
+
+async def test_the_microphone_heard_while_speech_to_text_opens_is_not_lost() -> None:
+    # The call audio keeps only the last second it heard, and the session read it only once speech-to-text was
+    # open: when that took longer, the start of their question was gone. Now it is read from the hand-over on,
+    # waits in the session, and goes right after what was said with the wake word.
+    import numpy as np
+
+    from littlebot.audio.carry import SpeechCarry
+
+    svc, stt, _tts, audio = _service(Scripted(), follow_up_seconds=5)
+    reads = [0]
+
+    async def talking() -> Any:
+        await asyncio.sleep(0.005)
+        reads[0] += 1
+        return np.full(960, 16384, dtype=np.int16)  # 20 ms at half of full scale
+
+    audio.read_frame = talking
+    connected = asyncio.Event()
+    fed: list[Any] = []
+    opened = stt.open
+
+    async def slow_open(on_event: Any) -> Any:
+        await connected.wait()
+        stream = await opened(on_event)
+        feed = stream.feed
+
+        async def keep(samples: Any) -> None:
+            fed.append(np.array(samples, dtype=np.float32))
+            await feed(samples)
+
+        stream.feed = keep
+        return stream
+
+    stt.open = slow_open
+    carry = SpeechCarry(16000, phrase="hey little bot")
+    carry.add(np.full(1600, 0.1, dtype=np.float32))
+    carry.seal("test")
+    await svc.start()
+    await svc.start_session(carry=carry)
+    await _wait(lambda: reads[0] >= 60)  # 1.2 s of the microphone, more than the call audio would have kept
+    assert stt.stream is None and not fed
+    before = reads[0]
+    connected.set()
+    await _wait(lambda: len(fed) >= 2)
+    assert len(fed[0]) == 1600 and abs(float(fed[0].mean()) - 0.1) < 1e-3  # what was said with the wake word first
+    assert len(fed[1]) >= before * 300 and float(fed[1][-320:].mean()) > 0.45  # then all the microphone heard since
+    await svc.stop_session("test")
+
+
+async def test_the_wait_for_their_first_words_starts_when_it_listens() -> None:
+    # It was counted from the wake word: when the start took long (the speaker busy, speech-to-text a few seconds
+    # late), the session ended with "no words after the wake word" the moment it began to listen.
+    svc, stt, _, _ = _service(Scripted(), first_words_seconds=2.0)
+    clock = [0.0]
+    svc.now = lambda: clock[0]
+    connected = asyncio.Event()
+    opened = stt.open
+
+    async def slow_open(on_event: Any) -> Any:
+        await connected.wait()
+        return await opened(on_event)
+
+    stt.open = slow_open
+    await svc.start()
+    await svc.start_session()
+    await asyncio.sleep(0.05)
+    clock[0] = 5.0  # speech-to-text opened 5 s after the wake word
+    connected.set()
+    await _wait(lambda: stt.stream is not None)
+    await asyncio.sleep(0.3)
+    assert svc.status()["active"]
+    clock[0] = 6.5
+    await asyncio.sleep(0.3)
+    assert svc.status()["active"]  # 1.5 s of listening: still waiting for them
+    clock[0] = 7.5
+    await _wait(lambda: not svc.status()["active"])
+    assert svc.last_call["ended_reason"] == "no words after the wake word"
+
+
+async def test_a_session_without_a_turn_says_why_in_numbers_only(caplog: Any) -> None:
+    # "It heard its name, then nothing": the log alone must tell a silent microphone from a clipped one, sound that
+    # never reached speech-to-text from speech-to-text hearing nothing in it, and words that never became a turn.
+    import numpy as np
+
+    from littlebot.audio.carry import SpeechCarry
+
+    svc, stt, _tts, audio = _service(Scripted(), follow_up_seconds=5)
+
+    async def clipped() -> Any:
+        await asyncio.sleep(0.005)
+        return np.full(960, 32767, dtype=np.int16)
+
+    audio.read_frame = clipped
+    audio.frames_gated, audio.lost_s, audio.mic_gain = 5, 0.25, 2.0  # (as the call audio counts them)
+    carry = SpeechCarry(16000, phrase="hey little bot")
+    carry.keep_phrase([np.full(8000, 0.2, dtype=np.float32)])
+    carry.add(np.full(1600, 0.1, dtype=np.float32))
+    carry.seal("test")
+    await svc.start()
+    with caplog.at_level(logging.INFO, logger="littlebot.assistant"):
+        await svc.start_session(carry=carry)
+        await _wait(lambda: stt.stream is not None and stt.stream.fed >= 9600 + 16000)
+        stt.say("Hey, little bot.")  # only the wake phrase came back: nothing to answer
+        stt.event("start_of_turn")
+        stt.event("partial", "Xylophone secret")  # words that never became a turn
+        stt.event("error")
+        await _wait(lambda: any("failed" in r.getMessage() for r in caplog.records))
+        await svc.stop_session("test")
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("assistant no turn:"))
+    got = dict(part.split("=", 1) for part in line.removeprefix("assistant no turn: ").split())
+    assert got["stt"] == "fake-stt" and got["errors"] == "fake-stt:error"
+    assert float(got["carry_s"]) == 0.6 and float(got["carry_peak"]) == 0.2 and 0.18 < float(got["carry_rms"]) < 0.2
+    assert float(got["mic_s"]) >= 1.0 and float(got["mic_peak"]) == 1.0 and float(got["mic_rms"]) > 0.98
+    assert float(got["clipped_pct"]) > 99 and float(got["voice_s"]) >= 1.0 and 0 <= int(got["quiet_ms"]) < 500
+    assert (got["gain"], got["gated_s"], got["lost_ms"]) == ("2.0", "0.1", "250")
+    assert (got["starts"], got["partials"], got["wake_only"], got["ends"], got["empty_ends"]) == ("2", "1", "2", "0", "0")
+    assert "ylophone" not in caplog.text and "ittle bot" not in line  # numbers and labels, never what was heard
+    # a session with a turn has its own lines: this one isn't written
+    caplog.clear()
+    stt.stream = None
+    with caplog.at_level(logging.INFO, logger="littlebot.assistant"):
+        await svc.start_session()
+        await _wait(lambda: stt.stream is not None)
+        stt.say("thanks")
+        await _wait(lambda: not svc.status()["active"])
+    assert "session ended" in caplog.text and "assistant no turn:" not in caplog.text
+
+
+def test_the_call_audio_counts_the_microphone_nobody_read_in_time() -> None:
+    # It keeps one second: when the session falls further behind (a busy event loop) the oldest sound goes. The
+    # "assistant no turn:" line says how much (lost_ms).
+    import numpy as np
+
+    from littlebot.chatgpt.live_audio import LiveAudio
+
+    audio = LiveAudio(mic=None, speaker=None, volume=lambda: 0.5)
+    assert audio.mic_gain == 1.0
+    block = np.zeros((960, 1), dtype=np.int16)  # 20 ms at 48 kHz
+    for _ in range(50):
+        audio._record_cb(block, 960, None, None)
+    assert audio.lost_s == 0.0
+    for _ in range(10):
+        audio._record_cb(block, 960, None, None)
+    assert abs(audio.lost_s - 0.2) < 1e-6
+    audio.flush_input()  # the wake word's hand-over: what was dropped before it was not wanted
+    assert audio.lost_s == 0.0
+
+
 async def test_typed_chat_uses_the_same_brain() -> None:
     svc, _, _, _ = _service(Scripted(["Paris is the capital of France."]))
     out = await svc.handle_text("capital of france?")

@@ -512,7 +512,8 @@ class AssistantConfig(_Section):
     # After an answer LittleBot keeps listening this long for a follow-up (no wake word needed), then the
     # session ends. 0: one question per wake word.
     follow_up_seconds: float = Field(default=8.0, ge=0.0, le=60.0)
-    first_words_seconds: float = Field(default=7.0, ge=2.0, le=30.0)  # after the wake word, wait this long for words
+    # after the wake word, wait this long for words (from when it starts to listen)
+    first_words_seconds: float = Field(default=7.0, ge=2.0, le=30.0)
     session_minutes: float = Field(default=20.0, ge=1.0, le=240.0)
     history_turns: int = Field(default=12, ge=0, le=60)  # earlier exchanges sent with each question
     history_minutes: float = Field(default=15.0, ge=0.0, le=240.0)  # kept in memory (RAM only) between sessions

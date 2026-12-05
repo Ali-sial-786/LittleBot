@@ -434,6 +434,9 @@ class LiveAudio:
         # For the call's "still on" log line (littlebot/chatgpt/live.py, LiveCall._pulse): counts only, never sound.
         self.frames_in = self.frames_gated = self.frames_out = 0  # mic frames sent (of them silenced), voice frames
         self.peak_in = 0.0  # the loudest mic block since the last line
+        # Seconds of microphone dropped unread: whoever reads the frames fell more than a second behind (a busy
+        # event loop). A count only; the assistant's "no turn" log line says it.
+        self.lost_s = 0.0
         self.open_retry_s = open_retry_s
         self._opened_at: float | None = None
         self.mic_at: float | None = None  # the latest block from the microphone (PortAudio's thread sets it)
@@ -732,7 +735,16 @@ class LiveAudio:
                 keep = list(self._in)[-max(1, math.ceil(keep_s / per)):]
             self._in.clear()
             self._in.extend(keep)
+            self.lost_s = 0.0  # (what was dropped before this was not wanted either)
         self._pcm = np.zeros(0, dtype=np.int16)
+
+    @property
+    def mic_gain(self) -> float:
+        """The gain the microphone's samples are multiplied by before they are sent (audio.input_gain, 0-4)."""
+        try:
+            return max(0.0, min(4.0, float(self._mic_gain())))
+        except (TypeError, ValueError):
+            return 1.0
 
     def input_behind_s(self) -> float:
         """How far behind the microphone the call reads: audio heard but not sent yet (seconds, for the log)."""
@@ -744,6 +756,8 @@ class LiveAudio:
         block = np.array(indata[:, 0], dtype=np.int16, copy=True)
         self.mic_at = self._now()
         with self._lock:
+            if len(self._in) == self._in.maxlen:  # nobody read it in time: the oldest block goes
+                self.lost_s += len(self._in[0]) / float(self.mic_rate or RATE)
             self._in.append(block)
         loop, ev = self._loop, self._in_event
         if loop is not None and ev is not None:
@@ -768,7 +782,7 @@ class LiveAudio:
 
         while len(self._pcm) < FRAME:
             block = await self._next_block()
-            gain = max(0.0, min(4.0, float(self._mic_gain())))
+            gain = self.mic_gain
             if gain != 1.0:
                 block = np.clip(block.astype(np.float32) * gain, -32768, 32767).astype(np.int16)
             self.mic_level = float(np.sqrt(np.mean((block.astype(np.float32) / 32768.0) ** 2))) if len(block) else 0.0
@@ -780,6 +794,7 @@ class LiveAudio:
             self._pcm = np.concatenate([self._pcm, block.astype(np.int16)])
         out, self._pcm = self._pcm[:FRAME], self._pcm[FRAME:]
         if len(self._pcm) > RATE // 5:  # never let the microphone lag behind
+            self.lost_s += (len(self._pcm) - FRAME) / float(RATE)
             self._pcm = self._pcm[-FRAME:]
         self.frames_in += 1
         self.peak_in = max(self.peak_in, self.mic_level)

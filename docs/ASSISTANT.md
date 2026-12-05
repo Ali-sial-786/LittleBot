@@ -260,6 +260,56 @@ assistant turn: by=brain stt=deepgram first_text_ms=480 first_audio_ms=690 total
 ssh alisial3@littlebot.local "grep -a assistant.turn ~/LittleBot/data/logs/littlebot.log | tail -20"
 ```
 
+### It hears its name, then nothing
+
+A session that listened and ended without a turn (`session ended (no words after the wake word) ... 0 turn(s)`)
+logs one more line. Numbers and labels only, never a word or a sound:
+
+```
+assistant no turn: stt=assemblyai listened_s=6.4 carry_s=0.9 carry_peak=0.31 carry_rms=0.041 mic_s=6.5 mic_peak=1.00 mic_rms=0.212 clipped_pct=3.1 voice_s=5.2 quiet_ms=180 gain=1.0 gated_s=0.0 lost_ms=0 gap_ms=40 waiting_s=0.0 starts=0 partials=0 wake_only=0 ends=0 empty_ends=0 errors=- stt_packets=74 stt_messages=2 stt_begin=1 stt_speech_started=0 stt_turn_messages=0 stt_with_words=0 stt_turn_ends=0 stt_errors=0 stt_heard_s=7.4
+```
+
+```
+ssh alisial3@littlebot.local "grep -a 'assistant no turn' ~/LittleBot/data/logs/littlebot.log | tail -5"
+```
+
+Levels are of full scale (1.0). A quiet room is about 0.002, a voice near the robot 0.05 to 0.3.
+
+| Field | Meaning |
+|---|---|
+| `listened_s` | how long it listened |
+| `carry_s`, `carry_peak`, `carry_rms` | what was said with the wake word, as sent first: seconds, loudest sample, level |
+| `mic_s` | seconds of microphone sent to speech-to-text. It should be about `listened_s` |
+| `mic_peak`, `mic_rms` | the loudest sample and the level of all of it |
+| `clipped_pct` | share of its samples at full scale |
+| `voice_s` | seconds louder than a quiet room (0.01) |
+| `quiet_ms` | how long before the end it was last that loud (-1: never) |
+| `gain` | `audio.input_gain` (the microphone is multiplied by it) |
+| `gated_s` | microphone silenced because LittleBot's own sound was playing |
+| `lost_ms`, `gap_ms` | microphone dropped because it was not read in time; the longest wait for a frame (20 ms is normal) |
+| `waiting_s` | microphone that speech-to-text never took (it was not open) |
+| `starts`, `partials`, `ends` | what speech-to-text told the session: turns started, words so far, turns ended with words |
+| `wake_only`, `empty_ends` | events whose words were only "Hey LittleBot"; turns ended with no words |
+| `errors` | speech-to-text failures in the session (`assemblyai:closed`), or `-` |
+| `stt_*` | AssemblyAI's own counts: audio packets sent (100 ms each), messages back, `Begin`, `SpeechStarted`, `Turn` messages, those with words, those that ended a turn, errors, and the seconds of audio it says it got |
+
+How to read it:
+
+| What you see | What happened |
+|---|---|
+| `mic_s` far under `listened_s`, or `lost_ms` / `gap_ms` / `waiting_s` large | the sound did not reach speech-to-text: the robot was too busy to read the microphone, or the microphone stalled |
+| `mic_rms` under 0.003 and `voice_s` near 0 | the microphone was silent: nobody spoke, or it is muted or dead (`gated_s` large: LittleBot's own sound shut it) |
+| `voice_s` above 0 but `mic_rms` under 0.01 | very quiet: far away, or the echo canceller holds the microphone down |
+| `mic_peak=1.00` and `clipped_pct` above 1 | clipped: the microphone (or `gain`) is too loud, or a loud noise is on it |
+| `voice_s` near `mic_s` with nobody talking | a steady noise at the microphone (a motor, a fan) |
+| `stt_packets` fits `mic_s`, `stt_speech_started=0`, `stt_turn_messages=0` | speech-to-text got the sound and heard no speech in it |
+| `stt_begin=0` | AssemblyAI never started its session |
+| `partials` above 0, `ends=0` | words came but the turn never ended |
+| `stt_with_words` above `partials` + `ends` + `wake_only` | the words came only as it closed: you were still talking when it gave up. Raise `first_words_seconds` |
+| `wake_only` above 0 and nothing else | it heard "Hey LittleBot" and nothing after it |
+| `quiet_ms` small | something was still loud when it ended |
+| `errors` not `-` | speech-to-text failed; the warning lines above it say how |
+
 ## Settings (`assistant:` in config/local.yaml, `littlebot/core/config.py` AssistantConfig)
 
 | Key | Default | Meaning |
@@ -273,6 +323,7 @@ ssh alisial3@littlebot.local "grep -a assistant.turn ~/LittleBot/data/logs/littl
 | `cartesia_concurrency` | `1` | Cartesia requests open at once (the free plan allows 2: one is kept spare for a sentence just cut off). The next sentence is made while one plays, so there's no gap |
 | `pronunciations` | `{Genghis: Jenghis}` | words the voice says wrong, respelled for it (whole words, any case); add your own, e.g. a name |
 | `follow_up_seconds` | `8` | listening after an answer without the wake word (0: one question per wake word) |
+| `first_words_seconds` | `7` | after the wake word it waits this long for your first words, counted from when it starts to listen |
 | `deep_model` | `claude-sonnet-5-5` | think_harder's model (null: off) |
 | `max_requests_per_day` | `1000` | the brain's daily brake (answers and backup cards); 0 = no cap |
 | `barge_in` | `true` | talk over LittleBot to interrupt it |
@@ -301,6 +352,7 @@ Change one with `scripts/set_config.py`, e.g.
 | `assistant: no voice for a sentence (...)` | every voice failed for one sentence (it was skipped) |
 | `assistant: the brain failed (timeout)` | no answer in time: LittleBot says sorry; check the internet |
 | `assistant: no speech-to-text is available; GPT-Live answers instead` | no key, no OpenAI key and no Vosk model |
+| `assistant: session ended (no words after the wake word) ... 0 turn(s)` although you spoke | read the `assistant no turn:` line after it (above, "It hears its name, then nothing") |
 | `assistant: worrying words heard (category=...)` | the parents were alerted on the dashboard; the brain was told it may be an emergency |
 | `assistant: removed personal info before thinking: phone,email` | what kinds were taken out before the cloud (never the words) |
 | `assistant: the brain was not asked (too_young)` | the child is under `ai.min_age_months_for_cloud` |
