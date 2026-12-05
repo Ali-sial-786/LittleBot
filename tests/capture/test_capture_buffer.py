@@ -246,7 +246,7 @@ def test_the_command_writes_ten_second_ts_pieces_at_720p30(tmp_path: Path) -> No
 
 async def test_it_runs_once_the_camera_delivers_and_says_so(env: Any) -> None:
     e = await env()  # no battery monitor: mains power
-    assert await e.buf.tick() == "no_frames" and OWNER in e.vision.sinks and e.vision.fps[OWNER] == 30
+    assert await e.buf.tick() == "no_frames" and OWNER in e.vision.sinks and e.vision.fps[OWNER] == 15
     assert e.procs == [] and e.svc.buffering is False
     await e.runs(1)
     assert e.svc.buffering is True and e.topics(BUFFERING) == [{"active": True, "sound": False}]
@@ -605,7 +605,7 @@ def test_the_settings_validator() -> None:
         with pytest.raises(ValueError):
             ctx.settings.set(SETTING, "maybe")
         assert ctx.config.capture.buffer_enabled is False  # (tests opt in)
-        assert ctx.config.capture.buffer_minutes == 3 and ctx.config.capture.buffer_fps == 30
+        assert ctx.config.capture.buffer_minutes == 3 and ctx.config.capture.buffer_fps == 15
         assert ctx.config.capture.buffer_dir.startswith("/dev/shm/")
     finally:
         ctx.db.close()

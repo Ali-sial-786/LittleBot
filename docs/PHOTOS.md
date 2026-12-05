@@ -63,7 +63,7 @@ video") and can be sent to a phone. It isn't put on the screen by itself (a new 
 
 **What it keeps, and where**
 
-* 1280x720 at 30 pictures a second, H.264 with AAC sound, in pieces of about 10 seconds (MPEG-TS, which join
+* 960x540 at 15 pictures a second, H.264 with AAC sound, in pieces of about 10 seconds (MPEG-TS, which join
   without re-encoding), in `/dev/shm/littlebot-buffer`. That folder is **RAM** (tmpfs): never the SD card, gone at
   a power cut or a reboot. LittleBot refuses a `buffer_dir` that isn't a RAM disk.
 * A piece older than 3 minutes is deleted as new ones arrive. The folder is emptied when LittleBot starts, stops
@@ -84,13 +84,16 @@ video") and can be sent to a phone. It isn't put on the screen by itself (a new 
 * While a YouTube video plays (the camera is paused) and whenever the camera sends no pictures, it pauses, and
   resumes by itself.
 * **Asleep**, LittleBot keeps recording as long as the camera keeps sending pictures (it does: the camera stays
-  at 30 pictures a second for the buffer). If fewer than 2 a second arrive for 3 seconds, it pauses.
+  at 15 pictures a second for the buffer). If fewer than 2 a second arrive for 3 seconds, it pauses.
 * STOP ALL doesn't stop it. Offline mode makes no difference: nothing is uploaded.
 
 **What it costs** (estimates, **to be measured on the robot**)
 
-* CPU: about **one of the Pi 5's four cores** for the encoder (libx264 `veryfast`, 720p30, two threads), all the
-  time it records. The camera also stays at 30 pictures a second instead of dropping to the face detector's 6 (or
+* CPU: at the first settings (720p at 30 pictures a second) the encoder took about **one of the Pi 5's four
+  cores** (measured on the robot, 2026-12-05: ffmpeg at 89 %, the Pi at 67 °C). The fan then ran loud enough,
+  next to the microphone, that LittleBot only heard a voice from close up whenever the charger was in. So the
+  buffer now records 960x540 at 15 pictures a second, about a quarter of that work (an estimate, **to be measured
+  on the robot**). The camera also stays at 15 pictures a second instead of dropping to the face detector's 6 (or
   1.5 asleep), which costs some more. On the battery this shortens the running time: that is why Automatic
   only records while plugged in.
 * RAM: about **60 to 100 MB** for 3 minutes of pieces, plus about 100 MB for ffmpeg itself.
@@ -201,7 +204,7 @@ In `config/local.yaml` under `capture:` (defaults in `config/default.yaml`):
 | `buffer_minutes` | `3` | how much it keeps (0.5 to 10) |
 | `buffer_dir` | `/dev/shm/littlebot-buffer` | where the pieces live. Must be a RAM disk (tmpfs) |
 | `buffer_segment_seconds` | `10` | the length of a piece |
-| `buffer_width` / `buffer_fps` | `1280` / `30` | 720p at 30 pictures a second |
+| `buffer_width` / `buffer_fps` | `960` / `15` | 960x540 at 15 pictures a second. Kept light on purpose: it runs whenever the charger is in, and at `1280` / `30` it took a whole core, the Pi's fan ran loud next to the microphone and LittleBot only heard a voice from close up. Raise them in `config/local.yaml` (`capture:`) if you want sharper, smoother clips and the fan stays quiet |
 | `buffer_max_mb` | `256` | the most RAM the pieces may take |
 
 The parent's choice is the setting `capture.always_recording` (`auto`, `on` or `off`), not a config key.
