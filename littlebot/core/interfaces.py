@@ -260,6 +260,10 @@ class MotionAPI(Protocol):
 
     def cancel(self) -> None: ...
 
+    def relax(self, why: str = "asked to") -> None:
+        """Servos limp (no pulses) as soon as nothing moves; the next movement re-energises them where they were."""
+        ...
+
     def emergency_stop(self, source: str = "unknown") -> None:
         """Immediately halt all motion and de-energise outputs. Latched until reset."""
 

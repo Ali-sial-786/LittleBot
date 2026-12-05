@@ -509,6 +509,44 @@ async def test_release_when_idle_sends_off_and_primes_again(make_controller, mak
     assert link.servo_lines(1)[0][1] == pytest.approx(60.0)  # the firmware jumps to the first target: where it was
 
 
+async def test_relax_makes_the_servos_limp_now_and_the_next_move_starts_where_they_were(make_controller, make_ctx,
+                                                                                      caplog):
+    link = FakeLink()
+    ctx = real_ctx(make_ctx, settle_seconds=0.0)
+    c = await make_controller(ctx, link_factory=lambda port: link)
+    ctx.settings.set(ARMED_KEY, True)
+    assert await c.move_joint("left_arm", 60) is True
+    await asyncio.sleep(0.1)
+    assert link.lines[-1] != "OFF"  # it holds its place (release_when_idle_seconds is 0)
+    with caplog.at_level("INFO", logger="littlebot.motion"):
+        c.relax("LittleBot is listening")
+        await asyncio.sleep(0.1)
+    assert link.lines[-1] == "OFF" and "servos released (LittleBot is listening)" in caplog.text
+    j = c.status()["joints"]["left_arm"]
+    assert j["energised"] is False and j["known"] is True
+    link.lines.clear()
+    c.relax("again")  # limp already: nothing more is sent
+    await asyncio.sleep(0.05)
+    assert link.lines == []
+    assert await c.move_joint("left_arm", 70) is True
+    assert link.servo_lines(1)[0][1] == pytest.approx(60.0)  # re-energised where it was left
+
+
+async def test_relax_during_a_movement_waits_for_it_to_finish(make_controller, make_ctx):
+    link = FakeLink()
+    ctx = real_ctx(make_ctx, settle_seconds=0.0)
+    c = await make_controller(ctx, link_factory=lambda port: link)
+    ctx.settings.set(ARMED_KEY, True)
+    task = asyncio.create_task(c.move_joint("left_arm", 100))
+    await run_until(lambda: len(link.servo_lines(1)) >= 2)
+    c.relax("LittleBot is listening")
+    assert "OFF" not in link.lines  # not cut off mid-way
+    assert await task is True
+    await run_until(lambda: link.lines[-1] == "OFF")
+    assert link.servo_lines(1)[-1][1] == pytest.approx(100.0)  # it got there first ...
+    assert link.lines.count("OFF") == 1  # ... and only then went limp, once
+
+
 async def test_link_failure_latches_estop_off_the_loop(make_controller, make_ctx):
     link = FakeLink()
     ctx = real_ctx(make_ctx)

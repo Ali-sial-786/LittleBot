@@ -195,6 +195,9 @@ class FakeMotion(_Recorder):
         self._rec("neutral")
         return not self.estop
 
+    def relax(self, why: str = "asked to") -> None:
+        self._rec("relax", why)
+
     def cancel(self) -> None:
         self._rec("cancel")
 

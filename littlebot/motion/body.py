@@ -43,6 +43,7 @@ Rules
   microphone, so while LittleBot listens for the person's words (from the wake word until their turn has been
   heard) they start nothing: no gesture, no head-follow turn, no return to rest. A gesture of ours under way is
   stopped smoothly; the joints go back to rest once the person has been heard. The eyes and the face nods go on.
+  The servos also go limp for the spell (``MotionController.relax``): one that only holds its place still hums.
   Simulated servos make no noise and keep the whole act. One log line per listening spell says what was held back.
 * Quiet while LittleBot sleeps, plays a video / an activity, shows an error or runs a game.
 * No motion (``ctx.motion`` None): the motion parts cost nothing (no calls, no tasks).
@@ -455,6 +456,13 @@ class BodyLanguage:
                 self._cancel_tasks()
                 self._rest_owed = True
                 self._held.append(STOPPED)
+            if self._quiet():
+                # Still isn't silent: a servo that holds its place hums and puts noise on the supply, enough to
+                # drown a voice from across the room. So they go limp (the arms hang at rest, the head's gears
+                # hold it); the first movement after listening re-energises them where they were.
+                relax = getattr(self.ctx.motion, "relax", None)
+                if callable(relax):
+                    relax("LittleBot is listening")
             return
         held, self._held = self._held, []
         if held:  # one line per listening spell, and only when something was held back

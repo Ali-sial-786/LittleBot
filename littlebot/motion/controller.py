@@ -188,6 +188,7 @@ class MotionController(Service):
         self._gesture_job: _Job | None = None
         self._lease: Lease | None = None
         self._look = LookPlanner(LookSettings.from_config(self.cfg.look))
+        self._relax_why: str | None = None  # relax() asked while something moved: released at the next idle
         # Gate 1: the wheels open the base's link; the servos use it when servo_output is rp2040.
         self._drive: Drive = self._make_drive()
         self._servos: ServoOutput = SimulatedServos()
@@ -1051,7 +1052,40 @@ class MotionController(Service):
                 j.segment = MinJerkSegment(start=start, end=target, t0=now, duration=duration)
         job.phase, job.phase_end = "move", now + duration
 
+    def relax(self, why: str = "asked to") -> None:
+        """Let the servos go limp as soon as nothing is moving (at once when nothing is): no more pulses, so no
+        hum and no electrical noise from holding. They stay where they are (the arms hang at rest, the head's gears
+        hold it); the next movement re-energises them at the angle they were left at. Thread-safe.
+
+        Body language asks for this while LittleBot listens: holding servos a few centimetres from the microphone
+        drown a voice from across the room."""
+        self._dispatch(self._relax, str(why))
+
+    def _relax(self, why: str) -> None:
+        with self._lock:
+            if self._has_work():
+                self._relax_why = why  # a movement is finishing: released when it has (_on_idle)
+                return
+        self._release_now(why)
+
+    def _release_now(self, why: str) -> None:
+        self._relax_why = None
+        with self._lock:
+            if self._has_work():
+                return
+            live = [j for j in self._joints.values() if j.energised]
+            for j in live:
+                j.energised = False  # still `known`: next move re-energises at the same angle
+                j.forget_output()
+        if not live:
+            return
+        self._cancel_release_timer()
+        self._all_off_now()
+        self.log.info("servos released (%s)", why)
+
     def _on_idle(self) -> None:
+        if self._relax_why is not None:
+            self._release_now(self._relax_why)
         secs = float(self.cfg.release_when_idle_seconds)
         if secs > 0 and self._loop is not None and self._release_handle is None:
             if any(j.energised for j in self._joints.values()):

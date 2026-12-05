@@ -75,6 +75,10 @@ someone's words, **real servos start no movement**:
 * **A gesture of its own that is under way** when listening starts (the end of an answer, you talking over it) is
   stopped where it is, smoothly (the controller brakes it in well under half a second). The joints go back to rest
   once you have been heard. A head turn that already started finishes (it takes about half a second).
+* **The servos go limp** for the spell (no pulses: `MotionController.relax`, the log says `servos released
+  (LittleBot is listening)`). A servo that only holds its place still draws current and can hum; limp, it is
+  silent. The arms hang at rest and the head's gears hold it where it is; the first movement afterwards
+  re-energises them where they were left.
 * **Still there:** the eyes look at the person and follow them, the face's nods and glances. While LittleBot thinks
   and speaks it moves as before.
 * **Only real servos that would move.** Simulated servos make no noise, so the simulator and the dashboard's

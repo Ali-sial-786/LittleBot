@@ -508,6 +508,43 @@ async def real_rig(rig, **motion_cfg: Any):
     return ctx, body, clock
 
 
+RELAX = (("LittleBot is listening",), {})
+
+
+def moves(ctx) -> list[Any]:
+    """What the motion was asked to MOVE (going limp for the listening is not a movement)."""
+    return [c for c in ctx.motion.calls if c[0] != "relax"]
+
+
+async def test_real_servos_go_limp_for_each_listening_spell(rig):
+    """A servo that only holds its place still hums next to the microphone: limp while LittleBot listens."""
+    ctx, body, clock = await real_rig(rig)
+    publish(ctx, "assistant.session", {"active": True})
+    publish(ctx, "assistant.phase", {"phase": "listening"})
+    publish(ctx, "assistant.phase", {"phase": "hearing"})  # the same spell: asked once
+    await settle()
+    assert ctx.motion.called("relax") == [RELAX]
+    publish(ctx, "assistant.heard", {"words": 3, "ms": 900})
+    publish(ctx, "assistant.phase", {"phase": "thinking"})
+    publish(ctx, "assistant.phase", {"phase": "speaking"})
+    await settle()
+    assert ctx.motion.called("relax") == [RELAX]  # thinking and speaking: it moves as usual
+    publish(ctx, "assistant.phase", {"phase": "listening"})  # the follow-up listening: again
+    await settle()
+    assert ctx.motion.called("relax") == [RELAX, RELAX]
+
+
+async def test_simulated_servos_and_the_setting_off_are_not_made_limp(rig):
+    ctx, body, clock = await rig()  # simulated servos: no noise to stop
+    publish(ctx, "assistant.phase", {"phase": "listening"})
+    await settle()
+    assert ctx.motion.called("relax") == []
+    ctx, body, clock = await real_rig(rig, quiet_while_listening=False)
+    publish(ctx, "assistant.phase", {"phase": "listening"})
+    await settle()
+    assert ctx.motion.called("relax") == []
+
+
 def quiet_lines(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if QUIET_LOG in r.getMessage()]
 
@@ -528,7 +565,7 @@ async def test_real_servos_start_nothing_while_listening(rig, caplog):
         publish(ctx, "assistant.phase", {"phase": "hearing"})
         publish(ctx, "screen.card_shown", {"kind": "weather"})
         await settle()
-        assert ctx.motion.calls == []  # no perk_up, no head follow, no pointing
+        assert moves(ctx) == []  # no perk_up, no head follow, no pointing
         assert face_calls(ctx, "look_at") == [((0.8, 0.4), {"hold": 1.5})]  # the eyes did look at them
         assert quiet_lines(caplog) == []  # one line, when the listening is over
         publish(ctx, "assistant.heard", {"words": 4, "ms": 1500})
@@ -554,7 +591,7 @@ async def test_real_servos_keep_still_for_the_older_listening_state(rig):
     publish(ctx, Topics.VISION_FACES, face_event(0.9, 0.5))
     publish(ctx, "screen.card_shown", {"kind": "x"})
     await settle()
-    assert ctx.motion.calls == [] and len(face_calls(ctx, "look_at")) == 1
+    assert moves(ctx) == [] and len(face_calls(ctx, "look_at")) == 1
     ctx.state.transition(RobotState.THINKING, "live")  # no assistant.heard in this pipeline: the state says it
     await settle()
     assert gestures(ctx) == ["look_up_think"]
@@ -624,7 +661,7 @@ async def test_cut_in_the_return_to_rest_waits_until_they_were_heard(rig):
     publish(ctx, "assistant.phase", {"phase": "hearing"})  # they talk over LittleBot ...
     publish(ctx, "assistant.interrupted", {})  # ... and their words confirmed it
     await settle()
-    assert ctx.motion.calls == []  # they are talking: no neutral pose now
+    assert moves(ctx) == []  # they are talking: no neutral pose now
     assert len(face_calls(ctx, "look_at")) >= 2  # the eyes look at them
     publish(ctx, "assistant.heard", {"words": 2, "ms": 700})
     publish(ctx, "assistant.phase", {"phase": "thinking"})
@@ -647,12 +684,12 @@ async def test_early_thinking_is_still_listening_until_their_turn_was_heard(rig)
     publish(ctx, "assistant.phase", {"phase": "thinking"})  # early: no assistant.heard yet
     await settle()
     assert body.mode == "thinking" and body.status()["listening"] is True
-    assert ctx.motion.calls == [] and len(face_calls(ctx, "look_at")) == 2  # the thinking glance is on the face
+    assert moves(ctx) == [] and len(face_calls(ctx, "look_at")) == 2  # the thinking glance is on the face
     publish(ctx, "assistant.phase", {"phase": "hearing"})  # they went on talking
     clock.advance(2.0)
     publish(ctx, "assistant.phase", {"phase": "thinking"})  # probably done again
     await settle()
-    assert ctx.motion.calls == []
+    assert moves(ctx) == []
     publish(ctx, "assistant.heard", {"words": 9, "ms": 4000})  # their turn ended with those words
     await settle()
     assert gestures(ctx) == ["look_up_think"] and body.status()["listening"] is False
