@@ -4,7 +4,7 @@
 // * Drive: hold an arrow (or W A S D / the arrow keys): the page re-sends the command every 250 ms and the robot
 //   stops by itself within a second when it stops coming (a closed tab, a lost Wi-Fi, a locked phone). Letting go
 //   sends Stop at once. Quick moves drive a set distance or turn a set angle.
-// * Arms & head: hold a button to move a joint slowly (re-sent every 300 ms the same way; letting go stops it where
+// * Arms & head: hold a button to move a joint (re-sent every 300 ms the same way; letting go stops it where
 //   it is), a neutral pose, and a few gestures. Until the servos are wired (motion.servo_output: rp2040) they move
 //   in the simulation only.
 
@@ -131,7 +131,7 @@ export function drivePanel(app) {
     h('div', { class: 'card-head' }, h('h2', {}, icon('wave'), 'Arms & head'), armsBadge),
     armsNote,
     jointRows,
-    h('p', { class: 'muted small', text: 'Hold a button to move slowly; let go to stop.' }),
+    h('p', { class: 'muted small', text: 'Hold a button to move; let go to stop.' }),
     h('div', { class: 'btn-row mt-2' },
       button('Neutral pose', { kind: 'soft', iconName: 'refresh', onClick: () => { releaseJoint(); app.act(() => post('/motion/neutral')); } })),
     h('h3', { class: 'mt-2', text: 'Gestures' }), gestureRow);

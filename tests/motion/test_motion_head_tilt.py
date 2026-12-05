@@ -33,7 +33,7 @@ def test_default_head_has_pan_and_tilt_with_own_limits():
     assert tilt.max_angle - tilt.min_angle <= 40  # a small, safe nodding range
     assert tilt.positive_toward == "max" and tilt.speed_limit == 60 and tilt.accel_limit == 200
     assert len({s.channel for s in specs.values()}) == len(specs)
-    assert pan.speed_limit == 60
+    assert pan.speed_limit == 120
 
 
 def test_soft_limits_sit_inside_the_hard_ones():

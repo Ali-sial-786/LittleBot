@@ -167,8 +167,8 @@ def test_controller_drives_servos_on_the_wheels_link(base):
             ctx.settings.set(ARMED_KEY, True)
             assert await c.move_joint("left_arm", 60) is True
             await asyncio.sleep(0.3)  # the last target is written off the loop, the fake base reads it in a thread
-            assert base.wait_for("S 1 ") == "S 1 60.0 90"
-            assert base.lines.index("S 1 20.0 90") < base.lines.index("S 1 60.0 90")  # primed at neutral first
+            assert base.wait_for("S 1 ") == "S 1 60.0 150"
+            assert base.lines.index("S 1 20.0 150") < base.lines.index("S 1 60.0 150")  # primed at neutral first
             c.emergency_stop("test")
             assert base.wait_for("OFF") == "OFF"
         finally:

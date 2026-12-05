@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/motion", tags=["motion"])
 
 SERVO_HINT = ("Simulated: the arms and head aren't wired yet. Once they are, set motion.servo_output: rp2040 in "
               "config/local.yaml and restart LittleBot.")
-HOLD_SPEED_DPS = 30.0  # hold-to-move: a slow, steady turn
+HOLD_SPEED_DPS = 90.0  # hold-to-move: brisk but easy to stop where you want (each joint's own top speed still caps it)
 HOLD_TIMEOUT_S = 1.0  # ... that stops by itself when the page stops re-sending (a dropped phone, a lost Wi-Fi)
 HOLD_TASK = "motion-hold"
 
@@ -128,7 +128,7 @@ async def neutral(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
 
 
 async def _hold(dash: DashState, motion: Any, joint: str, target: float, token: object) -> None:
-    """One hold-to-move: a slow move toward the joint's limit, cancelled (it stops smoothly where it is) when the
+    """One hold-to-move: a steady move toward the joint's limit, cancelled (it stops smoothly where it is) when the
     page lets go or stops re-sending for HOLD_TIMEOUT_S."""
     hold = dash.motion_hold
     move = asyncio.ensure_future(motion.move_joint(joint, target, speed_dps=HOLD_SPEED_DPS))

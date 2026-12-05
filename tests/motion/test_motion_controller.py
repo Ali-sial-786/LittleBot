@@ -462,9 +462,9 @@ async def test_real_servos_stay_limp_until_armed_then_send_s_lines(make_controll
     assert c.status()["armed"] is True and c.refusal() is None
     assert await c.move_joint("right_arm", 100) is True
     right = link.servo_lines(2)
-    assert right[0] == (2, 20.0, 90.0)  # primed at its neutral (inverted: 180 - 160), the joint's speed
+    assert right[0] == (2, 20.0, 150.0)  # primed at its neutral (inverted: 180 - 160), the joint's speed
     await run_until(lambda: link.servo_lines(2)[-1][1] == pytest.approx(80.0))  # 180 - 100 (written off the loop)
-    assert all(dps == 90.0 for _n, _deg, dps in right)
+    assert all(dps == 150.0 for _n, _deg, dps in right)
     # head_tilt has no servo on v5: a nod moves it in the simulation only
     before = len(link.lines)
     assert await c.run_gesture("nod") is True

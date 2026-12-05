@@ -996,10 +996,14 @@ def _default_servos() -> dict[str, ServoChannelConfig]:
     # (nod up / down). A robot without one of them lists the others only (motion.servos replaces this whole map).
     # v5 has servos 0..2 only: head_tilt (channel 3) nods in the simulation and on the face, never on a servo.
     return {
-        "head": ServoChannelConfig(channel=0, neutral=90, min_angle=50, max_angle=130, max_speed_dps=60),
-        "left_arm": ServoChannelConfig(channel=1, neutral=20, min_angle=10, max_angle=150, max_speed_dps=90),
-        "right_arm": ServoChannelConfig(channel=2, neutral=160, min_angle=30, max_angle=170, max_speed_dps=90, inverted=True,
-                                        positive_toward="min"),
+        # Speeds are servo degrees a second (v5's head turns 2/3 as fast as its servo: 36:24 gears). The angles are
+        # only a start: scripts/servo_setup.py measures a robot's own and writes them to config/local.yaml.
+        "head": ServoChannelConfig(channel=0, neutral=90, min_angle=50, max_angle=130, max_speed_dps=120,
+                                   max_accel_dps2=400),
+        "left_arm": ServoChannelConfig(channel=1, neutral=20, min_angle=10, max_angle=150, max_speed_dps=150,
+                                       max_accel_dps2=400),
+        "right_arm": ServoChannelConfig(channel=2, neutral=160, min_angle=30, max_angle=170, max_speed_dps=150,
+                                        max_accel_dps2=400, inverted=True, positive_toward="min"),
         "head_tilt": ServoChannelConfig(channel=3, neutral=90, min_angle=70, max_angle=110, max_speed_dps=60,
                                         max_accel_dps2=200),
     }

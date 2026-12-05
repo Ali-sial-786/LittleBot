@@ -125,6 +125,10 @@ stopped (`systemctl --user stop littlebot`): `scripts/base_test.py` needs the po
 3. Find each joint's safe range **slowly**: from the firmware's USB shell (Thonny) or `base_test.py`, send
    `S <n> <deg> 30` a few degrees at a time and stop **5-10 degrees before** any contact, binding, cable strain or
    mechanical stop. `OFF` makes them limp at any point.
+   **Easier: `.venv/bin/python scripts/servo_setup.py`** does steps 3 and 4 for you. It wiggles each servo, asks
+   which part moved (so swapped arm wires don't matter), has you move the head to straight ahead and to each end,
+   and each arm to down and to up, and writes `motion.servos` to `config/local.yaml` (the old file is kept as
+   `local.yaml.bak`). The head turns through 36:24 gears, the other way and 2/3 as far as its servo.
 4. Write those ranges into `motion.servos` in `config/local.yaml` (`min_angle`, `max_angle`, `neutral`, `inverted`,
    `positive_toward`; the list replaces the built-in one, so list every joint, `head_tilt` included if you want it in
    the simulation). As a second fence, set the firmware's own limits too (`SET s1_min 10`, ..., `SAVE`): the base

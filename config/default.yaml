@@ -268,10 +268,12 @@ motion:
   # servo number (0 head, 1 left arm, 2 right arm). If you override `servos` here you must list
   # ALL the joints your robot has (leave out one that is not fitted, e.g. head_tilt):
   # servos:
-  #   head:      {channel: 0, neutral: 90,  min_angle: 50, max_angle: 130, max_speed_dps: 60}
-  #   left_arm:  {channel: 1, neutral: 20,  min_angle: 10, max_angle: 150, max_speed_dps: 90}
-  #   right_arm: {channel: 2, neutral: 160, min_angle: 30, max_angle: 170, max_speed_dps: 90,
+  #   head:      {channel: 0, neutral: 90,  min_angle: 50, max_angle: 130, max_speed_dps: 120}
+  #   left_arm:  {channel: 1, neutral: 20,  min_angle: 10, max_angle: 150, max_speed_dps: 150}
+  #   right_arm: {channel: 2, neutral: 160, min_angle: 30, max_angle: 170, max_speed_dps: 150,
   #               inverted: true, positive_toward: min}
+  # scripts/servo_setup.py measures your robot's own angles and writes this list for you (v5: do run it, the
+  # horns' fitting and the mirrored arm servos make the built-in angles a guess).
   #   head_tilt: {channel: 3, neutral: 90,  min_angle: 70, max_angle: 110, max_speed_dps: 60}
   # (each joint also takes max_accel_dps2 and soft_margin_deg: see docs/MOVEMENT.md; the pulse widths
   # and the last word on each servo's limits live in the base's firmware: us_min/us_max, s0_min..s2_max)
