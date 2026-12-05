@@ -106,6 +106,7 @@ def test_the_cover_is_on_unless_a_grown_up_switched_it_off() -> None:
     ({"phase": "starting"}, "Opening WhatsApp…"),
     ({"phase": "loading", "name": "Dad"}, "Opening WhatsApp…"),
     ({"phase": "linking", "name": "Dad"}, "Scan this with your phone"),
+    ({"phase": "syncing", "name": "Dad"}, "WhatsApp is getting your chats…"),
     ({"phase": "ready", "name": "Dad"}, "Calling Dad…"),
     ({"phase": "ready", "answer": True}, "Waiting for the call…"),
     ({"phase": "ready"}, "WhatsApp is ready"),

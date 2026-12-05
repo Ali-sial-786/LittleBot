@@ -49,6 +49,7 @@ from littlebot.calls import policy  # noqa: E402
 # What each state of the page should find (the rest is expected to say "no" there).
 EXPECTED = {
     "the QR page": ("qr",),
+    "WhatsApp's own \"Loading your chats\" page": ("syncing",),
     "the chat list": ("chat_list", "search_box"),
     "a chat open": ("chat_header", "video_call", "voice_call"),
     "a call ringing": ("accept_call", "decline_call", "call_container"),
@@ -219,7 +220,8 @@ def _clean(value: dict[str, Any]) -> dict[str, Any]:
     container = value.get("container") if isinstance(value.get("container"), int) else -1
     return {
         "keys": {k: [bool(x) for x in (keys.get(k) or [])][:len(scripts.SELECTORS[k])] for k in scripts.SELECTORS},
-        "linked": bool(value.get("linked")), "qr": bool(value.get("qr")), "call": call, "container": int(container),
+        "linked": bool(value.get("linked")), "qr": bool(value.get("qr")), "syncing": bool(value.get("syncing")),
+        "call": call, "container": int(container),
         "videos": int(value.get("videos") or 0), "cover": bool(value.get("cover")),
         "covered": bool(value.get("covered")), "holes": int(value.get("holes") or 0),
     }
@@ -231,6 +233,7 @@ def render(report: dict[str, Any]) -> str:
     out.append(f"cover in place: {yes_no(report['cover'])}   hiding the page: {yes_no(report['covered'])}   "
                f"holes in it: {report['holes']}")
     out.append(f"linked (chat list found): {yes_no(report['linked'])}   QR page: {yes_no(report['qr'])}   "
+               f"still loading its chats: {yes_no(report.get('syncing'))}   "
                f"call: {report['call']}   live video pictures: {report['videos']}")
     c = report["container"]
     out.append("call box: " + (f"call_container #{c} matched" if c >= 0 else "none recognised (during a call the "

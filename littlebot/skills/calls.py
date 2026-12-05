@@ -107,6 +107,9 @@ class Calls(Skill):
             return "WhatsApp: a call is ringing on your screen (open_whatsapp with answer answers it)."
         if st.get("state") == "linking":
             return "WhatsApp: its QR code is on your screen, waiting to be scanned with the phone."
+        if st.get("state") == "syncing":
+            return ("WhatsApp: open on your screen, still downloading its chats (minutes the first time); "
+                    "calls work once that is done.")
         return "WhatsApp: open on your screen."
 
     def hearing_words(self) -> list[str]:

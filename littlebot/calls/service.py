@@ -158,6 +158,7 @@ ERRORS = {
 # A step that didn't work: what the cover and the voice say ({name}: the said name on the parent's list).
 PROBLEMS = {
     "load": "WhatsApp didn't load.",
+    "sync": "WhatsApp is still getting your chats. Try again in a few minutes.",
     "search": "I couldn't find WhatsApp's search box.",
     "contact": "I couldn't find {name} in WhatsApp.",
     "chat": "I couldn't open {name}'s chat.",
@@ -183,7 +184,7 @@ class _Session:
     id: int
     source: str
     started: float
-    state: str = "starting"  # starting | loading | linking | ready
+    state: str = "starting"  # starting | loading | linking | syncing | ready
     call: str = "none"  # none | incoming | in_call
     contact: tuple[str, str] | None = None  # (the said name, the name in WhatsApp) to call once it is ready
     kind: str = "video"  # video | voice
@@ -813,6 +814,13 @@ class CallsService(Service):
             s.state = "ready"
         elif st.get("qr"):
             s.state = "linking"
+        elif st.get("syncing"):
+            s.state = "syncing"
+        if s.state == "syncing" and not s.problem:  # linked, its chats still downloading: that isn't "nobody using it"
+            if now - s.started < float(self.cfg.sync_timeout_seconds):
+                s.idle_since = now
+            else:
+                self._problem(s, "sync")
         if s.state == was:
             if s.state == "loading" and not s.problem and now - s.started >= float(self.cfg.load_timeout_seconds):
                 self._problem(s, "load")
@@ -824,9 +832,14 @@ class CallsService(Service):
             if not s.told_link:
                 s.told_link = True
                 self._say(LINK_SAY)
+        elif s.state == "syncing":
+            log.info("calls: WhatsApp is linked and getting its chats (%.0f s after it was opened; it can take minutes "
+                     "the first time)", now - s.started)
+            if s.problem == PROBLEMS["load"]:
+                s.problem = ""
         elif s.state == "ready":
             log.info("calls: WhatsApp is linked and ready (%.0f s after it was opened)", now - s.started)
-            if s.problem == PROBLEMS["load"]:
+            if s.problem in (PROBLEMS["load"], PROBLEMS["sync"]):
                 s.problem = ""
             if s.contact is not None and s.call == "none":
                 self._begin_call(s)
@@ -1237,7 +1250,7 @@ class CallsService(Service):
             idle = None if s.call != "none" or s.placing else round(
                 max(0.0, float(self.cfg.idle_seconds) - (now - s.idle_since)), 1)
             out.update({"active": True, "state": s.state, "call": s.call, "source": s.source,
-                        "linked": True if s.state == "ready" else False if s.state == "linking" else None,
+                        "linked": True if s.state in ("ready", "syncing") else False if s.state == "linking" else None,
                         "calling": s.contact[0] if s.contact is not None else None, "problem": s.problem,
                         "seconds": round(max(0.0, now - s.started), 1), "closes_in": idle,
                         "camera_lent": s.camera})

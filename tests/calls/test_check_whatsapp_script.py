@@ -27,7 +27,7 @@ def _load() -> Any:
 def _answer(**more: Any) -> dict[str, Any]:
     keys = {k: [False] * len(v) for k, v in scripts.SELECTORS.items()}
     keys["chat_list"][0] = keys["search_box"][3] = keys["end_call"][1] = True
-    return {"keys": keys, "linked": True, "qr": False, "call": "in_call", "container": 2, "videos": 2, "cover": True,
+    return {"keys": keys, "linked": True, "qr": False, "syncing": False, "call": "in_call", "container": 2, "videos": 2, "cover": True,
             "covered": True, "holes": 1, **more}
 
 
@@ -41,7 +41,7 @@ async def test_it_reports_keys_and_yes_no_only(env: Any, tmp_path: Path) -> None
     dt.eval_value = lambda expr: _answer(title="Ali Khan", text="a secret message", call="in_call")
     (tmp_path / "DevToolsActivePort").write_text(f"{dt.port}\n/devtools/browser/fake-id\n")
     report = await mod.check(tmp_path)
-    assert set(report) == {"keys", "linked", "qr", "call", "container", "videos", "cover", "covered", "holes"}
+    assert set(report) == {"keys", "linked", "qr", "syncing", "call", "container", "videos", "cover", "covered", "holes"}
     assert report["cover"] is True and report["covered"] is True and report["holes"] == 1
     assert report["container"] == 2 and report["call"] == "in_call"
     assert set(report["keys"]) == set(scripts.SELECTORS)

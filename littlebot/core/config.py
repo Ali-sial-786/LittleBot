@@ -858,6 +858,9 @@ class CallsConfig(_Section):
     start_timeout_seconds: float = Field(default=30.0, ge=2.0, le=180.0)  # Chromium's DevTools must answer by then
     # WhatsApp must have shown its QR code or its chats by then, else LittleBot says it didn't load.
     load_timeout_seconds: float = Field(default=60.0, ge=5.0, le=600.0)
+    # Linked, and WhatsApp's own "Loading your chats" page is up: LittleBot waits this long for the chats (the first
+    # download after the QR code was scanned takes minutes on the Pi) before it says to try again later.
+    sync_timeout_seconds: float = Field(default=900.0, ge=30.0, le=3600.0)
     zoom: float = Field(default=1.0, ge=0.5, le=2.0)  # the page drawn this much bigger (smaller: more fits)
     kiosk: bool | None = None  # full screen; None = on the robot (Raspberry Pi) only, a 1024x600 window elsewhere
     # Who can be called: the name as it is said -> the name as it appears in WhatsApp. The dashboard's list

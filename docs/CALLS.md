@@ -142,7 +142,7 @@ gets it: video calls are refused and LittleBot offers a voice call instead.
 | Where | What |
 |---|---|
 | Dashboard, Assistant page, WhatsApp calls | Allow WhatsApp calls (`calls.enabled`); Hide my chats on the robot (`calls.hide_chats`, on); Who can be called (`calls.contacts`); Open / Close; Sign out of WhatsApp on the robot |
-| `config/local.yaml`, `calls:` | `enabled`, `profile_dir` (`whatsapp-profile`, under `data/`), `min_free_mb` (700), `min_free_mb_running` (200), `idle_seconds` (120), `off_screen_seconds` (10), `window_match` (`whatsapp`), `load_timeout_seconds` (60), `zoom` (1.0), `contacts` |
+| `config/local.yaml`, `calls:` | `enabled`, `profile_dir` (`whatsapp-profile`, under `data/`), `min_free_mb` (700), `min_free_mb_running` (200), `idle_seconds` (120), `off_screen_seconds` (10), `window_match` (`whatsapp`), `load_timeout_seconds` (60), `sync_timeout_seconds` (900), `zoom` (1.0), `contacts` |
 
 ## When a step stops working
 
@@ -168,6 +168,11 @@ LittleBot stops at the step that failed, leaves WhatsApp on the screen (covered)
   up and run `.venv/bin/python scripts/check_whatsapp.py --page`. It prints what the page is made of (its address,
   how far it loaded, its parts' ids and roles, WhatsApp's own button labels, and the words on it only when there is
   no list on the page), with phone numbers left out. Look at it before you pass it on.
+
+* "WhatsApp is getting your chats…": the phone has linked it and WhatsApp's own "Loading your chats" page is up
+  (its messages are downloading). The first time after the QR code was scanned this takes several minutes on the
+  Pi. LittleBot waits for it (up to `sync_timeout_seconds`, 15 minutes) and doesn't close WhatsApp as unused
+  meanwhile; a call that was asked for is placed when the chats are there. Keep the phone online and leave it open.
 
 ## What is not known until it is tried on the robot
 

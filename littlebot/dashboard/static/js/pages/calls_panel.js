@@ -53,6 +53,7 @@ export function callsPanel(app) {
     else if (data.call === 'incoming') { title = 'A call is ringing'; text = 'Tap Answer on LittleBot’s screen, or say “Hey LittleBot, answer”.'; }
     else if (data.problem) { title = 'Something didn’t work'; text = data.problem; }
     else if (data.state === 'linking') { title = 'Not linked yet'; text = 'The QR code is on LittleBot’s screen. On your phone: WhatsApp → Settings → Linked devices → Link a device, and scan it.'; }
+    else if (data.state === 'syncing') { title = 'Getting your chats…'; text = 'WhatsApp is linked and is downloading its chats on LittleBot’s screen. The first time takes a few minutes; leave it open.'; }
     else if (data.state !== 'ready') { title = 'Opening…'; text = 'WhatsApp is loading on LittleBot’s screen.'; }
     else if (data.calling) { title = `Calling ${data.calling}…`; }
     else if (data.closes_in != null) { text = `Linked. It closes in ${Math.round(data.closes_in)} s if nobody uses it.`; }

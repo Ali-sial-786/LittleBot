@@ -199,6 +199,55 @@ async def test_whatsapp_that_never_loads_says_so(env: Any) -> None:
     assert env.calls.active
 
 
+async def _pass_time(env: Any, seconds: float, step: float = 60.0) -> None:
+    """The clock moves on in steps, WhatsApp's page looked at in between (as on the robot, where it is looked at
+    several times a second)."""
+    left = float(seconds)
+    while left > 0 and env.calls.active and not env.calls.status()["problem"]:
+        env.clock.advance(min(step, left))
+        left -= step
+        idle = float(env.ctx.config.calls.idle_seconds)
+        await env.until(lambda: not env.calls.active or env.calls.status()["problem"]
+                        or (env.calls.status()["closes_in"] or 0) > idle - 1)
+
+
+async def test_linked_and_still_getting_its_chats_waits_instead_of_giving_up(env: Any,
+                                                                             caplog: pytest.LogCaptureFixture) -> None:
+    """WhatsApp's own "Loading your chats" page (minutes, the first time): not "didn't load", and not idle."""
+    caplog.set_level(logging.INFO, logger="littlebot.calls")
+    cfg = env.ctx.config.calls
+    env.page.linked, env.page.syncing = False, True
+    await env.open(contact="Dad")
+    await env.until(lambda: env.calls.status()["state"] == "syncing")
+    assert env.calls.status()["linked"] is True
+    await env.until(lambda: env.page.cover_states and env.page.cover_states[-1]["title"] == scripts.SYNC_TITLE)
+    await _pass_time(env, cfg.load_timeout_seconds + cfg.idle_seconds + 60)  # well past both waits
+    st = env.calls.status()
+    assert env.calls.active and st["state"] == "syncing" and st["problem"] == ""
+    assert env.page.clicks == [] and env.words() == []
+    assert "calls: WhatsApp is linked and getting its chats" in caplog.text
+    env.page.linked = True  # the chats are there
+    await env.until(lambda: env.page.call == "in_call")  # ... and the call that was asked for is placed
+
+
+async def test_a_load_that_turns_out_to_be_the_chats_downloading_takes_the_problem_back(env: Any) -> None:
+    env.page.linked = False
+    await env.open()
+    env.clock.advance(env.ctx.config.calls.load_timeout_seconds + 1)
+    await env.until(lambda: env.calls.status()["problem"] == PROBLEMS["load"])
+    env.page.syncing = True
+    await env.until(lambda: env.calls.status()["state"] == "syncing" and env.calls.status()["problem"] == "")
+
+
+async def test_chats_that_never_come_say_to_try_later(env: Any) -> None:
+    env.page.linked, env.page.syncing = False, True
+    await env.open()
+    await env.until(lambda: env.calls.status()["state"] == "syncing")
+    await _pass_time(env, env.ctx.config.calls.sync_timeout_seconds + 1)
+    assert env.calls.status()["problem"] == PROBLEMS["sync"]
+    assert env.calls.active
+
+
 # ---------------------------------------------------------------- placing a call
 async def test_video_call_a_contact(env: Any, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="littlebot.calls")

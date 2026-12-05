@@ -47,6 +47,7 @@ class FakePage:
     def __init__(self) -> None:
         self.linked = True
         self.qr = False
+        self.syncing = False  # WhatsApp's own "Loading your chats" page (linked, the chat list not there yet)
         self.has = {"search_box", "video_call", "voice_call"}
         self.chats = {"Ali Khan"}
         self.opened: str | None = None  # the chat that is open
@@ -83,6 +84,7 @@ class FakePage:
             ask, self.ask = self.ask, None
             pts = self.points()
             return {"keys": {k: 0 for k in pts}, "points": pts, "linked": self.linked, "qr": self.qr and not self.linked,
+                    "syncing": self.syncing and not self.linked and not self.qr,
                     "call": self.call, "container": -1, "videos": 0, "cover": self.cover, "covered": self.cover,
                     "holes": 0, "ask": ask}
         if "exact.push" in expr:

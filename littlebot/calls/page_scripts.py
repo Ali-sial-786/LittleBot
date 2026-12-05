@@ -61,6 +61,14 @@ SELECTORS: dict[str, tuple[str, ...]] = {
         '[role="grid"][aria-rowcount]',
         "#side",
     ),
+    # WhatsApp's own "Loading your chats" page: linked already, its messages are still downloading (minutes, the
+    # first time after the QR code was scanned)
+    "syncing": (
+        '[data-testid="wa-web-loading-screen"]',
+        '[data-testid*="loading-screen"]',
+        "#app progress",
+        '#app [role="progressbar"]',
+    ),
     # the search box above the chat list
     "search_box": (
         '#side [contenteditable="true"][role="textbox"]',
@@ -241,7 +249,7 @@ def _sel_json() -> str:
 
 def state_script() -> str:
     """What the page shows now, as facts only: ``{keys: {key: index of the selector that matched, or -1},
-    points: {key: {x, y}}, linked, qr, call: none | incoming | in_call, container: index or -1, videos: n,
+    points: {key: {x, y}}, linked, qr, syncing, call: none | incoming | in_call, container: index or -1, videos: n,
     cover: is the cover there, covered: is it hiding the page, holes: n, ask: a cover button pressed or null}``."""
     return ("(() => { const SEL = " + _sel_json() + ";" + _HELPERS + r"""
   const keys = {}, points = {};
@@ -257,7 +265,8 @@ def state_script() -> str:
   const host = document.querySelector('""" + COVER_TAG + r"""');
   let ask = null;
   if (host) { ask = host.getAttribute('data-ask'); host.removeAttribute('data-ask'); }
-  return {keys, points, linked: c.linked, qr: !c.linked && keys.qr >= 0, call: c.state, container: c.ci,
+  return {keys, points, linked: c.linked, qr: !c.linked && keys.qr >= 0,
+          syncing: !c.linked && keys.qr < 0 && keys.syncing >= 0, call: c.state, container: c.ci,
           videos: c.videos.length, cover: !!host, covered: !!host && host.getAttribute('data-on') === '1',
           holes: host ? Number(host.getAttribute('data-holes') || 0) : 0, ask};
 })()""")
@@ -265,7 +274,7 @@ def state_script() -> str:
 
 def check_script() -> str:
     """For scripts/check_whatsapp.py: every selector of every key, matched (a visible element) or not, and what
-    the page counts as: ``{keys: {key: [true | false per selector]}, linked, qr, call, container: index or -1,
+    the page counts as: ``{keys: {key: [true | false per selector]}, linked, qr, syncing, call, container: index or -1,
     videos, cover, covered, holes}``. True / false and numbers only; it changes nothing on the page."""
     return ("(() => { const SEL = " + _sel_json() + ";" + _HELPERS + r"""
   const keys = {};
@@ -276,7 +285,8 @@ def check_script() -> str:
   }
   const c = H.call();
   const host = document.querySelector('""" + COVER_TAG + r"""');
-  return {keys, linked: c.linked, qr: !c.linked && keys.qr.some(Boolean), call: c.state, container: c.ci,
+  return {keys, linked: c.linked, qr: !c.linked && keys.qr.some(Boolean),
+          syncing: !c.linked && !keys.qr.some(Boolean) && keys.syncing.some(Boolean), call: c.state, container: c.ci,
           videos: c.videos.length, cover: !!host, covered: !!host && host.getAttribute('data-on') === '1',
           holes: host ? Number(host.getAttribute('data-holes') || 0) : 0};
 })()""")
@@ -492,6 +502,8 @@ def cover_script(state: dict[str, Any]) -> str:
 # ---------------------------------------------------------------- the cover's words
 LINK_TITLE = "Scan this with your phone"
 LINK_SUB = "On your phone: WhatsApp, Settings, Linked devices, Link a device."
+SYNC_TITLE = "WhatsApp is getting your chats…"
+SYNC_SUB = "The first time takes a few minutes. Leave it open; it is ready when this goes away."
 CLOSE_HINT = "Tap Close, or say “Hey LittleBot, close WhatsApp”."
 
 
@@ -499,7 +511,7 @@ def cover_state(*, hide: bool = True, theme: str = "light", phase: str = "starti
                 name: str = "", answer: bool = False, problem: str = "") -> dict[str, Any]:
     """What the cover is and says: ``{on, theme, title, sub}``.
 
-    ``phase``: starting | loading | linking | ready. ``call``: none | incoming | in_call. ``name``: the said name of
+    ``phase``: starting | loading | linking | syncing | ready. ``call``: none | incoming | in_call. ``name``: the said name of
     who is being called (one on the parent's list). ``problem``: what went wrong; it stays covered and says so."""
     out: dict[str, Any] = {"on": bool(hide), "theme": "dark" if theme == "dark" else "light", "title": "", "sub": ""}
     if problem:
@@ -511,6 +523,8 @@ def cover_state(*, hide: bool = True, theme: str = "light", phase: str = "starti
                    sub="Say “Hey LittleBot, hang up” to end it.")
     elif phase == "linking":
         out.update(title=LINK_TITLE, sub=LINK_SUB)
+    elif phase == "syncing":
+        out.update(title=SYNC_TITLE, sub=SYNC_SUB)
     elif phase in ("starting", "loading"):
         out.update(title="Opening WhatsApp…", sub="")
     elif name:
