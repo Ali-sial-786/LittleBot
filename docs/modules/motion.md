@@ -187,6 +187,9 @@ means the same), `update_hz` (5-200), `servos` (per joint: `channel, neutral, mi
 max_speed_dps, max_accel_dps2, inverted, positive_toward, soft_margin_deg`), `positions_hz`, `speed_scale` (0-1], `min_move_seconds`,
 `settle_seconds`, `stop_all_returns_to_neutral`, `homing_speed_factor`,
 `release_when_idle_seconds`, `body_language`, `body_language_gap_seconds`, `idle_motion_seconds`,
+`quiet_while_listening` (default true: `body.py` starts no movement of real, armed servos while LittleBot listens
+for someone's words; it reads `MotionController.physical` and `refusal()`, and logs one `body language: quiet
+while listening: ...` line per listening spell that held something back),
 `look: {...}` and `drive: {...}` (see MOVEMENT.md). Invalid values do not crash the app: motion is disabled,
 health is FAILED, and `status().reason` explains why. The PCA9685 era's keys (`backend`, `i2c_bus`,
 `i2c_address`, `pwm_frequency`, `calibration_file`, `servos.*.min_pulse_us` / `max_pulse_us`) and

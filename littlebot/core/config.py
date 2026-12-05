@@ -1076,6 +1076,10 @@ class MotionConfig(_Section):
     body_language: bool = True
     body_language_gap_seconds: float = 1.5  # at most one gesture (and one face nod) per this long
     idle_motion_seconds: float = 90.0  # a tiny idle shift about this often while nothing happens (0 = never)
+    # Quiet while listening: the servos sit a few centimetres from the microphone, so while LittleBot listens for
+    # someone's words (from the wake word until their turn has been heard) real servos start no movement: no
+    # gesture, no head-follow turn. The eyes still look at the person. Simulated servos (no noise) are not held back.
+    quiet_while_listening: bool = True
     look: LookConfig = Field(default_factory=LookConfig)
     drive: DriveConfig = Field(default_factory=DriveConfig)
 

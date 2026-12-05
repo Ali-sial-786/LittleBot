@@ -8,7 +8,8 @@ listens to bus events and calls ``ctx.face`` (FaceAPI) and ``ctx.motion`` (Motio
 conversation             what LittleBot does
 =======================  ==========================================================================
 listening / hearing      eyes look at the person (the tracked face, else the centre); ``perk_up``
-                         (head lifts a little, arms twitch); the head keeps following the person
+                         (head lifts a little, arms twitch); the head keeps following the person.
+                         Real servos: none of the movement (quiet while listening, below)
 the person stopped       a small face nod ("got it")
 thinking                 eyes glance up and to the side (again every few seconds); ``look_up_think``
 speaking                 sentence ends: a face nod + ``nod_small``; a sentence's expression:
@@ -38,6 +39,11 @@ Rules
   for them, so an activity, a game, a video or a parent's command overrides them at once, and a lease
   held by anyone else means body language does not move at all.
 * Nothing moves during an emergency stop (no gesture, no look_at); the face still reacts.
+* Quiet while listening (``motion.quiet_while_listening``, on): real servos sit a few centimetres from the
+  microphone, so while LittleBot listens for the person's words (from the wake word until their turn has been
+  heard) they start nothing: no gesture, no head-follow turn, no return to rest. A gesture of ours under way is
+  stopped smoothly; the joints go back to rest once the person has been heard. The eyes and the face nods go on.
+  Simulated servos make no noise and keep the whole act. One log line per listening spell says what was held back.
 * Quiet while LittleBot sleeps, plays a video / an activity, shows an error or runs a game.
 * No motion (``ctx.motion`` None): the motion parts cost nothing (no calls, no tasks).
 
@@ -99,6 +105,10 @@ THINK_REGLANCE_S = 3.0  # a long think glances again (the other way)
 PERK_EVERY_S = 8.0  # perk_up when listening starts, not again within this long (follow-up turns)
 MIN_ANSWER_S = 0.8  # SPEAKING this long (no sentence events: the live voice) counts as an answer: closing nod
 IDLE_JITTER = (0.6, 1.4)
+# Quiet while listening: what its log line calls the movements that are not gestures
+HEAD_FOLLOW = "head follow"
+STOPPED = "a movement under way (stopped)"
+REST = "the return to rest"
 
 
 class BodyLanguage:
@@ -112,6 +122,7 @@ class BodyLanguage:
         self._rng = rng or random.Random()
         self.gap = max(0.0, float(cfg.body_language_gap_seconds))
         self.idle_every = max(0.0, float(cfg.idle_motion_seconds))
+        self.quiet_listening = bool(getattr(cfg, "quiet_while_listening", True))
         self.poll_seconds = max(0.05, float(poll_seconds))
         self._subs: list[Subscription] = []
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -132,6 +143,13 @@ class BodyLanguage:
         self._think_side = 1.0
         self._spoke = False  # this answer said something (a sentence, or a while in SPEAKING)
         self._interrupted = False
+        # Quiet while listening (real servos): the listening spell and what it held back
+        self._turn_open = False  # the assistant listens for a turn that assistant.heard has not closed yet
+        self._was_listening = False
+        self._listening_since = self._now()
+        self._held: list[str] = []  # what this listening spell held back (for its one log line)
+        self._rest_owed = False  # a movement was stopped for listening: back to rest once they have been heard
+        self.held_back = 0  # movements not started because LittleBot was listening (all spells; status / tests)
         self._next_idle = self._now() + self._idle_interval()
         self.gestures_run: collections.deque[str] = collections.deque(maxlen=50)  # the latest, for status / tests
         self.gesture_count = 0
@@ -170,7 +188,8 @@ class BodyLanguage:
         return {"mode": self.mode, "mode_seconds": round(self._now() - self._mode_since, 1),
                 "motion": self._has_motion(), "estop": self._estop, "game": self._game,
                 "session": self._session, "gestures": self.gesture_count,
-                "last_gesture": self.gestures_run[-1] if self.gestures_run else None, "face_nods": self.face_nods}
+                "last_gesture": self.gestures_run[-1] if self.gestures_run else None, "face_nods": self.face_nods,
+                "listening": self._listening(), "quiet": self._quiet(), "held_back": self.held_back}
 
     # ------------------------------------------------------------------ events
     def handle(self, event: Event) -> None:
@@ -178,7 +197,10 @@ class BodyLanguage:
         topic = event.topic
         try:
             if topic == PHASE:
-                self._set_mode(_PHASE_MODES.get(str(event.get("phase") or ""), self.mode))
+                phase = str(event.get("phase") or "")
+                if phase in ("listening", "hearing"):
+                    self._turn_open = True  # the assistant waits for their turn; assistant.heard closes it
+                self._set_mode(_PHASE_MODES.get(phase, self.mode))
             elif topic == Topics.STATE_CHANGED:
                 self._state = str(event.get("new") or self._state)
                 mode = _STATE_MODES.get(self._state)
@@ -190,6 +212,7 @@ class BodyLanguage:
                 self._on_sentence(event)
             elif topic == HEARD:
                 self._face_nod()
+                self._on_heard()
             elif topic == INTERRUPTED:
                 self._on_interrupted()
             elif topic in (SESSION, LIVE_CALL_ENDED):
@@ -205,9 +228,13 @@ class BodyLanguage:
                 self._estop = bool(event.get("active", False))
                 if self._estop:
                     self._cancel_tasks()
+                    self._rest_owed = False  # everything is limp: nothing to bring back
             elif topic == Topics.STOP_ALL:
                 self._cancel_tasks()
+                self._rest_owed = False  # the controller brings the joints home itself
                 self.mode, self._mode_since = IDLE, self._now()
+                self._turn_open = False
+                self._listening_changed()
                 self._last_gesture = self._now()  # calm: nothing new for a moment
             elif topic == GAME_STARTED:
                 self._game = True
@@ -221,6 +248,9 @@ class BodyLanguage:
             return
         self.mode_seconds_at_change = self._now() - self._mode_since
         old, self.mode, self._mode_since = self.mode, mode, self._now()
+        if mode in (SPEAKING, IDLE):
+            self._turn_open = False  # LittleBot answers, or the chat is over: nobody's turn is being waited for
+        self._listening_changed()
         if old == SPEAKING:
             spoke = self._spoke or self.mode_seconds_at_change >= MIN_ANSWER_S
             if spoke and not self._interrupted and not quiet:
@@ -265,20 +295,37 @@ class BodyLanguage:
         if not self._can_act():
             return
         if self._motion_ok():
-            self._cancel_tasks()
-            self._spawn("neutral", self.ctx.motion.neutral(priority=PRIORITY))  # stop, smoothly back to rest
+            self._cancel_tasks()  # stop (the controller brakes smoothly) ...
+            if self._hold(REST):
+                self._rest_owed = True  # ... and back to rest once they have been heard (they are talking now)
+            else:
+                self._spawn("neutral", self.ctx.motion.neutral(priority=PRIORITY))  # ... smoothly back to rest
             self._last_gesture = self._now()
         self._look_at_person()
+
+    def _on_heard(self) -> None:
+        """assistant.heard: their turn has been heard. The assistant may have been "thinking" already (it starts
+        on an answer when they are probably done, before their turn has ended): that was still listening."""
+        if not self._turn_open:
+            return
+        was_quiet = self._quiet()
+        self._turn_open = False
+        self._listening_changed()
+        if was_quiet and self.mode == THINKING and self._can_act():
+            self._gesture("look_up_think")  # held back while they might still go on
 
     def _on_session_end(self) -> None:
         was = self._session
         self._session = False
         self._spoke = False
+        owed, self._rest_owed = self._rest_owed, False  # (the neutral pose below covers it)
         self.mode, self._mode_since = IDLE, self._now()
+        self._turn_open = False
+        self._listening_changed()
         face = self.ctx.face
         if face is not None and self._face_ok():
             face.clear_gaze()
-        if self._motion_ok() and (was or self.gesture_count):
+        if self._motion_ok() and (was or self.gesture_count or owed):
             self._spawn("neutral", self.ctx.motion.neutral(priority=PRIORITY))
         self._next_idle = self._now() + self._idle_interval()
 
@@ -299,6 +346,8 @@ class BodyLanguage:
         settings = getattr(self.ctx, "settings", None)
         if settings is not None and not settings.get("vision.follow_faces", True):
             return
+        if self._hold(HEAD_FOLLOW):
+            return  # listening: the eyes follow them (Behaviours), the head keeps still
         look = getattr(self.ctx.motion, "look_at", None)
         if callable(look):
             look(x, y, priority=PRIORITY)
@@ -354,9 +403,74 @@ class BodyLanguage:
             return {}
         return st if isinstance(st, dict) else {}
 
+    # ------------------------------------------------------------------ quiet while listening
+    def _listening(self) -> bool:
+        """LittleBot is listening for the person's words: from the wake word (LISTENING) until their turn has been
+        heard. The assistant's early "thinking" counts too: it starts on an answer when they are probably done,
+        before their turn has ended (assistant.heard), and they may still go on talking."""
+        return self.mode == ATTENDING or (self.mode == THINKING and self._turn_open)
+
+    def _real_servos(self) -> bool:
+        """Real servos that would move now. Simulated ones make no noise, and real ones nobody armed (or stopped by
+        the emergency stop) don't move whatever is asked: neither needs holding back."""
+        motion = self.ctx.motion
+        if motion is None or getattr(motion, "physical", False) is not True:
+            return False
+        refusal = getattr(motion, "refusal", None)
+        if not callable(refusal):
+            return True
+        try:
+            return not refusal()
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _quiet(self) -> bool:
+        """Quiet while listening applies now: real servos must not start a movement."""
+        return self.quiet_listening and self._listening() and self._real_servos()
+
+    def _hold(self, what: str) -> bool:
+        """True when ``what`` (a movement) must not start now: LittleBot is listening and its servos are real.
+        Remembered for the listening spell's log line. Safe from the vision thread."""
+        if not self._quiet():
+            return False
+        self.held_back += 1
+        held = self._held
+        if what not in held:
+            held.append(what)
+        return True
+
+    def _listening_changed(self) -> None:
+        """Call after the mode or the open turn changed: a listening spell starts or ends."""
+        listening = self._listening()
+        if listening == self._was_listening:
+            return
+        self._was_listening = listening
+        now = self._now()
+        if listening:
+            self._listening_since = now
+            self._held = []
+            if self._tasks and self._quiet():
+                # A movement of ours is under way: it stops where it is (the controller brakes it smoothly, well
+                # under half a second) instead of running on for seconds over their first words.
+                self._cancel_tasks()
+                self._rest_owed = True
+                self._held.append(STOPPED)
+            return
+        held, self._held = self._held, []
+        if held:  # one line per listening spell, and only when something was held back
+            log.info("body language: quiet while listening: kept still for %.1f s (held back: %s)",
+                     now - self._listening_since, ", ".join(held))
+        if self._rest_owed:
+            self._rest_owed = False
+            if self._motion_ok():
+                self._spawn("neutral", self.ctx.motion.neutral(priority=PRIORITY))
+                self._last_gesture = now  # the joints come home first: no gesture on top of that
+
     def _gesture(self, name: str) -> bool:
-        """Start a gesture (rate limited). True if one was started."""
+        """Start a gesture (rate limited; none while quiet for listening). True if one was started."""
         if not self._motion_ok() or not self._can_act():
+            return False
+        if self._hold(name):
             return False
         now = self._now()
         if now - self._last_gesture < self.gap:
@@ -400,7 +514,7 @@ class BodyLanguage:
         face = self.ctx.face
         if face is not None and self._face_ok():
             face.look_at(x, y, hold=hold)
-        if self._motion_ok():
+        if self._motion_ok() and not self._hold(HEAD_FOLLOW):
             look = getattr(self.ctx.motion, "look_at", None)
             if callable(look):
                 look(x, y, priority=PRIORITY)

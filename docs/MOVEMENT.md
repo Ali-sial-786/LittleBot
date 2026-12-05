@@ -42,7 +42,7 @@ there are servos, the head and arms:
 
 | When | Face (works now) | Movement |
 |---|---|---|
-| listening / the person talks | eyes look at the person (the face the camera tracks, else the centre) | `perk_up` (head lifts a little, arms twitch), then the head follows the person |
+| listening / the person talks | eyes look at the person (the face the camera tracks, else the centre) | simulated servos: `perk_up` (head lifts a little, arms twitch), then the head follows the person. **Real servos: nothing** (quiet while listening, below) |
 | the person finished | a small face nod ("got it") | |
 | thinking | eyes glance up and to the side (again every 3 s) | `look_up_think` |
 | speaking | a face nod at the end of each sentence and of the answer | `nod_small`; a sentence's expression: celebrating -> `celebrate`, happy / excited -> `arm_wiggle`, curious -> `tilt_curious`, sad -> `droop`, confused -> `head_shake`, surprised -> `perk_up` |
@@ -59,6 +59,45 @@ nothing beyond the face calls.
 
 It understands both voice pipelines: the new assistant's `assistant.*` events and the robot state
 (`LISTENING` / `THINKING` / `SPEAKING`) that the live voice and the older chat set.
+
+### Quiet while listening
+
+`motion.quiet_while_listening: true` (default). The servos sit a few centimetres from the microphone, and a
+servo that moves is heard by it (and by speech-to-text) over whoever is talking. So while LittleBot listens for
+someone's words, **real servos start no movement**:
+
+* **From** the wake word (the `LISTENING` state, the assistant's `listening` / `hearing` phases) **until** their
+  turn has been heard (`assistant.heard`, or the state moving on to `THINKING` / `SPEAKING`). The assistant's early
+  "thinking" (it starts on an answer when they are probably done, before their turn has ended) still counts as
+  listening. The wait for a follow-up question after an answer is listening too.
+* **Held back:** `perk_up` and every other gesture (a card's `point_screen`, the closing `nod_small`), the head's
+  turns toward the person, the return to rest after you talk over it.
+* **A gesture of its own that is under way** when listening starts (the end of an answer, you talking over it) is
+  stopped where it is, smoothly (the controller brakes it in well under half a second). The joints go back to rest
+  once you have been heard. A head turn that already started finishes (it takes about half a second).
+* **Still there:** the eyes look at the person and follow them, the face's nods and glances. While LittleBot thinks
+  and speaks it moves as before.
+* **Only real servos that would move.** Simulated servos make no noise, so the simulator and the dashboard's
+  drawing keep the whole act (`perk_up` included); servos nobody armed don't move anyway.
+* Not covered: what a grown-up starts on the dashboard, an activity's own gestures, and the wheels ("drive forward"
+  keeps driving while it listens for the next thing).
+
+The log has one line per listening spell in which something was held back:
+
+```
+body language: quiet while listening: kept still for 3.4 s (held back: head follow, perk_up)
+```
+
+`grep -a "quiet while listening" ~/LittleBot/data/logs/littlebot.log | tail -20` shows them. No line after a wake
+word means nothing was held back: the servos are simulated or not armed, the setting is off, or nothing wanted to
+move. `motion.quiet_while_listening: false` (in `config/local.yaml`, then restart) brings the old behaviour back.
+
+Holding still does not make a servo silent: once it has moved, a servo keeps holding its position
+(`release_when_idle_seconds: 0`) and some hum while they do. If the microphone still hears the servos with nothing
+moving (`python3 scripts/watch_mic.py --all` with the motors armed and LittleBot idle, against the same with the
+motors not armed), try `motion.release_when_idle_seconds: 2`: the servos then go limp two seconds after the last
+movement and are powered again for the next one (which starts half a second later, `settle_seconds`). Untested on
+the robot: watch that the arms stay where they are when they go limp.
 
 ## look_at: eyes lead, the head follows
 
@@ -138,6 +177,8 @@ unlocks my wheels on the dashboard").
 | `body_language` | `true` | the body-language module on / off |
 | `body_language_gap_seconds` | `1.5` | at most one gesture (and one face nod) this often |
 | `idle_motion_seconds` | `90` | a tiny idle shift about this often (0 = never) |
+| `quiet_while_listening` | `true` | real servos start no movement while LittleBot listens for someone's words (see "Quiet while listening") |
+| `release_when_idle_seconds` | `0` | above 0: the servos go limp this long after the last movement (0 = they keep holding, and may hum) |
 | `look.camera_on_head` | `true` | camera in the head (x/y relative to where it points) or fixed to the body |
 | `look.fov_h_deg` / `fov_v_deg` | `70` / `45` | the camera's field of view |
 | `look.follow_offset` / `follow_after_seconds` | `0.15` / `0.25` | when the head follows |

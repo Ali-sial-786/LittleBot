@@ -282,6 +282,8 @@ motion:
   body_language: true
   body_language_gap_seconds: 1.5   # at most one gesture (and one face nod) this often
   idle_motion_seconds: 90          # a tiny idle head shift about this often (0 = never)
+  quiet_while_listening: true      # real servos start no movement while LittleBot listens for your words (they
+                                   # sit next to the microphone); the eyes still look at you. docs/MOVEMENT.md
   look:                  # look_at(x, y): eyes lead, the head follows
     camera_on_head: true # the camera sits in the head's top pod (false: fixed to the body)
     fov_h_deg: 70        # the camera's field of view

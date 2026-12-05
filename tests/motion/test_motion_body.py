@@ -14,10 +14,10 @@ from littlebot.core.clock import ManualClock
 from littlebot.core.events import Topics, collect
 from littlebot.core.state import RobotState
 from littlebot.motion.body import CENTRE, EXPRESSION_GESTURES, BodyLanguage
-from littlebot.motion.controller import MotionController
+from littlebot.motion.controller import ARMED_KEY, MotionController
 from littlebot.testing import FakeMotion, make_test_context
 
-from motion_testkit import run_until
+from motion_testkit import REAL_BASE, FakeLink, run_until
 
 
 class Clock:
@@ -39,6 +39,7 @@ class RecordingMotion(FakeMotion):
         self.priorities: list[tuple[str, Any, Any]] = []
         self.release = asyncio.Event()
         self.slow = False
+        self.physical = False  # True: real servos (MotionController.physical), as on the robot
 
     async def run_gesture(self, name: str, *, priority: int | None = None, owner: str | None = None) -> bool:
         self.priorities.append((name, priority, owner))
@@ -490,6 +491,241 @@ async def test_with_the_motion_controller_at_ambient_priority(tmp_path):
         controller.emergency_stop("test")
         await settle()
         assert body.status()["estop"] is True
+    finally:
+        await body.stop()
+        await controller.stop()
+        ctx.db.close()
+
+
+# ----------------------------------------------------------------- quiet while listening (real servos)
+QUIET_LOG = "quiet while listening"
+
+
+async def real_rig(rig, **motion_cfg: Any):
+    """The rig with servos that are real (and armed: nothing refuses), as on the robot."""
+    ctx, body, clock = await rig(**motion_cfg)
+    ctx.motion.physical = True
+    return ctx, body, clock
+
+
+def quiet_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if QUIET_LOG in r.getMessage()]
+
+
+async def test_real_servos_start_nothing_while_listening(rig, caplog):
+    ctx, body, clock = await real_rig(rig)
+    publish(ctx, Topics.VISION_FACES, face_event(0.8, 0.4))  # idle: the head follows
+    assert len(ctx.motion.called("look_at")) == 1
+    ctx.motion.calls.clear()
+    with caplog.at_level("INFO", logger="littlebot.motion.body"):
+        publish(ctx, "assistant.session", {"active": True})
+        publish(ctx, "assistant.phase", {"phase": "listening"})
+        await settle()
+        assert body.status()["listening"] is True and body.status()["quiet"] is True
+        for _ in range(5):  # they move about while they talk: the head keeps still
+            clock.advance(0.5)
+            publish(ctx, Topics.VISION_FACES, face_event(0.9, 0.4))
+        publish(ctx, "assistant.phase", {"phase": "hearing"})
+        publish(ctx, "screen.card_shown", {"kind": "weather"})
+        await settle()
+        assert ctx.motion.calls == []  # no perk_up, no head follow, no pointing
+        assert face_calls(ctx, "look_at") == [((0.8, 0.4), {"hold": 1.5})]  # the eyes did look at them
+        assert quiet_lines(caplog) == []  # one line, when the listening is over
+        publish(ctx, "assistant.heard", {"words": 4, "ms": 1500})
+        publish(ctx, "assistant.phase", {"phase": "thinking"})
+        await settle()
+    assert face_calls(ctx, "play_animation") == [(("nod",), {})]  # the face's "got it" nod is not a movement
+    assert gestures(ctx) == ["look_up_think"]  # heard: it moves again
+    lines = quiet_lines(caplog)
+    assert len(lines) == 1 and "kept still for 2.5 s" in lines[0]
+    assert "perk_up" in lines[0] and "head follow" in lines[0] and "point_screen" in lines[0]
+    assert body.status()["held_back"] >= 7 and body.status()["quiet"] is False
+    clock.advance(2.0)
+    publish(ctx, "assistant.phase", {"phase": "speaking"})
+    publish(ctx, Topics.VISION_FACES, face_event(0.9, 0.4))
+    await settle()
+    assert ctx.motion.called("look_at")[-1] == ((0.9, 0.4), {})  # and the head follows again while it talks
+
+
+async def test_real_servos_keep_still_for_the_older_listening_state(rig):
+    ctx, body, clock = await real_rig(rig)
+    ctx.state.transition(RobotState.LISTENING, "wake word")  # the wake word, before any session
+    await settle()
+    publish(ctx, Topics.VISION_FACES, face_event(0.9, 0.5))
+    publish(ctx, "screen.card_shown", {"kind": "x"})
+    await settle()
+    assert ctx.motion.calls == [] and len(face_calls(ctx, "look_at")) == 1
+    ctx.state.transition(RobotState.THINKING, "live")  # no assistant.heard in this pipeline: the state says it
+    await settle()
+    assert gestures(ctx) == ["look_up_think"]
+
+
+async def test_quiet_while_listening_can_be_switched_off(rig, caplog):
+    ctx, body, clock = await real_rig(rig, quiet_while_listening=False)
+    with caplog.at_level("INFO", logger="littlebot.motion.body"):
+        publish(ctx, "assistant.phase", {"phase": "listening"})
+        publish(ctx, Topics.VISION_FACES, face_event(0.9, 0.5))
+        await settle()
+        publish(ctx, "assistant.phase", {"phase": "thinking"})
+        await settle()
+    assert gestures(ctx)[0] == "perk_up" and len(ctx.motion.called("look_at")) == 2
+    assert body.status()["held_back"] == 0 and quiet_lines(caplog) == []
+
+
+async def test_simulated_or_unarmed_servos_are_not_held_back(rig, caplog):
+    with caplog.at_level("INFO", logger="littlebot.motion.body"):
+        # simulated: no noise to keep out of the microphone, the simulator shows the whole act
+        ctx, body, clock = await rig()
+        assert ctx.motion.physical is False
+        publish(ctx, "assistant.phase", {"phase": "listening"})
+        await settle()
+        assert gestures(ctx) == ["perk_up"] and body.status()["quiet"] is False
+        # real, but nobody armed them: the controller refuses everything anyway, so nothing is "held back"
+        ctx2, body2, _clock2 = await real_rig(rig)
+        ctx2.motion.refusal = lambda: "physical motion is not armed"
+        publish(ctx2, "assistant.phase", {"phase": "listening"})
+        await settle()
+        publish(ctx2, "assistant.phase", {"phase": "idle"})
+        await settle()
+        assert gestures(ctx2) == ["perk_up"] and body2.status()["held_back"] == 0
+    assert quiet_lines(caplog) == []
+
+
+async def test_a_gesture_under_way_stops_for_listening_and_rests_afterwards(rig, caplog):
+    ctx, body, clock = await real_rig(rig)
+    ctx.motion.slow = True
+    publish(ctx, "assistant.phase", {"phase": "speaking"})
+    publish(ctx, "assistant.sentence", {"index": 0, "chars": 30, "expression": "celebrating", "last": False})
+    await settle()
+    task = next(iter(body._tasks))  # noqa: SLF001 - the running celebrate (6 s on the robot)
+    clock.advance(1.0)
+    with caplog.at_level("INFO", logger="littlebot.motion.body"):
+        publish(ctx, "assistant.phase", {"phase": "listening"})  # the answer is over: their turn
+        await settle()
+        assert task.cancelled()  # the controller brakes it smoothly
+        assert gestures(ctx) == ["celebrate"] and ctx.motion.called("neutral") == []  # nothing new, not even home
+        assert face_calls(ctx, "play_animation") == [(("nod",), {})]  # the closing nod, on the face only
+        clock.advance(3.0)
+        publish(ctx, "assistant.heard", {"words": 3, "ms": 900})
+        publish(ctx, "assistant.phase", {"phase": "thinking"})
+        await settle()
+    assert len(ctx.motion.called("neutral")) == 1  # heard: the arms come home ...
+    assert gestures(ctx) == ["celebrate"]  # ... and no gesture on top of that
+    (line,) = quiet_lines(caplog)
+    assert "a movement under way (stopped)" in line and "nod_small" in line
+
+
+async def test_cut_in_the_return_to_rest_waits_until_they_were_heard(rig):
+    ctx, body, clock = await real_rig(rig)
+    publish(ctx, "assistant.session", {"active": True})
+    publish(ctx, "assistant.phase", {"phase": "speaking"})
+    await settle()
+    ctx.motion.calls.clear()  # (the look at the person as it starts to talk)
+    publish(ctx, "assistant.phase", {"phase": "hearing"})  # they talk over LittleBot ...
+    publish(ctx, "assistant.interrupted", {})  # ... and their words confirmed it
+    await settle()
+    assert ctx.motion.calls == []  # they are talking: no neutral pose now
+    assert len(face_calls(ctx, "look_at")) >= 2  # the eyes look at them
+    publish(ctx, "assistant.heard", {"words": 2, "ms": 700})
+    publish(ctx, "assistant.phase", {"phase": "thinking"})
+    await settle()
+    assert len(ctx.motion.called("neutral")) == 1 and gestures(ctx) == []
+    # a chat that ends while it listens (nobody said more) goes home once, too
+    publish(ctx, "assistant.phase", {"phase": "listening"})
+    publish(ctx, "assistant.interrupted", {})
+    publish(ctx, "assistant.session", {"active": False, "reason": "no follow-up"})
+    await settle()
+    assert len(ctx.motion.called("neutral")) == 2 and body.status()["listening"] is False
+
+
+async def test_early_thinking_is_still_listening_until_their_turn_was_heard(rig):
+    # The assistant starts on an answer when they are probably done (phase "thinking") before their turn has ended.
+    ctx, body, clock = await real_rig(rig)
+    publish(ctx, "assistant.phase", {"phase": "listening"})
+    publish(ctx, "assistant.phase", {"phase": "hearing"})
+    clock.advance(2.0)
+    publish(ctx, "assistant.phase", {"phase": "thinking"})  # early: no assistant.heard yet
+    await settle()
+    assert body.mode == "thinking" and body.status()["listening"] is True
+    assert ctx.motion.calls == [] and len(face_calls(ctx, "look_at")) == 2  # the thinking glance is on the face
+    publish(ctx, "assistant.phase", {"phase": "hearing"})  # they went on talking
+    clock.advance(2.0)
+    publish(ctx, "assistant.phase", {"phase": "thinking"})  # probably done again
+    await settle()
+    assert ctx.motion.calls == []
+    publish(ctx, "assistant.heard", {"words": 9, "ms": 4000})  # their turn ended with those words
+    await settle()
+    assert gestures(ctx) == ["look_up_think"] and body.status()["listening"] is False
+    # simulated servos: the early thinking look is not held, and not done twice when the turn is confirmed
+    ctx2, body2, clock2 = await rig()
+    for topic, data in [("assistant.phase", {"phase": "listening"}), ("assistant.phase", {"phase": "thinking"}),
+                        ("assistant.heard", {"words": 9, "ms": 4000})]:
+        publish(ctx2, topic, data)
+        await settle()
+        clock2.advance(2.0)
+    assert gestures(ctx2) == ["perk_up", "look_up_think"]
+
+
+async def test_one_log_line_per_listening_spell_and_none_when_nothing_was_held_back(rig, caplog):
+    ctx, body, clock = await real_rig(rig)
+    with caplog.at_level("INFO", logger="littlebot.motion.body"):
+        publish(ctx, "assistant.phase", {"phase": "speaking"})
+        await settle()
+        clock.advance(0.2)
+        publish(ctx, "assistant.phase", {"phase": "listening"})  # perk_up is held back: a line when it ends
+        await settle()
+        for _ in range(30):  # 3 s of someone in view, a turn that started and stopped: still the same spell
+            publish(ctx, Topics.VISION_FACES, face_event(0.9, 0.5))
+        publish(ctx, "assistant.phase", {"phase": "hearing"})
+        publish(ctx, "assistant.phase", {"phase": "listening"})
+        publish(ctx, "assistant.phase", {"phase": "speaking"})
+        await settle()
+        assert len(quiet_lines(caplog)) == 1 and quiet_lines(caplog)[0].count("head follow") == 1
+        clock.advance(0.2)
+        publish(ctx, Topics.MOTION_ESTOP, {"active": True, "source": "test"})  # nothing could move anyway
+        publish(ctx, "assistant.phase", {"phase": "listening"})
+        publish(ctx, "assistant.phase", {"phase": "speaking"})
+        await settle()
+    assert len(quiet_lines(caplog)) == 1
+
+
+async def test_real_controller_sends_the_base_nothing_while_listening():
+    """End to end on the robot's own path: armed servos on the RP2040 base, the wake word, a face off to the side."""
+    ctx = make_test_context(motion={**REAL_BASE, "settle_seconds": 0.0, "idle_motion_seconds": 0})
+    link = FakeLink()
+    clock = ManualClock()
+    controller = MotionController(ctx, clock=clock, link_factory=lambda port: link)
+    ctx.motion = controller
+    await controller.start()
+    ctx.settings.set(ARMED_KEY, True, source="dashboard")
+    body = BodyLanguage(ctx, clock=Clock(), poll_seconds=3600)
+    await body.start()
+
+    async def someone_at_the_side(seconds: float) -> None:
+        for _ in range(int(seconds * 10)):  # vision.faces at 10 Hz
+            publish(ctx, Topics.VISION_FACES, face_event(0.9, 0.5))
+            clock.advance(0.1)
+            await settle(5)
+
+    try:
+        assert controller.physical and controller.refusal() is None
+        ctx.state.transition(RobotState.LISTENING, "wake word")
+        publish(ctx, "assistant.session", {"active": True})
+        publish(ctx, "assistant.phase", {"phase": "listening"})
+        await someone_at_the_side(3.0)
+        publish(ctx, "screen.card_shown", {"kind": "x"})
+        await settle()
+        assert link.servo_lines() == [] and controller.idle  # not one servo line while it listens
+        assert body.status()["quiet"] is True and ctx.face.called("look_at")
+        publish(ctx, "assistant.heard", {"words": 5, "ms": 2000})
+        publish(ctx, "assistant.phase", {"phase": "thinking"})
+        await run_until(lambda: len(link.servo_lines()) > 3)  # look_up_think: the head and an arm move
+        await run_until(lambda: controller.idle)
+        sent = len(link.servo_lines())
+        publish(ctx, "assistant.phase", {"phase": "speaking"})
+        await someone_at_the_side(1.0)
+        await run_until(lambda: controller.idle)
+        assert len(link.servo_lines()) > sent  # the head follows them again while it talks
     finally:
         await body.stop()
         await controller.stop()
