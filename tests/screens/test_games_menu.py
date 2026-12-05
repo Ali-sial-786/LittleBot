@@ -1,4 +1,4 @@
-"""The games menu card: every game in a grid; drag to scroll, tap to play (the 5 s hold opens the settings)."""
+"""The games menu card: every game in a grid; drag to scroll, tap to play (the 3 s hold opens the settings)."""
 
 from __future__ import annotations
 
@@ -268,22 +268,25 @@ def _wait(cond, seconds=2.0):
     return cond()
 
 
-def test_a_5s_hold_anywhere_opens_the_settings_not_a_1s_one(window):
+def test_a_3s_hold_anywhere_opens_the_settings_not_a_1s_one(window):
     loop, ctx = window
     r = loop.face_rect
     loop.handle_click(r.center, 1, 0)  # a plain press: the usual reaction, and the hold starts
     assert loop._hold is not None
     assert loop.check_long_press(time.monotonic() + 1.2) is False  # a second is no longer the games menu
     assert not ctx.screens.active
+    assert D.SETTINGS_HOLD_SECONDS == 3.0 and 0 < D.HOLD_RING_FROM <= D.SETTINGS_HOLD_SECONDS / 2  # the ring has time
     now = time.monotonic()
-    assert loop.hold_progress(now + 0.5) is None and 0.4 < loop.hold_progress(now + 3.0) < 0.6  # the ring fills
+    half = (D.HOLD_RING_FROM + D.SETTINGS_HOLD_SECONDS) / 2
+    assert loop.hold_progress(now + 0.5) is None and 0.4 < loop.hold_progress(now + half) < 0.6  # the ring fills
+    assert loop.check_long_press(now + D.SETTINGS_HOLD_SECONDS - 0.3) is False  # not before the whole hold
     assert loop.check_long_press(time.monotonic() + D.SETTINGS_HOLD_SECONDS + 0.05) is True
     assert _wait(lambda: ctx.screens.active)
     assert ctx.screens.current.kind == "settings" and ctx.screens.status()["source"] == "touch"
     assert loop._hold is None  # used up
 
 
-def test_a_5s_hold_over_a_card_opens_the_settings_too(window):
+def test_a_long_hold_over_a_card_opens_the_settings_too(window):
     loop, ctx = window
     ctx.screens.show_card(G.GamesMenuCard({"card": "games"}), source="touch")
     assert _wait(lambda: ctx.screens.active)

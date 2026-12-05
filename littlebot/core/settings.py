@@ -116,7 +116,7 @@ def build_defaults(cfg: LittleBotConfig) -> dict[str, Any]:
         # screen brightness 0.15..1 (a left-edge swipe on the face; littlebot/face/edge_controls.py)
         "display.brightness": 1.0,
         # the screen's look: "light" (the pink face) or "dark" (glowing eyes on a night-blue face, dark cards);
-        # "dark mode" / "light mode" by voice, or on the robot's own settings screen (a 5 s hold)
+        # "dark mode" / "light mode" by voice, or on the robot's own settings screen (a long hold)
         "display.theme": "light",
         # the picture turned round (180 degrees) for a screen mounted upside down; normal otherwise
         "display.flipped": False,

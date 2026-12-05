@@ -49,9 +49,10 @@ TAP_REACTION_SOUND = "giggle"
 TAP_COOLDOWN_SECONDS = 1.5
 # Holding a finger still anywhere on the screen this long opens LittleBot's settings (littlebot/screens/cards/
 # settings.py: volume, brightness, dark mode, the games...), over the face, a card or a game. A plain tap still
-# giggles: babies tap the face all the time; five seconds of a still finger is a grown-up's. After HOLD_RING_FROM
-# seconds a ring fills around the finger, so whoever holds knows it is coming.
-SETTINGS_HOLD_SECONDS = 5.0
+# giggles: babies tap the face all the time and rest a hand on it; a finger kept still this long is a grown-up's.
+# After HOLD_RING_FROM seconds a ring fills around the finger, so whoever holds knows it is coming. The words that say how long (the key help, the log, the settings card's About tab) are
+# built from this number.
+SETTINGS_HOLD_SECONDS = 3.0
 HOLD_RING_FROM = 1.0
 HOLD_RING_R = 64  # px on the 1024x600 screen (scaled with the face)
 DOUBLE_TAP_SECONDS = 0.45  # two taps on the idle face this close together: today at a glance
@@ -113,7 +114,7 @@ HELP_LINES: tuple[tuple[str, str], ...] = (
     ("X / E", "STOP everything / motion emergency stop"),
     ("Esc (game)", "stop the on-screen game (taps, 1-9, space play it)"),
     ("Esc (card)", "close the info card (a tap on its little eyes too)"),
-    ("hold click", "hold 5 s anywhere: LittleBot's settings (and the games)"),
+    ("hold click", f"hold {SETTINGS_HOLD_SECONDS:g} s anywhere: LittleBot's settings (and the games)"),
     ("edge drag", "slide up / down on the face's right edge: volume; left edge: brightness"),
     ("- / =", "speaker volume down / up"),
     ("[ / ]", "screen brightness down / up"),
@@ -1110,7 +1111,7 @@ class DisplayLoop:
             log.exception("card %s failed", what)
             return False
 
-    # A long press on the idle face opens the games menu (a plain tap keeps its giggle).
+    # A long press anywhere opens the settings (a plain tap keeps its giggle).
     def check_long_press(self, now: float) -> bool:
         """A finger held still SETTINGS_HOLD_SECONDS anywhere on the screen opens LittleBot's settings (a running
         game stops for it). True when it opened them."""
@@ -1123,7 +1124,7 @@ class DisplayLoop:
         screens = getattr(self.ctx, "screens", None)
         if screens is None or self.face_hidden():
             return False
-        log.info("5 s hold on the screen: settings")
+        log.info("%g s hold on the screen: settings", SETTINGS_HOLD_SECONDS)
         games = self._games()
 
         async def open_settings() -> Any:
@@ -1561,7 +1562,7 @@ class DisplayLoop:
             return
         nx = (pos[0] - self.face_rect.x) / max(1, self.face_rect.w)
         ny = (pos[1] - self.face_rect.y) / max(1, self.face_rect.h)
-        if button == 1:  # anywhere (face, card or game): held still 5 s, the settings
+        if button == 1:  # anywhere (face, card or game): held still SETTINGS_HOLD_SECONDS, the settings
             self._hold = (nx, ny, time.monotonic())
         if button == 1 and (self._game_tap(nx, ny) or self._card_tap(nx, ny)):
             return

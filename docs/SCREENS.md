@@ -68,7 +68,7 @@ has no glyph for are written out ("≈" becomes "about", "→" "->"), so they ne
 ## Dark mode
 
 "Dark mode" / "night mode" (and "light mode", "turn off dark mode") to LittleBot, the **Dark mode** switch in its
-settings panel (hold a finger still on the screen for 5 seconds) or on the dashboard's Face page set
+settings panel (hold a finger still on the screen for 3 seconds) or on the dashboard's Face page set
 `display.theme` to `dark` / `light` (kept across restarts). Said plainly, it switches at once without asking
 the AI (`assistant/intents.py`, `chatgpt/quick.py`); otherwise the AI has the `set_screen_theme` tool.
 
@@ -84,7 +84,7 @@ the AI (`assistant/intents.py`, `chatgpt/quick.py`); otherwise the AI has the `s
 
 ## The settings panel
 
-Holding a finger still on the screen for 5 seconds, anywhere (the face, a card or a game: a running game stops
+Holding a finger still on the screen for 3 seconds, anywhere (the face, a card or a game: a running game stops
 for it), opens LittleBot's own settings (`littlebot/screens/cards/settings.py`, kind `settings`, never offered
 to the AI). From the first second a ring fills around the finger with "Settings" above it.
 
@@ -97,7 +97,7 @@ button.
 
 * Opened by "show me the games" in a chat (`{"card": "games"}`; optional `"ages"`: `all`, `child` for
   the child's age, `little` or `big`). On the robot itself the games are also in its settings panel (hold a
-  finger still for 5 seconds, below). A plain tap still makes LittleBot giggle: babies tap the face all the
+  finger still for 3 seconds, below). A plain tap still makes LittleBot giggle: babies tap the face all the
   time.
 * Drag to scroll (with a little fling), or the arrow keys (they move through the grid; Enter / space plays the highlighted game).
 * Tap a game to play it: `ctx.games.start(id, source="screen")`, like the dashboard's Play button (a

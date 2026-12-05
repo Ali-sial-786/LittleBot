@@ -55,7 +55,7 @@ During a call LittleBot ends its own voice chat when the call connects, so its v
 The wake word still works: say "Hey LittleBot, hang up". A plain "stop" ends LittleBot's chat, not your call.
 
 You can also use the dashboard (Open / Close, a **Video call** button per person) and the settings panel on the
-robot's screen (hold a finger on the screen for 5 seconds; the last row is **WhatsApp**: Open, or Close while it is
+robot's screen (hold a finger on the screen for 3 seconds; the last row is **WhatsApp**: Open, or Close while it is
 open).
 
 ## Your chats stay hidden

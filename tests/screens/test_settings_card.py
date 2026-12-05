@@ -1,4 +1,4 @@
-"""LittleBot's settings panel (a 5 s hold on the screen): volume, brightness, dark mode, the games, about."""
+"""LittleBot's settings panel (a 3 s hold on the screen): volume, brightness, dark mode, the games, about."""
 
 from __future__ import annotations
 

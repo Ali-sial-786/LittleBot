@@ -1,8 +1,8 @@
 """LittleBot's own settings, on its screen: for a grown-up standing at the robot.
 
-Opened by holding a finger still on the screen for 5 seconds, anywhere (littlebot/face/display.py; a running game
-stops for it): ``screens.show({"card": "settings"}, source="touch")``. Never offered to the AI
-(``CardType.offered=False``).
+Opened by holding a finger still on the screen for 3 seconds, anywhere (``SETTINGS_HOLD_SECONDS`` in
+littlebot/face/display.py: the words here that say how long are built from it; a running game stops for it):
+``screens.show({"card": "settings"}, source="touch")``. Never offered to the AI (``CardType.offered=False``).
 
 * A rail of three big tabs on the left, under LittleBot's eyes: **Settings**, **Games**, **About** (the open one
   filled in its colour), and a red **Close** button top right. A tap on the eyes closes it too (the screen
@@ -44,6 +44,7 @@ from urllib.parse import urlsplit
 
 import pygame
 
+from littlebot.face.display import SETTINGS_HOLD_SECONDS
 from littlebot.games import art
 from littlebot.games.catalog import GAMES, GameInfo
 from littlebot.screens.base import (
@@ -76,6 +77,7 @@ FRICTION = 4.5  # fling slow-down, 1/s
 STEP = 0.1  # the volume and the brightness move in steps of 10 %
 BRIGHTNESS_MIN = 0.15  # never darker (the display's floor, littlebot/face/edge_controls.py)
 DEFAULT_MAX_VOLUME = 0.8
+HOLD_WORDS = f"{SETTINGS_HOLD_SECONDS:g} seconds"  # how long the hold that opens this panel is, in words
 LOW_BATTERY = 20  # percent: the battery shows red below this (littlebot/face/battery_badge.py LOW_PERCENT)
 
 # The settings this card shows (and their defaults when there are no settings: a preview).
@@ -1128,7 +1130,7 @@ class SettingsCard(Card):
         # how to open these settings
         surf.blit(_divider(room), (x, y))
         y += 14
-        lines = list(_kit.wrap("Hold a finger still for 5 seconds anywhere to open these settings", BODY_PX,
+        lines = list(_kit.wrap(f"Hold a finger still for {HOLD_WORDS} anywhere to open these settings", BODY_PX,
                                room - 74))
         block = _kit.text_block(lines, BODY_PX, art.INK)
         h = max(64, block.get_height())
@@ -1460,7 +1462,7 @@ async def _build(spec: dict[str, Any], ctx: Any, host: Any) -> Card | None:
 register(CardType(
     kind=KIND,
     description="LittleBot's own settings panel for a grown-up at the robot (opened by holding a finger on the "
-                "screen for 5 seconds): volume, brightness, dark mode, the games, the dashboard's address.",
+                f"screen for {HOLD_WORDS}): volume, brightness, dark mode, the games, the dashboard's address.",
     fields={"tab": {"type": "string", "enum": list(TABS), "description": "Which tab opens (default settings)"}},
     build=_build,
     actions={"tab": "open a tab: {name: \"settings\" | \"games\" | \"about\"}",

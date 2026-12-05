@@ -128,7 +128,7 @@ COVERED = ("replaced", "video started", "game started", "activity started", "rob
 HIDDEN = ("tap", "keyboard", "asked to", "asked in the voice chat", "parent")
 ENDS_BEHIND = ("stop all", "switched off", "shutdown", "robot sleeping", "robot error")
 MAX_BEHIND = 3
-# Cards the parent's "info cards" switch doesn't stop: LittleBot's own settings panel (a 5 s hold), where that
+# Cards the parent's "info cards" switch doesn't stop: LittleBot's own settings panel (a long hold), where that
 # switch is turned back on.
 ALWAYS_SHOWN = frozenset({"settings"})
 BACK_AFTER = 1.0  # s the screen stays free before a covered card comes back (a video or a game is taking it)

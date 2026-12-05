@@ -16,7 +16,7 @@ _MODULES = ("weather", "clock", "timer", "maths", "definition", "explain", "reci
             "game_board",
             # LittleBot's own photos and videos (littlebot/capture): never offered to the director
             "gallery",
-            # LittleBot's own settings panel (a 5 s hold on the screen): never offered to the director
+            # LittleBot's own settings panel (a long hold on the screen): never offered to the director
             "settings")
 
 for _name in _MODULES:
