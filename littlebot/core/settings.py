@@ -128,6 +128,10 @@ def build_defaults(cfg: LittleBotConfig) -> dict[str, Any]:
         # ... and after a longer quiet spell the screen goes dark to save the battery (the wake word, a touch or
         # someone walking in lights it again); 0 = never
         "face.screen_off_after_seconds": 180,
+        # what "dark" means then: "dark" = the face stays on, in the dark colours and asleep (the 7" panel shows a
+        # bright blue "No Signal" page when its signal is cut, so that saves nothing and wakes the room);
+        # "off" = the screen's signal is switched off (for a panel that then really sleeps)
+        "face.screen_rest": "dark",
         # system
         "system.sleep_after_idle_minutes": cfg.system.sleep_after_idle_minutes,
         # live information (littlebot/info): the weather's home place as the parent chose it on the

@@ -45,6 +45,7 @@ def _sleep_view(dash: DashState) -> dict[str, Any]:
     face = dash.ctx.face
     out["dozing"] = bool(getattr(face, "dozing", False) is True)
     out["screen_off"] = bool(getattr(face, "screen_off", False) is True)
+    out["resting"] = bool(getattr(face, "resting", False) is True)
     return out
 
 # (seconds to wait after the step, action, args). Kept short and gentle (~15 s at normal speed).

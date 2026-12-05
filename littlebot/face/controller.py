@@ -28,12 +28,14 @@ in or moving) and by the face's own commands (an expression, animation or look
 someone asked for). ``update()`` applies its decision. Settings:
 ``face.doze_enabled``, ``face.doze_after_seconds``, ``face.awake_on_arrival_seconds``.
 
-Screen off
-----------
+Resting in the dark
+-------------------
 After ``face.screen_off_after_seconds`` (180; 0 = never) with nothing happening, also while SLEEPING, the
-same timer says the screen may go dark: ``screen_off`` turns True, ``face.screen`` is published and the
-display loop (littlebot/face/display.py) switches the robot screen's signal off and stops drawing. Anything
-that wakes the face lights it again; the wake word keeps listening throughout.
+same timer says the screen may go dark: ``resting`` turns True and ``face.screen`` is published. What dark
+means is ``face.screen_rest``: "dark" (the default) keeps the screen on with the face asleep in the dark
+colours; "off" turns ``screen_off`` True too, and the display loop (littlebot/face/display.py) switches the
+robot screen's signal off and stops drawing. Anything that wakes the face lights it again; the wake word keeps
+listening throughout.
 """
 
 from __future__ import annotations
@@ -86,7 +88,8 @@ _BUS_TOPICS = (
 
 # ---- dozing: what keeps the face awake (topics owned by other subsystems are named as they publish them)
 DOZE_SETTINGS = ("face.doze_enabled", "face.doze_after_seconds", "face.awake_on_arrival_seconds",
-                 "face.screen_off_after_seconds")
+                 "face.screen_off_after_seconds", "face.screen_rest")
+SCREEN_RESTS = ("dark", "off")  # face.screen_rest: asleep in the dark colours | the screen's signal off
 GLANCE_S = 5.0  # an expression / animation / look someone asked for keeps the face awake at least this long
 QUIET_EXPRESSIONS = frozenset({"neutral", "sleepy"})  # a calm reset (STOP ALL) or a yawn doesn't wake it
 MOVE_THRESHOLD = 0.15  # the tracked face moved this far (0..1 of the view): someone moved
@@ -206,6 +209,7 @@ class FaceController(Service):
         self._faces_seen = 0
         self._faces_seen_at: dict[int, float] = {}  # number of faces -> when last seen (someone new)
         self._asleep = False  # the robot is SLEEPING: its state's hold doesn't keep the screen on
+        self._rest_mode = "dark"  # face.screen_rest
         self._load_doze_settings(first=True)
         settings = getattr(ctx, "settings", None)
         if settings is not None:  # dark mode as it was left (a setting kept across restarts)
@@ -291,6 +295,7 @@ class FaceController(Service):
                 "animations": a.active_animations(),
                 "display": self._display_attached,
                 "screen_on": not self.screen_off,
+                "resting": self.resting,
             }
             events = a.pop_events()
         self._publish(events)
@@ -360,9 +365,14 @@ class FaceController(Service):
         return bool(self.animator.dozing)
 
     @property
-    def screen_off(self) -> bool:
-        """True while the screen may be dark (a long quiet spell; the wake word still listens)."""
+    def resting(self) -> bool:
+        """True after a long quiet spell: the face rests in the dark (the wake word still listens)."""
         return bool(self.doze.screen_dark)
+
+    @property
+    def screen_off(self) -> bool:
+        """True while the screen's signal may be switched off: resting, and ``face.screen_rest`` is "off"."""
+        return self.resting and self._rest_mode == "off"
 
     def activity(self, reason: str) -> None:
         """Something happened that the bus doesn't carry (a touch on the screen): awake, the quiet waits restart."""
@@ -524,12 +534,16 @@ class FaceController(Service):
         if screen is not None:
             what, why = screen
             self._publish([(Topics.FACE_SCREEN, {"on": what == "on", "reason": why})])
-            self.log.info("face: screen %s (%s)", what, why)
+            if self._rest_mode == "off":
+                self.log.info("face: screen %s (%s)", what, why)
+            else:
+                self.log.info("face: %s (%s)", "resting in the dark" if what == "off" else "lit again", why)
+            self._rest_look()
         if change is None:
             return
         what, why = change
-        with self._lock:
-            self.animator.set_doze(what == "doze")
+        with self._lock:  # (resting in the dark keeps the eyes closed whatever the doze timer says)
+            self.animator.set_doze(what == "doze" or (self.resting and self._rest_mode == "dark"))
         self._publish([(Topics.FACE_DOZE, {"dozing": what == "doze", "reason": why})])  # e.g. the battery sign on waking
         if what == "doze":
             self.log.info("face: dozing (%s)", why)
@@ -551,8 +565,23 @@ class FaceController(Service):
         return (int(color[0]), int(color[1]), int(color[2]))
 
     def _apply_theme(self, theme: Any) -> None:
-        """Dark mode on or off for the face (a bus callback: queued for the animator, applied on the next frame)."""
-        self._enqueue("set_background", self.theme_background(theme))
+        """Dark mode on or off for the face (a bus callback: queued for the animator, applied on the next frame).
+        While it rests in the dark it stays dark: the theme comes back when it wakes."""
+        dark_rest = self.resting and self._rest_mode == "dark"
+        self._enqueue("set_background", self.theme_background("dark" if dark_rest else theme))
+
+    def _rest_look(self) -> None:
+        """Resting in the dark: the dark colours and closed eyes, whatever the theme and the doze switch say; awake
+        again: the theme's colours, and dozing as the doze timer has it."""
+        settings = getattr(self.ctx, "settings", None)
+        try:
+            theme = settings.get("display.theme", "light") if settings is not None else "light"
+        except Exception:  # noqa: BLE001 - the light face
+            theme = "light"
+        self._apply_theme(theme)
+        dark_rest = self.resting and self._rest_mode == "dark"
+        with self._lock:
+            self.animator.set_doze(dark_rest or bool(self.doze.dozing))
 
     def _load_doze_settings(self, *, first: bool = False) -> None:
         settings = getattr(self.ctx, "settings", None)
@@ -568,9 +597,14 @@ class FaceController(Service):
             after = settings.get("face.doze_after_seconds", DOZE_AFTER_S)
             arrival = settings.get("face.awake_on_arrival_seconds", AWAKE_ON_ARRIVAL_S)
             screen = settings.get("face.screen_off_after_seconds", SCREEN_OFF_AFTER_S)
+            rest = settings.get("face.screen_rest", "dark")
         except Exception:  # noqa: BLE001 - settings trouble must never break the face
             self.log.debug("reading the doze settings failed", exc_info=True)
             return
+        mode = rest if rest in SCREEN_RESTS else "dark"
+        changed, self._rest_mode = mode != self._rest_mode, mode
+        if changed and not first:
+            self._rest_look()
         with self._doze_lock:
             self.doze.configure(enabled=enabled is not False, doze_after=after, awake_on_arrival=arrival,
                                 screen_off_after=SCREEN_OFF_AFTER_S if screen is None else screen)

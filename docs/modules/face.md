@@ -108,14 +108,17 @@ person who stays and keeps still lets it doze again. Waking is gentle: the lids 
 a small stretch and yawn, a soft double blink. Off with `face.doze_enabled` (dashboard: Face page,
 "Dozing and sleep", which also sets `system.sleep_after_idle_minutes`, the real sleep).
 
-Screen off (the same timer, `DozeTimer.update_screen`): after `face.screen_off_after_seconds` (180;
-0 = never, else at least 30) with nothing happening, in IDLE and in SLEEPING (going to sleep is
-not "something happening", and the SLEEPING state doesn't keep the screen on), `face.screen_off`
-turns True, `face.screen` `{on, reason}` is published and the display loop switches the robot
-screen's signal off with `wlopm` (fullscreen on the robot only; not the desktop simulator), draws
-nothing and runs at 4 fps for events. The awake reasons above light it again; a touch on the dark
-screen only lights it (`FaceController.activity`). The screen is switched on when the window opens
-and closes. About 0.4 W saved; see [POWER.md](../POWER.md) section 8.4.
+Resting in the dark (the same timer, `DozeTimer.update_screen`): after `face.screen_off_after_seconds`
+(180; 0 = never, else at least 30) with nothing happening, in IDLE and in SLEEPING (going to sleep is
+not "something happening", and the SLEEPING state doesn't keep the screen lit), `face.resting` turns
+True and `face.screen` `{on, reason}` is published. With `face.screen_rest` = `dark` (the default) the
+screen stays on: the face takes its dark colours and closes its eyes (also with dozing switched off),
+and wakes into the theme it had. With `off`, `face.screen_off` turns True too and the display loop
+switches the robot screen's signal off with `wlopm` (fullscreen on the robot only; not the desktop
+simulator), draws nothing and runs at 4 fps for events; a touch on the dark screen then only lights it
+(`FaceController.activity`). The 7" panel shows a blue "No Signal" page without a signal, hence the
+default. The screen is switched on when the window opens and closes. See [POWER.md](../POWER.md)
+section 8.4.
 
 One-shot animations: bounce (squash, hop, stretch, land; "wheee" mouth), wiggle, nod, shake,
 spin_eyes (dizzy roll; a little "ooh"), sparkle, hearts, zzz, confetti, peek (duck down with

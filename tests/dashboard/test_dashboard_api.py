@@ -141,7 +141,7 @@ async def test_face_doze_and_sleep_settings(authed, dctx):
     assert info["sleep"] == {"doze_enabled": True, "doze_after_seconds": 30, "awake_on_arrival_seconds": 20,
                              "screen_off_after_seconds": 180,
                              "sleep_after_idle_minutes": dctx.settings.get("system.sleep_after_idle_minutes"),
-                             "dozing": False, "screen_off": False}
+                             "dozing": False, "screen_off": False, "resting": False}
     r = await authed.put("/api/face/sleep", json={"doze_enabled": False, "doze_after_seconds": 45,
                                                   "awake_on_arrival_seconds": 25, "screen_off_after_seconds": 0,
                                                   "sleep_after_idle_minutes": 15})

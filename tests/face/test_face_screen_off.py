@@ -123,10 +123,78 @@ def clock():
 
 @pytest.fixture
 def face(face_ctx, clock):
+    """A face whose screen really switches off (face.screen_rest: off; the default rests in the dark instead)."""
+    face_ctx.settings.set("face.screen_rest", "off")
     fc = FaceController(face_ctx, seed=1, clock=clock)
     face_ctx.face = fc
     yield fc
     fc.stop_ticker()
+
+
+@pytest.fixture
+def resting_face(face_ctx, clock):
+    """The default: after the quiet spell the face rests in the dark, the screen stays on."""
+    fc = FaceController(face_ctx, seed=1, clock=clock)
+    face_ctx.face = fc
+    yield fc
+    fc.stop_ticker()
+
+
+def test_by_default_it_rests_dark_and_asleep_and_the_screen_stays_on(resting_face, clock, face_ctx, caplog):
+    caplog.set_level(logging.INFO, logger="littlebot.face")
+    fc = resting_face
+    light = tuple(face_ctx.config.face.background_color)
+    dark = tuple(face_ctx.config.face.dark_background_color)
+    seen: list[dict] = []
+    face_ctx.bus.subscribe(Topics.FACE_SCREEN, lambda e: seen.append(dict(e.data)))
+    advance(fc, clock, 179.0)
+    assert not fc.resting and tuple(fc.animator.cfg.background_color) == light
+    advance(fc, clock, 2.0, dt=0.5)
+    assert fc.resting and fc.status()["resting"] is True
+    assert not fc.screen_off and fc.status()["screen_on"] is True  # the signal is never cut
+    assert fc.target_fps() != C.SCREEN_OFF_FPS  # ... and the face is still drawn
+    assert tuple(fc.animator.cfg.background_color) == dark and fc.dozing
+    assert "face: resting in the dark (nothing happening for 180 s)" in caplog.text
+    face_ctx.bus.publish("audio.wake_word", {"phrase": "hey little bot"})
+    advance(fc, clock, 0.5, dt=0.25)
+    assert not fc.resting and not fc.dozing and tuple(fc.animator.cfg.background_color) == light
+    assert "face: lit again (the wake word)" in caplog.text
+    assert seen == [{"on": False, "reason": "nothing happening for 180 s"}, {"on": True, "reason": "the wake word"}]
+
+
+def test_resting_closes_the_eyes_even_with_dozing_switched_off(resting_face, clock, face_ctx):
+    fc = resting_face
+    face_ctx.settings.set("face.doze_enabled", False)
+    advance(fc, clock, 170.0)
+    assert not fc.dozing
+    advance(fc, clock, 12.0)
+    assert fc.resting and fc.dozing
+    fc.activity(D.SCREEN_TOUCH)
+    advance(fc, clock, 0.5, dt=0.25)
+    assert not fc.resting and not fc.dozing
+
+
+def test_resting_keeps_its_dark_colours_and_wakes_into_the_theme(resting_face, clock, face_ctx):
+    fc = resting_face
+    dark = tuple(face_ctx.config.face.dark_background_color)
+    advance(fc, clock, 182.0)
+    face_ctx.settings.set("display.theme", "light")  # a theme change while it rests doesn't light the face
+    advance(fc, clock, 1.0)
+    assert fc.resting and tuple(fc.animator.cfg.background_color) == dark
+    face_ctx.settings.set("display.theme", "dark")
+    fc.activity(D.SCREEN_TOUCH)
+    advance(fc, clock, 0.5, dt=0.25)
+    assert not fc.resting and tuple(fc.animator.cfg.background_color) == dark  # dark mode: awake in the dark theme
+
+
+def test_switching_to_signal_off_and_back_while_resting(resting_face, clock, face_ctx):
+    fc = resting_face
+    advance(fc, clock, 182.0)
+    assert fc.resting and not fc.screen_off
+    face_ctx.settings.set("face.screen_rest", "off")
+    assert fc.screen_off
+    face_ctx.settings.set("face.screen_rest", "nonsense")  # anything else: the default
+    assert fc.resting and not fc.screen_off
 
 
 def advance(fc: FaceController, clock: Clock, seconds: float, dt: float = 1.0) -> None:
@@ -287,6 +355,7 @@ pygame = pytest.importorskip("pygame")
 def dark_window():
     clock = Clock()
     ctx = make_test_context(fakes=False, display={"headless": False, "show_sim_panel": False, "scale": 1.0})
+    ctx.settings.set("face.screen_rest", "off")  # these are about the screen really switching off
     ctx.face = FaceController(ctx, seed=2, clock=clock)
     ctx.audio = None
     loop = D.DisplayLoop(StubRobot(ctx), max_frames=1)
@@ -298,6 +367,17 @@ def dark_window():
     loop.close()
     ctx.face.stop_ticker()
     ctx.db.close()
+
+
+def test_the_loop_keeps_the_screen_on_while_the_face_rests_in_the_dark(dark_window):
+    loop, ctx, clock, sw = dark_window
+    ctx.settings.set("face.screen_rest", "dark")  # the default
+    _frame(loop)
+    clock.t += 181.0
+    _frame(loop)
+    _frame(loop)
+    assert ctx.face.resting and not loop.screen_dark
+    assert ("HDMI-A-1", False) not in sw.calls  # the signal is never switched off
 
 
 def _frame(loop) -> None:

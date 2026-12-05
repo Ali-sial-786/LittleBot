@@ -314,6 +314,7 @@ def test_movement_and_a_new_face_wake_it_but_a_still_face_does_not(dozer, clock,
 
 
 def test_settings_switch_it_off_and_change_the_wait(dozer, clock, face_ctx):
+    face_ctx.settings.set("face.screen_off_after_seconds", 0)  # (resting in the dark closes the eyes by itself)
     advance(dozer, clock, 31.0, dt=1.0)
     assert dozer.dozing
     face_ctx.settings.set("face.doze_enabled", False)
