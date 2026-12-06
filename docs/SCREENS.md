@@ -88,6 +88,49 @@ Holding a finger still on the screen for 3 seconds, anywhere (the face, a card o
 for it), opens LittleBot's own settings (`littlebot/screens/cards/settings.py`, kind `settings`, never offered
 to the AI). From the first second a ring fills around the finger with "Settings" above it.
 
+It is for a grown-up standing at the robot. Four big tabs on the left, a red **Close** top right; every tab but
+the games is a list of rows under small headings, and drags to scroll. Every button is at least 90 px tall.
+
+| Tab | Heading | Rows |
+|---|---|---|
+| **Settings** | Sound and screen | **Volume** and **Brightness** (- / a bar / + in steps of 10 %), **Dark mode**, **Upside down**, **Info cards** |
+| | Resting | **Go to sleep**, **Doze when quiet** (`face.doze_enabled`), **Rest in the dark** (`face.screen_off_after_seconds`: a tap goes round 3, 10, 30 minutes and Never) |
+| | Listening and looking | **Microphone** and **Camera** (the Privacy switches), **"Hey LittleBot"** (`wake.enabled`), **Follow faces** (`vision.follow_faces`) |
+| | Alerts | **Battery warnings** (`power.announce_low`), **Door alerts** (`doorbell.enabled`) |
+| **Apps** | Cameras | **Baby camera** ([NANIT.md](NANIT.md)), **Door camera** ([DOORBELL.md](DOORBELL.md)): Show, and Close while it is on |
+| | Photos and videos | **Photos and videos** (the gallery card), **Take a photo**, **Record a video** (Stop while it records), **Always recording** (Auto / On / Off), **Save the last 3 minutes** ([PHOTOS.md](PHOTOS.md)) |
+| | Calls and phones | **WhatsApp** ([CALLS.md](CALLS.md)), **Show an iPhone**, **Show an Android phone** ([MIRRORING.md](MIRRORING.md)), **Android** ([ANDROID_ON_PI.md](ANDROID_ON_PI.md)) |
+| | More | **Today** (the `glance` card, as a double tap on the face) |
+| **Games** | | every on-screen game as a big tile; a tap starts it |
+| **Robot** | Now | **Stop everything** (the big STOP, with what is running now), **Motors** (Disarm while they are armed) |
+| | About LittleBot | the dashboard's address(es), the battery, the version, how long it has been on and how warm it is |
+| | Care | **Test the screen** (the Face page's demo), **Restart LittleBot**, **Switch off** |
+
+What it follows:
+
+* **Only what this robot has.** A row is there when its feature exists on this robot and is switched on in the
+  config. A feature switched off on the dashboard, not set up yet, or that can't open right now (LittleBot is
+  asleep, the camera is off in Privacy, nothing is recorded yet) is greyed with a few words saying so, and a tap
+  only says the same. No battery, no wake word, no camera, simulated motors: no rows for them. Restart is only
+  there when LittleBot runs as its service (something starts it again); Switch off also needs
+  `power.allow_poweroff` ([POWER.md](POWER.md) 8.5).
+* **The feature's own entry point.** A row calls what the dashboard's button or the voice's tool calls
+  (`nanit.show`, `doorcam.show`, `calls.open`, `capture.take_photo`, `mirror.begin`, `android.open`,
+  `robot.stop_all` ...), with `source="screen"`, so every check of the feature still applies (privacy, memory, the
+  screen being busy); when the feature refuses, the panel says why in a few words.
+* **A second tap** for what is disruptive: **Restart LittleBot**, **Switch off**, and switching the **Microphone**
+  or the **Camera** back *on* (off is at once). The row asks in red ("Tap again to restart LittleBot") for 5
+  seconds; a tap elsewhere or a drag takes the question away.
+* **Never on this screen**, because a child can end up here: arming the motors (that stays a typed step on the
+  dashboard, [MOTION_SAFETY.md](MOTION_SAFETY.md); the Motors row can only disarm), deleting anything, signing in or
+  out, keys, passwords, phone numbers, contacts, chats, the browser and the smart-home tiles.
+* A row changes at once and the change runs on the robot's loop, never on the display thread; a change made
+  elsewhere (the voice, the dashboard) shows within half a second. Outside a chat the panel goes a minute after
+  the last touch, on a tap on the eyes, or on Esc.
+
+Spec: `{"card": "settings", "tab": "settings" | "apps" | "games" | "robot"}`. Keys in the simulator: the arrows
+move a highlight, Enter / space presses, page up / down scroll, Tab goes to the next tab.
+
 ## The games menu
 
 Cards generally appear only during a voice chat (the director decides). One exception: the **games

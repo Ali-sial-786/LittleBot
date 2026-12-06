@@ -44,7 +44,7 @@ the screen (littlebot/android/service.py):
 
 | | |
 |---|---|
-| Open | "Hey LittleBot, open Android", "open the Aosu app", or **Open Android** on the dashboard (Assistant page). The first start takes a minute or two; later ones less. It doesn't start with less than 1200 MB free (`android.min_free_mb`) |
+| Open | "Hey LittleBot, open Android", "open the Aosu app", **Open Android** on the dashboard (Assistant page), or **Apps**, **Android** in the settings panel on the robot's screen (a 3 second hold). The first start takes a minute or two; later ones less. It doesn't start with less than 1200 MB free (`android.min_free_mb`) |
 | Shut down | its window closed (its title bar's X), or another window in front of it for 10 s (`android.off_screen_seconds`); the screen going dark after the quiet minutes (`face.screen_off_after_seconds`, 3 min: touching Android counts as something happening); "close Android"; the dashboard's **Close Android**; a video, game, activity, phone mirroring, the baby camera or the browser taking the screen; STOP ALL; LittleBot going to sleep; free memory under 250 MB (`android.min_free_mb_running`); its window not coming within 3 minutes of starting |
 | Started by hand | `scripts/setup_waydroid.sh start` works too: LittleBot notices that Android within 15 s and shuts it down the same way |
 | Shut down means | `waydroid session stop`: Android's processes end and the memory comes back. The log says how much, in a line like `android: Android is off (its window was closed) after <s> s; <free> MB of memory free (+<back> MB)` |

@@ -202,6 +202,8 @@ LittleBot can show the Aosu camera's live video full screen:
 * **By voice:** "Hey LittleBot, show me the front door", "switch to the doorbell camera", "show the backyard
   camera". "Close the door camera" (or "stop") closes it.
 * **On the dashboard:** Assistant → **Door camera** → **Show the door camera now**.
+* **On the robot's screen:** hold a finger on it for 3 seconds, then **Apps**, **Door camera**, **Show** (**Close**
+  while it is on). The **Door alerts** switch is in the same panel, under Settings.
 * **By itself:** when the doorbell rings or the camera sees someone or a package, and LittleBot says so, it shows
   that camera for 45 seconds.
 

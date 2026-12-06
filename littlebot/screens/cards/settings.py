@@ -4,30 +4,71 @@ Opened by holding a finger still on the screen for 3 seconds, anywhere (``SETTIN
 littlebot/face/display.py: the words here that say how long are built from it; a running game stops for it):
 ``screens.show({"card": "settings"}, source="touch")``. Never offered to the AI (``CardType.offered=False``).
 
-* A rail of three big tabs on the left, under LittleBot's eyes: **Settings**, **Games**, **About** (the open one
-  filled in its colour), and a red **Close** button top right. A tap on the eyes closes it too (the screen
-  service), and so does Esc in the desktop simulator.
-* **Settings**, a row each (drag to scroll, like the games menu): the speaker **Volume** and the screen
-  **Brightness** ( - / a bar with the percent / + in steps of 10 %, or a tap on the bar), **Dark mode**, the
-  **Upside-down screen** and **Info cards in chats** (switches: a tap anywhere on the row), **Go to sleep**,
-  **Always recording** (a tap goes round Auto, On, Off: the setting ``capture.always_recording``,
-  littlebot/capture/buffer.py) and **Save the last 3 minutes** (what that buffer holds becomes a video in the
-  gallery: ``ctx.capture.save_buffer``, and LittleBot says so) and **WhatsApp** (Open: WhatsApp Web for a video
-  call takes the screen and this card goes, ``ctx.calls.open(source="screen")``; Close while it is open).
-  The volume goes through ``ctx.audio.set_volume`` (it clamps to the safe maximum and keeps the setting), like the
-  voice's tools; the others are settings the display loop and the screen service follow (``display.brightness``,
-  ``display.theme``, ``display.flipped``, ``screens.enabled``); sleep is what the voice's ``go_to_sleep`` tool does.
-  The row changes at once; the change itself runs on the robot's loop, never on the display thread (it writes
-  SQLite), the newest value per setting only. A change made elsewhere meanwhile (the voice, the dashboard, an edge
-  swipe) shows up within half a second.
-* **Games**: every on-screen game as a big tile with the games menu's drawn icon; a tap starts it
-  (``ctx.games.start(id, source="screen")``): the game takes the screen and this card goes.
-* **About**: the parent dashboard's address(es), the battery (when one is fitted) and how to open these settings.
-* Keys (the simulator): the arrows move a highlight between the tabs, Close and the controls (to the nearest one
-  that way), Enter / space presses it; page up / down scroll.
-* Outside a chat it goes a minute after the last touch (``linger_seconds``), like the games menu.
+A rail of four big tabs on the left, under LittleBot's eyes (the open one filled in its colour), and a red **Close**
+button top right. A tap on the eyes closes it too (the screen service), and so does Esc in the desktop simulator.
+Every tab but the games is a list of rows under small headings; drag to scroll.
 
-Spec: ``{"card": "settings", "tab": "settings" | "games" | "about"}`` (default the settings).
+**Settings**: how LittleBot sounds, looks, rests and listens.
+
+* *Sound and screen*: the speaker **Volume** and the screen **Brightness** ( - / a bar with the percent / + in steps
+  of 10 %, or a tap on the bar), **Dark mode**, **Upside down** and **Info cards** (switches: a tap anywhere on the
+  row). The volume goes through ``ctx.audio.set_volume`` (it clamps to the safe maximum and keeps the setting), like
+  the voice's tools; the others are settings the display loop and the screen service follow (``display.brightness``,
+  ``display.theme``, ``display.flipped``, ``screens.enabled``).
+* *Resting*: **Go to sleep** (what the voice's ``go_to_sleep`` tool does), **Doze when quiet**
+  (``face.doze_enabled``) and **Rest in the dark** (``face.screen_off_after_seconds``: a tap goes round 3, 10 and 30
+  minutes and Never; what resting looks like is ``face.screen_rest``, littlebot/face/controller.py).
+* *Listening and looking*: **Microphone** and **Camera** (the Privacy switches, ``ctx.privacy.set``: off at once, on
+  again only with a second tap), **"Hey LittleBot"** (``wake.enabled``) and **Follow faces**
+  (``vision.follow_faces``).
+* *Alerts*: **Battery warnings** (``power.announce_low``, with a battery fitted) and **Door alerts**
+  (``doorbell.enabled`` through the doorbell skill, once its address is set up).
+
+**Apps**: what can take the screen. A row's button opens it (the settings card goes), and closes it while it is on.
+
+* *Cameras*: the **Baby camera** (``ctx.nanit.show``) and the **Door camera** (``ctx.doorcam.show``).
+* *Photos and videos*: **Photos and videos** (the gallery card, ``ctx.capture.show_gallery``), **Take a photo**
+  (``take_photo``: "say cheese", 3, 2, 1), **Record a video** (``start_video`` / ``stop_video``), **Always
+  recording** (a tap goes round Auto, On, Off: ``capture.always_recording``, littlebot/capture/buffer.py) and
+  **Save the last 3 minutes** (``save_buffer``: LittleBot says so; greyed while nothing is recorded).
+* *Calls and phones*: **WhatsApp** (``ctx.calls.open``; Close while it is open), **Show an iPhone** and **Show an
+  Android phone** (phone mirroring, ``ctx.mirror.begin``) and **Android** (``ctx.android.open``).
+* *More*: **Today**, the day at a glance (the glance card, as a double tap on the face).
+
+**Games**: every on-screen game as a big tile with the games menu's drawn icon; a tap starts it
+(``ctx.games.start(id, source="screen")``): the game takes the screen and this card goes.
+
+**Robot**: **Stop everything** (``robot.stop_all``, with what is running now), **Motors** (only where real motors
+are enabled: Disarm while they are armed), the parent dashboard's address(es), the battery (when one is fitted), the
+version, how long LittleBot has been on and how warm it is, **Test the screen** (the dashboard's short face demo),
+**Restart LittleBot** and **Switch off** (each asks for a second tap; only where LittleBot runs as its service, and
+Switch off only where ``power.allow_poweroff`` lets the battery switch the Raspberry Pi off too:
+``robot.request_shutdown(restart=True)`` / ``robot.request_poweroff``), and how to open these settings.
+
+What a row needs
+----------------
+A row is only there when its feature is on this robot (the service exists and its config switch is on). A feature
+the parent switched off on the dashboard, that isn't set up yet, or that can't open right now (LittleBot is asleep,
+the camera is off, nothing is recorded) shows greyed with a few words saying so; a tap on it only says the same.
+Everything else a feature checks (memory, the screen being busy, privacy) stays its own: the row calls the feature's
+own entry point with ``source="screen"`` and shows why it refused.
+
+Never on this screen, because a child can end up here: arming the motors (a typed step on the dashboard; the row
+can only disarm), deleting anything, signing in or out, keys, passwords, phone numbers, contacts, chats, the
+browser (grown-ups only, checked by voice) and the smart-home tiles.
+
+How it talks to the robot
+-------------------------
+Through :class:`RobotLink`. A row changes at once; the change itself runs on the robot's loop, never on the display
+thread (it writes SQLite, starts programs), the newest value per setting only. A change made elsewhere meanwhile
+(the voice, the dashboard, an edge swipe, something opening or closing) shows up within half a second.
+
+Keys (the simulator): the arrows move a highlight between the tabs, Close and the controls (to the nearest one that
+way), Enter / space presses it; page up / down scroll; Tab goes to the next tab. Outside a chat the card goes a
+minute after the last touch (``linger_seconds``), like the games menu.
+
+Spec: ``{"card": "settings", "tab": "settings" | "apps" | "games" | "robot"}`` (default the settings; "about" still
+opens the Robot tab).
 """
 
 from __future__ import annotations
@@ -35,6 +76,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 import socket
 import threading
 from collections.abc import Callable
@@ -66,12 +108,17 @@ log = logging.getLogger("littlebot.screens.settings")
 
 KIND = "settings"
 SOURCE = "screen"  # the settings' change source (bus events, logs)
-TABS = ("settings", "games", "about")
-TAB_NAMES = {"settings": "Settings", "games": "Games", "about": "About"}
-TAB_COLOURS = {"settings": art.SKY, "games": art.TANGERINE, "about": art.GRAPE}
+TABS = ("settings", "apps", "games", "robot")
+TAB_ALIASES = {"about": "robot", "cameras": "apps", "camera": "apps"}
+TAB_NAMES = {"settings": "Settings", "apps": "Apps", "games": "Games", "robot": "Robot"}
+TAB_COLOURS = {"settings": art.SKY, "apps": art.MINT, "games": art.TANGERINE, "robot": art.GRAPE}
+TAB_HINTS = {"settings": "Changes work straight away", "apps": "Tap a button to open it",
+             "games": "Tap a game to play it", "robot": "For grown-ups"}
 TOUCH_LINGER = 60.0  # s without a touch before it goes (outside a chat), like the games menu
 POLL_SECONDS = 0.5  # how often a change made elsewhere is picked up (in-memory reads)
 NOTICE_SECONDS = 3.5
+NOTICE_CHARS = 90  # a notice is at most this long (two lines in the panel)
+CONFIRM_SECONDS = 5.0  # a row that asks for a second tap waits this long for it
 FLASH_SECONDS = 0.18  # a tapped control lights up this long
 FRICTION = 4.5  # fling slow-down, 1/s
 STEP = 0.1  # the volume and the brightness move in steps of 10 %
@@ -87,15 +134,52 @@ ALWAYS = "capture.always_recording"  # auto | on | off (littlebot/capture/buffer
 ALWAYS_MODES = ("auto", "on", "off")
 ALWAYS_NAMES = {"auto": "Auto", "on": "On", "off": "Off"}
 ALWAYS_WORDS = {"auto": "While plugged in", "on": "On the battery too", "off": "Nothing is kept"}
+DOZE, REST_AFTER, REST_MODE = "face.doze_enabled", "face.screen_off_after_seconds", "face.screen_rest"
+REST_STEPS = (180, 600, 1800, 0)  # s of quiet before the face rests in the dark: a tap goes round these (0: never)
+MIC, CAMERA = "privacy.microphone_enabled", "privacy.camera_enabled"
+PRIVACY_FLAGS = {MIC: "microphone_enabled", CAMERA: "camera_enabled"}  # setting -> ``ctx.privacy.set`` flag
+WAKE, FOLLOW = "wake.enabled", "vision.follow_faces"
+LOW_SAID, DOOR_SAID = "power.announce_low", "doorbell.enabled"
+ARMED = "motion.physical_armed"  # littlebot.motion.controller.ARMED_KEY: this card only ever sets it False
 DEFAULTS: dict[str, Any] = {VOLUME: 0.5, BRIGHTNESS: 1.0, THEME: "light", FLIPPED: False, CARDS: True,
-                            ALWAYS: "auto"}
+                            ALWAYS: "auto", DOZE: True, REST_AFTER: 180, REST_MODE: "dark", MIC: True, CAMERA: True,
+                            WAKE: True, FOLLOW: True, LOW_SAID: True, DOOR_SAID: True, ARMED: False}
+SWITCHES = {"dark": THEME, "flip": FLIPPED, "cards": CARDS, "doze": DOZE, "mic": MIC, "wake": WAKE,
+            "camera": CAMERA, "follow": FOLLOW, "lowbat": LOW_SAID, "door": DOOR_SAID}  # row -> its setting
+
+# What the rows say when a feature can't be used (short, for the screen; the feature's own words are for the voice
+# and the dashboard, and often name a command).
+SWITCHED_OFF = "Switched off on the dashboard"
+NOT_SET_UP = "Not set up yet"
+CLOSED = "closed in the settings on the screen"
+SHORT = {
+    "asleep": "LittleBot is asleep.",
+    "busy": "The screen is busy with something else.",
+    "disabled": "That is switched off on the dashboard.",
+    "unavailable": "That isn't available on this robot.",
+    "not_set_up": "That isn't set up yet.",
+    "not_installed": "That isn't set up yet.",
+    "no_player": "That isn't set up yet.",
+    "no_encoder": "That isn't set up yet.",
+    "not_running": "The baby camera's helper isn't running.",
+    "no_cameras": "No baby camera was found yet.",
+    "not_paired": "No phone is paired yet.",
+    "no_phone": "The phone didn't answer on the Wi-Fi.",
+    "locked": "The phone is locked.",
+    "no_app": "The camera's app isn't on that phone.",
+    "mirror_off": "Phone mirroring is switched off.",
+    "cloud_off": "The internet is switched off in Privacy.",
+    "no_camera": "The camera isn't working right now.",
+    "disk_full": "The storage is nearly full.",
+    "no_screen": "The screen can't show it right now.",
+}
 
 # ---------------------------------------------------------------- layout (the 1024x600 canvas)
 _PX, _PY, _PW, _PH = PRESENTER_BOX
 TOP = _PY + _PH + 14  # 132: the panel starts under the eyes and the title
 EYES_MARGIN = 14  # the screen service's tap margin round the eyes (a tap there closes): nothing of ours in it
 RAIL = pygame.Rect(_PX, TOP + 6, _PW + 12, H - 14 - (TOP + 6))  # the tabs: 196 x 448 under the eyes
-TAB_GAP = 20
+TAB_GAP = 14
 CLOSE = pygame.Rect(W - 16 - 196, 14, 196, 96)  # top right
 PANEL = pygame.Rect(RAIL.right + 16, TOP, W - 16 - (RAIL.right + 16), H - 14 - TOP)  # 780 x 454
 VIEW = PANEL.inflate(-8, -8)  # what scrolls is clipped to this (the panel's inside)
@@ -103,14 +187,17 @@ TITLE_X = _PX + _PW + 20
 LANE = 26  # the scrollbar's lane, right in the panel
 BUTTON = 90  # every button is at least this tall (and the - / + ones this wide): ~14 mm on the glass
 
-# the settings' rows
+# the rows
 ROW_H = 104
+HEAD_H = 54  # a heading over a group of rows
+INFO_H = 88  # a row that only says something (the battery, the version)
 ROW_X = PANEL.x + 20
 ROW_W = PANEL.right - LANE - 8 - ROW_X
 ROW_PAD = 6  # above the first row and below the last
 BAR_W = 236
 SWITCH_W, SWITCH_H = 128, 64
 SLEEP_W = 236
+BUTTON_W = 200  # a row's button (Open, Show, Stop ...)
 ICON_PX = 52
 
 # the games' tiles
@@ -122,10 +209,66 @@ G_H = 128
 G_PAD = 16
 G_ICON = 100
 
+# The rows of each tab, in order: (id, kind). "head:<words>" is a heading, shown when a row follows it. Which rows
+# are there depends on the robot (``SettingsCard.present``).
+SETTINGS_ROWS: tuple[tuple[str, str], ...] = (
+    ("head:Sound and screen", "head"), ("vol", "level"), ("bright", "level"), ("dark", "switch"), ("flip", "switch"),
+    ("cards", "switch"),
+    ("head:Resting", "head"), ("sleep", "button"), ("doze", "switch"), ("rest", "button"),
+    ("head:Listening and looking", "head"), ("mic", "switch"), ("wake", "switch"), ("camera", "switch"),
+    ("follow", "switch"),
+    ("head:Alerts", "head"), ("lowbat", "switch"), ("door", "switch"),
+)
+APPS_ROWS: tuple[tuple[str, str], ...] = (
+    ("head:Cameras", "head"), ("nanit", "button"), ("doorcam", "button"),
+    ("head:Photos and videos", "head"), ("gallery", "button"), ("photo", "button"), ("video", "button"),
+    ("always", "button"), ("clip", "button"),
+    ("head:Calls and phones", "head"), ("whatsapp", "button"), ("iphone", "button"), ("phone", "button"),
+    ("android", "button"),
+    ("head:More", "head"), ("glance", "button"),
+)
+ROBOT_ROWS: tuple[tuple[str, str], ...] = (
+    ("head:Now", "head"), ("stop", "button"), ("motors", "button"),
+    ("head:About LittleBot", "head"), ("dash", "dash"), ("battery", "info"), ("software", "info"),
+    ("head:Care", "head"), ("demo", "button"), ("restart", "button"), ("poweroff", "button"),
+    ("note", "note"),
+)
+TAB_ROWS = {"settings": SETTINGS_ROWS, "apps": APPS_ROWS, "robot": ROBOT_ROWS}
+APPS = tuple(rid for rid, kind in APPS_ROWS if kind != "head")  # the Apps tab's rows: each is a ``Feature``
+ACTIONS = ("stop", "demo", "restart", "poweroff")  # the Robot tab's buttons that run something on the robot
+CONFIRM = {  # rows that only act on a second tap: the words that ask for it
+    "restart": "Tap again to restart LittleBot",
+    "poweroff": "Tap again to switch LittleBot off",
+    "mic": "Tap again to switch the microphone on",
+    "camera": "Tap again to switch the camera on",
+}
+# (name, what it is) of each app, and its button: (to open it, while it is on)
+APP_WORDS = {
+    "nanit": ("Baby camera", "The nursery, live"),
+    "doorcam": ("Door camera", "Who is at the door"),
+    "gallery": ("Photos and videos", "What LittleBot took"),
+    "photo": ("Take a photo", "Say cheese: 3, 2, 1"),
+    "video": ("Record a video", "Until you tap Stop"),
+    "whatsapp": ("WhatsApp", "Video calls: call or answer"),
+    "iphone": ("Show an iPhone", "Its screen, with Screen Mirroring"),
+    "phone": ("Show an Android phone", "A paired phone's screen"),
+    "android": ("Android", "Android apps on this screen"),
+    "glance": ("Today", "The time, the weather, what's next"),
+}
+APP_BUTTONS = {"nanit": ("Show", "Close"), "doorcam": ("Show", "Close"), "gallery": ("Open", "Open"),
+               "photo": ("Take", "Take"), "video": ("Record", "Stop"), "whatsapp": ("Open", "Close"),
+               "iphone": ("Start", "Stop"), "phone": ("Start", "Stop"), "android": ("Open", "Close"),
+               "glance": ("Show", "Show"), "clip": ("Save", "Save")}
+APP_ON_WORDS = {"video": "Recording now", "iphone": "Waiting for the iPhone, or showing it"}
+EMPTY_WORDS = ("Nothing to open here yet", "Cameras, calls and phones are set up on the dashboard")
+FAILED = {"whatsapp": "WhatsApp didn't open.", "clip": "That couldn't be saved.", "nanit": "The camera didn't open.",
+          "doorcam": "The camera didn't open.", "photo": "The photo didn't work.",
+          "video": "The video didn't work."}
+
 
 @dataclass(frozen=True)
 class Control:
-    """Something to tap: its id ("vol+", "dark", "game:bubbles", "tab:about", "close"), where it is now
+    """Something to tap: its id ("vol+", "dark", "nanit", "game:bubbles", "tab:robot", "close"), where it is now
     (scrolled), whether the arrow keys stop on it, and whether it is in the scrolling panel."""
 
     id: str
@@ -134,15 +277,31 @@ class Control:
     scrolls: bool = True
 
 
+@dataclass(frozen=True)
+class Feature:
+    """What an Apps row can do now: "ready" (its button opens it) or "off" (greyed: ``words`` say what it needs).
+    Whether it is on the screen right now is separate (``RobotLink.active``)."""
+
+    state: str = "ready"
+    words: str = ""
+
+
+READY = Feature()
+OFF = Feature("off", SWITCHED_OFF)
+NOT_SET = Feature("off", NOT_SET_UP)
+ASLEEP = Feature("off", "LittleBot is asleep")  # (the cameras and the phones don't wake it; WhatsApp and Android do)
+
+
 # ---------------------------------------------------------------- the robot side
 class RobotLink:
     """What the settings card reads from the robot and asks of it (made from ``ctx`` when the card is built; with
-    no ``ctx``, a preview's: defaults, and changes kept here).
+    no ``ctx``, a preview's: defaults, every row, and changes kept here).
 
-    Reads are in-memory and cheap (the settings, the battery's last reading). Every change runs off the display
-    thread on the robot's loop (``ctx.runtime``), like the display's edge swipes: only the newest value per setting,
-    each landed value (the volume as the speaker clamped it) handed back through :meth:`landed`. With no running
-    loop (tests) it is done at once.
+    Reads are in-memory and cheap (the settings, the battery's last reading, whether something is on the screen;
+    ``features`` also looks whether a few programs and files are there). Every change runs off the display thread on
+    the robot's loop (``ctx.runtime``), like the display's edge swipes: only the newest value per setting, each
+    landed value (the volume as the speaker clamped it) handed back through :meth:`landed`; what opens or closes
+    something is a task there (:meth:`run`). With no running loop (tests) a setting is changed at once.
     """
 
     def __init__(self, ctx: Any = None) -> None:
@@ -198,16 +357,17 @@ class RobotLink:
             return None
         if not isinstance(st, dict) or not st.get("fitted") or not isinstance(st.get("percent"), (int, float)):
             return None
+        left = st.get("time_left_minutes")
         return {"percent": max(0, min(100, round(float(st["percent"])))), "charging": bool(st.get("charging")),
-                "full": bool(st.get("charged")), "plugged_in": bool(st.get("plugged_in"))}
+                "full": bool(st.get("charged")), "plugged_in": bool(st.get("plugged_in")),
+                "minutes_left": round(float(left)) if isinstance(left, (int, float)) and left > 0 else None}
 
     def dashboard(self) -> tuple[list[str], bool]:
         """The parent dashboard's addresses as they would be typed on a phone (no "http://"), the ones another
         device can reach first; and True when only the robot itself can open it (LAN access off). Read from the
         running dashboard (``robot.dashboard.dash.urls``), else ``<hostname>.local`` and the configured port."""
         ctx = self.ctx
-        robot = (getattr(ctx, "extras", None) or {}).get("robot")
-        dash = getattr(getattr(robot, "dashboard", None), "dash", None)
+        dash = self._dash()
         urls = [str(u) for u in (getattr(dash, "urls", None) or []) if u]
         if not urls:
             cfg = getattr(getattr(ctx, "config", None), "dashboard", None)
@@ -216,13 +376,251 @@ class RobotLink:
         outside = [u for u in urls if (urlsplit(u).hostname or "") not in ("127.0.0.1", "localhost", "::1")]
         return [_short(u) for u in (outside or urls)][:3], not outside
 
+    def _robot(self) -> Any:
+        return (getattr(self.ctx, "extras", None) or {}).get("robot")
+
+    def _dash(self) -> Any:
+        return getattr(getattr(self._robot(), "dashboard", None), "dash", None)
+
+    def software(self) -> dict[str, Any]:
+        """The version, how long LittleBot has been on (s) and how warm its computer is (degrees C, or None)."""
+        from littlebot import __version__
+
+        out: dict[str, Any] = {"version": str(__version__), "uptime": None, "temperature": None}
+        try:
+            st = self.ctx.monitor.status() if self.ctx is not None else {}
+        except Exception:  # noqa: BLE001
+            st = {}
+        st = st if isinstance(st, dict) else {}
+        if isinstance(st.get("uptime_seconds"), (int, float)):
+            out["uptime"] = float(st["uptime_seconds"])
+        if isinstance(st.get("temperature_c"), (int, float)):
+            out["temperature"] = float(st["temperature_c"])
+        return out
+
+    def running(self) -> list[str]:
+        """What is going on now, in a few words each (for the Stop everything row)."""
+        ctx = self.ctx
+        out: list[str] = []
+        try:
+            state = str(getattr(ctx.state.state, "value", ctx.state.state))
+        except Exception:  # noqa: BLE001
+            state = ""
+        word = {"LISTENING": "a chat", "THINKING": "a chat", "SPEAKING": "talking", "PLAYING_ACTIVITY": "an activity",
+                "PLAYING_MEDIA": "a video"}.get(state)
+        if word:
+            out.append(word)
+        names = {"whatsapp": "WhatsApp", "nanit": "the baby camera", "doorcam": "the door camera",
+                 "iphone": "a phone", "phone": "a phone", "android": "Android", "video": "a recording"}
+        on = self.active()
+        for name in APPS:
+            if name in names and name in on and names[name] not in out:
+                out.append(names[name])
+        games = getattr(ctx, "games", None)
+        if getattr(games, "active", False) is True:
+            out.append("a game")
+        return out
+
+    # ------------------------------------------------------------ what is on this robot
+    def missing(self) -> set[str]:
+        """The Settings and Robot rows this robot has nothing for (no wake word, no camera, no battery ...)."""
+        ctx = self.ctx
+        if ctx is None:
+            return set()
+        out: set[str] = set()
+        if getattr(ctx, "face", None) is None:
+            out |= {"doze", "rest", "demo"}
+        if getattr(ctx, "wake", None) is None:
+            out.add("wake")
+        if getattr(ctx, "vision", None) is None:
+            out |= {"camera", "follow"}
+        if self.battery() is None:
+            out |= {"battery", "lowbat"}
+        if not self._door_alerts():
+            out.add("door")
+        cfg = getattr(getattr(ctx, "config", None), "motion", None)
+        if getattr(ctx, "motion", None) is None or not getattr(cfg, "physical_enabled", False):
+            out.add("motors")  # simulated arms, head and wheels: nothing real to switch off
+        robot = self._robot()
+        if not callable(getattr(self._dash(), "spawn", None)):
+            out.add("demo")
+        service = _runs_as_service()
+        if not callable(getattr(robot, "request_shutdown", None)) or not service:
+            out.add("restart")  # nothing would start LittleBot again
+        if not callable(getattr(robot, "request_poweroff", None)) or not service or not _poweroff_allowed(ctx):
+            out.add("poweroff")  # (started by hand, the system refuses the power-off: docs/POWER.md 8.5)
+        return out
+
+    def _doorbell(self) -> Any:
+        skills = getattr(self.ctx, "skills", None)
+        get = getattr(skills, "get", None)
+        return get("doorbell") if callable(get) else None
+
+    def _door_alerts(self) -> bool:
+        """Door alerts can arrive: the doorbell skill is on and its address is set up (docs/DOORBELL.md)."""
+        skill = self._doorbell()
+        try:
+            return skill is not None and bool(skill.available()) and bool(skill.status().get("has_address"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def features(self) -> dict[str, Feature]:
+        """The Apps rows this robot has: {name: what it can do now}. A name that is missing has no row."""
+        if self.ctx is None:
+            return {name: READY for name in APPS}
+        out: dict[str, Feature] = {}
+        for find in (self._cameras, self._capture, self._calls, self._phones, self._android, self._today):
+            try:
+                out.update({k: v for k, v in find().items() if v is not None})
+            except Exception:
+                log.debug("settings card: a feature couldn't be asked", exc_info=True)
+        return out
+
+    def _cameras(self) -> dict[str, Feature | None]:
+        out: dict[str, Feature | None] = {}
+        nanit = getattr(self.ctx, "nanit", None)
+        if nanit is not None:
+            out["nanit"] = {"unavailable": None, "disabled": OFF, "not_set_up": NOT_SET, "no_player": NOT_SET,
+                            "asleep": ASLEEP}.get(nanit.check(), READY)
+        door = getattr(self.ctx, "doorcam", None)
+        if door is not None:
+            out["doorcam"] = {"unavailable": None, "disabled": OFF, "not_installed": NOT_SET, "asleep": ASLEEP,
+                              "mirror_off": Feature("off", "Needs phone mirroring switched on"),
+                              "not_paired": Feature("off", "No phone is paired yet")}.get(door.check(), READY)
+        return out
+
+    def _capture(self) -> dict[str, Feature | None]:
+        cap = getattr(self.ctx, "capture", None)
+        if cap is None or cap.unavailable_reason() is not None:
+            return {}
+        why = {"unavailable": None, "disabled": OFF, "no_encoder": NOT_SET,
+               "camera_off": Feature("off", "The camera is switched off"),
+               "no_camera": Feature("off", "The camera isn't working"),
+               "in_call": Feature("off", "The camera is in a call"),
+               "disk_full": Feature("off", "The storage is nearly full")}
+        out: dict[str, Feature | None] = {"gallery": READY, "photo": why.get(cap.check("photo"), READY),
+                                          "video": why.get(cap.check("video"), READY)}
+        cfg = getattr(getattr(self.ctx, "config", None), "capture", None)
+        if getattr(cfg, "buffer_enabled", True) and hasattr(cap, "save_buffer"):
+            out["always"] = READY
+            out["clip"] = READY if self._buffered(cap) else Feature("off", "Nothing is recorded yet")
+        return out
+
+    @staticmethod
+    def _buffered(cap: Any) -> bool:
+        """The always-recording buffer holds something to save (``capture.status_buffer``: cheap)."""
+        try:
+            st = cap.status_buffer()
+        except Exception:  # noqa: BLE001 - no way to tell: the button says why when it can't
+            return True
+        return not isinstance(st, dict) or _num(st.get("seconds"), 1.0) > 0
+
+    def _calls(self) -> dict[str, Feature | None]:
+        calls = getattr(self.ctx, "calls", None)
+        if calls is None or not hasattr(calls, "open"):
+            return {}
+        return {"whatsapp": {"unavailable": None, "disabled": OFF,
+                             "cloud_off": Feature("off", "Needs the internet (Privacy)"),
+                             "microphone_off": Feature("off", "Needs the microphone")}.get(calls.check(SOURCE), READY)}
+
+    def _phones(self) -> dict[str, Feature | None]:
+        mirror = getattr(self.ctx, "mirror", None)
+        if mirror is None:
+            return {}
+        why = {"unavailable": None, "bad_kind": None, "disabled": OFF, "not_installed": NOT_SET, "asleep": ASLEEP}
+        out: dict[str, Feature | None] = {"iphone": why.get(mirror.check("iphone"), READY),
+                                          "phone": why.get(mirror.check("android"), READY)}
+        if out["phone"] is READY and not mirror.phones():
+            out["phone"] = Feature("off", "No phone is paired yet")
+        return out
+
+    def _android(self) -> dict[str, Feature | None]:
+        android = getattr(self.ctx, "android", None)
+        if android is None:
+            return {}
+        return {"android": {"unavailable": None, "disabled": OFF, "not_set_up": NOT_SET}.get(android.check(), READY)}
+
+    def _today(self) -> dict[str, Feature | None]:
+        return {"glance": READY} if getattr(self.ctx, "screens", None) is not None else {}
+
+    def active(self) -> set[str]:
+        """The apps that are on right now (their button closes them). In-memory reads."""
+        ctx = self.ctx
+        out: set[str] = set()
+        for name, attr in (("nanit", "nanit"), ("doorcam", "doorcam"), ("whatsapp", "calls"), ("android", "android")):
+            if getattr(getattr(ctx, attr, None), "active", False) is True:
+                out.add(name)
+        if isinstance(getattr(getattr(ctx, "capture", None), "recording", None), dict):
+            out.add("video")
+        mirror = getattr(ctx, "mirror", None)
+        if getattr(mirror, "active", False) is True:
+            try:
+                st = mirror.status()
+            except Exception:  # noqa: BLE001
+                st = {}
+            if not st.get("label"):  # (a labelled session is another feature's: the door camera)
+                out.add({"iphone": "iphone", "android": "phone"}.get(str(st.get("kind")), "phone"))
+        return out
+
+    def whatsapp_on(self) -> bool:
+        """WhatsApp (littlebot/calls) is on the screen right now."""
+        return "whatsapp" in self.active()
+
+    def airplay_name(self) -> str:
+        """What LittleBot is called in an iPhone's Screen Mirroring list."""
+        cfg = getattr(getattr(self.ctx, "config", None), "mirror", None)
+        return str(getattr(cfg, "airplay_name", "") or "LittleBot")
+
+    def clip_minutes(self) -> float:
+        """How many minutes the always-recording buffer keeps (``capture.buffer_minutes``)."""
+        cfg = getattr(getattr(self.ctx, "config", None), "capture", None)
+        return _num(getattr(cfg, "buffer_minutes", None), 3.0)
+
     # ------------------------------------------------------------ changes
     def set_setting(self, key: str, value: Any) -> None:
         settings = getattr(self.ctx, "settings", None)
         if settings is None:
             self._local[key] = value
             return
-        self._offload(key, lambda v: settings.set(key, v, source=SOURCE), value)
+        self._offload(key, self._setter(key), value)
+
+    def _setter(self, key: str) -> Callable[[Any], Any]:
+        """How ``key`` is changed: as the dashboard changes it (the Privacy switches through ``ctx.privacy``, the
+        door alerts through their skill), else the setting itself."""
+        ctx = self.ctx
+        settings = ctx.settings
+
+        def plain(v: Any) -> Any:
+            return settings.set(key, v, source=SOURCE)
+
+        if key in PRIVACY_FLAGS:
+            def privacy(v: Any) -> Any:
+                ctx.privacy.set(**{PRIVACY_FLAGS[key]: bool(v)})
+                log.info("privacy changed in the settings on the screen: %s %s", PRIVACY_FLAGS[key],
+                         "on" if v else "off")
+                return bool(settings.get(key))
+            return privacy
+        if key == FOLLOW:
+            def follow(v: Any) -> Any:
+                out = settings.set(key, bool(v), source=SOURCE)
+                face = getattr(ctx, "face", None)
+                if not out and face is not None:
+                    face.clear_gaze()  # as the dashboard's switch: the eyes let go of the face they followed
+                return out
+            return follow
+        if key == DOOR_SAID and self._doorbell() is not None:
+            def door(v: Any) -> Any:
+                self._doorbell().change({"enabled": bool(v)}, source=SOURCE)
+                return bool(settings.get(key))
+            return door
+        if key == ARMED:
+            def disarm(v: Any) -> Any:
+                if v:
+                    raise PermissionError("the motors are only armed on the dashboard")
+                log.warning("motors disarmed in the settings on the screen")
+                return settings.set(key, False, source=SOURCE)
+            return disarm
+        return plain
 
     def set_volume(self, value: float) -> None:
         """The speaker's volume: ``ctx.audio.set_volume`` (clamps to the safe maximum and keeps the setting), else
@@ -233,6 +631,10 @@ class RobotLink:
         else:
             self.set_setting(VOLUME, value)
 
+    def disarm(self) -> None:
+        """The motors off (``motion.physical_armed`` False, as the dashboard's Disarm). There is no arming here."""
+        self.set_setting(ARMED, False)
+
     def sleep(self, done: Callable[[bool], None]) -> None:
         """What the voice's ``go_to_sleep`` tool does: ``robot.sleep``, else the state machine. ``done(ok)``."""
         ctx = self.ctx
@@ -241,37 +643,34 @@ class RobotLink:
             return
 
         def go(_: Any) -> bool:
-            from littlebot.core.state import RobotState  # noqa: PLC0415
+            from littlebot.core.state import RobotState
 
             if ctx.state.state == RobotState.SLEEPING:
                 return True
-            robot = (getattr(ctx, "extras", None) or {}).get("robot")
+            robot = self._robot()
             if robot is not None and callable(getattr(robot, "sleep", None)):
                 return bool(robot.sleep(SOURCE))
             return bool(ctx.state.transition(RobotState.SLEEPING, f"sleep ({SOURCE})"))
 
         self._offload("sleep", go, None, done=done)
 
-    def clip_minutes(self) -> float:
-        """How many minutes the always-recording buffer keeps (``capture.buffer_minutes``)."""
-        cfg = getattr(getattr(self.ctx, "config", None), "capture", None)
-        return _num(getattr(cfg, "buffer_minutes", None), 3.0)
-
-    def save_clip(self, done: Callable[[bool, str], None]) -> None:
-        """"Save that" from the screen: the always-recording buffer into the gallery, on the robot's loop
-        (``ctx.capture.save_buffer``; LittleBot says what it saved). ``done(ok, words)``."""
-        capture = getattr(self.ctx, "capture", None)
-        if capture is None or not hasattr(capture, "save_buffer"):
-            done(False, "Always recording isn't available.")
+    def run(self, name: str, on: bool, done: Callable[[bool, str], None]) -> None:
+        """A row's button, on the robot's loop: open the app ``name`` (close it when ``on``), or one of the Robot
+        tab's ``ACTIONS``. Each is the feature's own call, as the dashboard and the voice make it, with
+        ``source="screen"``. ``done(ok, words)``: the words say why it didn't work (or what was saved)."""
+        if self.ctx is None:
+            done(False, "That only works on LittleBot itself.")
             return
 
         async def go() -> None:
             try:
-                res = await capture.save_buffer(source=SOURCE, announce=True)
-            except Exception:  # noqa: BLE001
-                log.exception("saving the last minutes from the settings failed")
+                res = await self._do(name, on)
+            except Exception:
+                log.exception("settings card: %s failed", name)
                 res = {"ok": False}
-            done(bool(res.get("ok")), str(res.get("words") if res.get("ok") else res.get("detail") or ""))
+            res = res if isinstance(res, dict) else {"ok": bool(res)}
+            ok = bool(res.get("ok"))
+            done(ok, str(res.get("words") or "") if ok else screen_words(res))
 
         runtime = getattr(self.ctx, "runtime", None)
         coro = go()
@@ -282,43 +681,73 @@ class RobotLink:
                 asyncio.get_running_loop().create_task(coro)
         except RuntimeError:
             coro.close()
-            done(False, "LittleBot can't save it right now.")
+            done(False, "LittleBot can't do that right now.")
 
-    def whatsapp_on(self) -> bool:
-        """WhatsApp (littlebot/calls) is on the screen right now."""
-        calls = getattr(self.ctx, "calls", None)
-        return calls is not None and getattr(calls, "active", False) is True
+    async def _do(self, name: str, on: bool) -> Any:
+        ctx = self.ctx
+        ok = {"ok": True}
+        if name == "nanit":
+            if on:
+                await ctx.nanit.close(CLOSED)
+                return ok
+            return await ctx.nanit.show(source=SOURCE)
+        if name == "doorcam":
+            if on:
+                await ctx.doorcam.close(CLOSED)
+                return ok
+            return await ctx.doorcam.show(source=SOURCE)
+        if name == "whatsapp":
+            if on:
+                await ctx.calls.hang_up(CLOSED)
+                return ok
+            return await ctx.calls.open(source=SOURCE)
+        if name == "gallery":
+            return await ctx.capture.show_gallery(source=SOURCE)
+        if name == "photo":
+            return await ctx.capture.take_photo(source=SOURCE)
+        if name == "video":
+            if on:
+                return await ctx.capture.stop_video("stopped in the settings on the screen")
+            return await ctx.capture.start_video(source=SOURCE)
+        if name == "clip":
+            return await ctx.capture.save_buffer(source=SOURCE, announce=True)  # LittleBot says what it saved
+        if name in ("iphone", "phone"):
+            if on:
+                await ctx.mirror.astop(CLOSED)
+                return ok
+            return await ctx.mirror.begin("iphone" if name == "iphone" else "android", source=SOURCE)
+        if name == "android":
+            if on:
+                await ctx.android.close(CLOSED)
+                return ok
+            return await ctx.android.open(source=SOURCE)
+        if name == "glance":
+            return await ctx.screens.show({"card": "glance"}, source="touch")  # as the double tap on the face
+        robot = self._robot()
+        if name == "stop":
+            log.info("STOP pressed in the settings on the screen")
+            if robot is not None and callable(getattr(robot, "stop_all", None)):
+                await robot.stop_all(SOURCE)
+            else:  # a bare context (tests): what the big STOP publishes
+                from littlebot.core.events import Topics
 
-    def whatsapp(self, done: Callable[[bool, str], None]) -> None:
-        """The WhatsApp row: open WhatsApp for a video call (``ctx.calls.open``), or close it when it is open, on
-        the robot's loop. ``done(ok, words)``: the words say why it didn't open."""
-        calls = getattr(self.ctx, "calls", None)
-        if calls is None or not hasattr(calls, "open"):
-            done(False, "WhatsApp calls aren't available.")
-            return
+                ctx.bus.publish(Topics.STOP_ALL, {"source": SOURCE}, source=SOURCE)
+            return ok
+        if name == "demo":
+            from littlebot.dashboard.routes.face_routes import run_demo
 
-        async def go() -> None:
-            try:
-                if getattr(calls, "active", False) is True:
-                    await calls.hang_up("closed in the settings on the screen")
-                    res: dict[str, Any] = {"ok": True}
-                else:
-                    res = await calls.open(source=SOURCE)
-            except Exception:  # noqa: BLE001
-                log.exception("opening WhatsApp from the settings failed")
-                res = {"ok": False}
-            done(bool(res.get("ok")), "" if res.get("ok") else str(res.get("detail") or "WhatsApp didn't open."))
-
-        runtime = getattr(self.ctx, "runtime", None)
-        coro = go()
-        try:
-            if runtime is not None and getattr(runtime, "running", False):
-                runtime.submit(coro)
-            else:
-                asyncio.get_running_loop().create_task(coro)
-        except RuntimeError:
-            coro.close()
-            done(False, "LittleBot can't open WhatsApp right now.")
+            dash = self._dash()
+            dash.spawn(run_demo(dash), name="face_demo")  # the dashboard's own task: STOP and a video end it
+            return ok
+        if name == "restart":
+            log.warning("restart asked for in the settings on the screen")
+            robot.request_shutdown("restart from the settings on the screen", restart=True)
+            return ok
+        if name == "poweroff":
+            log.warning("power-off asked for in the settings on the screen")
+            robot.request_poweroff("switched off in the settings on the screen")
+            return ok
+        return {"ok": False}
 
     def busy(self, key: str) -> bool:
         """A change of ``key`` is on its way (its row keeps what was tapped meanwhile)."""
@@ -349,7 +778,7 @@ class RobotLink:
                     return False
             try:
                 out = item[0](item[1])
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.warning("settings card: could not change %s", key, exc_info=True)
                 with self._lock:
                     self._failed.add(key)
@@ -405,11 +834,67 @@ def _short(url: str) -> str:
     return s.rstrip("/")
 
 
+def _runs_as_service() -> bool:
+    """LittleBot runs as a systemd service of its own (scripts/systemd/littlebot.service: ``Restart=on-failure``), so
+    the restart's exit code starts it again. Started by hand, a restart would only stop it."""
+    try:
+        with open("/proc/self/cgroup", encoding="utf-8") as f:
+            units = [line.strip().rsplit("/", 1)[-1] for line in f]
+    except OSError:
+        return False
+    return any(u.endswith(".service") and "littlebot" in u.lower() for u in units)
+
+
+def _poweroff_allowed(ctx: Any) -> bool:
+    """``power.allow_poweroff`` (littlebot/power/shutdown.py): on the Raspberry Pi, never in the simulation."""
+    try:
+        from littlebot.power.shutdown import poweroff_allowed
+
+        return bool(poweroff_allowed(ctx.config))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def screen_words(res: dict[str, Any]) -> str:
+    """Why something didn't work, short enough for the screen: this card's words for the feature's error code,
+    else the first sentence of the feature's own."""
+    code = str(res.get("error") or "")
+    if code in SHORT:
+        return SHORT[code]
+    detail = str(res.get("detail") or "").strip()
+    return re.split(r"(?<=[.!?])\s", detail, maxsplit=1)[0][:NOTICE_CHARS] if detail else ""
+
+
 def step_level(value: float, sign: int, lo: float, hi: float) -> float:
     """One 10 % step up or down from ``value``, on the tens (0.15 -> 0.2 -> 0.3 ...), kept in lo..hi."""
     tens = value * 10
     nxt = (math.floor(tens + 1e-6) + 1) / 10 if sign > 0 else (math.ceil(tens - 1e-6) - 1) / 10
     return round(art.clamp(nxt, lo, hi), 3)
+
+
+def next_rest(seconds: Any) -> int:
+    """The next of ``REST_STEPS`` after ``seconds`` (a value set elsewhere goes to the next longer one)."""
+    v = int(_num(seconds, REST_STEPS[0]))
+    if v in REST_STEPS:
+        return REST_STEPS[(REST_STEPS.index(v) + 1) % len(REST_STEPS)]
+    return next((s for s in REST_STEPS if s > v > 0), 0)
+
+
+def rest_name(seconds: Any) -> str:
+    """ "3 min", "Never" (the Rest in the dark row's button)."""
+    v = int(_num(seconds, REST_STEPS[0]))
+    if v <= 0:
+        return "Never"
+    return f"{v} s" if v < 60 else f"{round(v / 60)} min"
+
+
+def ago(seconds: float) -> str:
+    """ "3 hours", "2 days", "20 minutes" (how long LittleBot has been on)."""
+    for size, one in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            n = int(seconds // size)
+            return f"{n} {one}{'' if n == 1 else 's'}"
+    return "less than a minute"
 
 
 # ---------------------------------------------------------------- the card
@@ -424,6 +909,7 @@ class SettingsCard(Card):
         self.link = link if link is not None else RobotLink()
         self.games = list(games if games is not None else GAMES)
         tab = str(spec.get("tab") or "settings").strip().lower()
+        tab = TAB_ALIASES.get(tab, tab)
         self.tab = tab if tab in TABS else "settings"
         self.offsets = {t: 0.0 for t in TABS}  # px scrolled, per tab
         self.velocity = 0.0
@@ -436,18 +922,24 @@ class SettingsCard(Card):
         self.values[VOLUME] = volume
         self.battery = self.link.battery()
         self.urls, self.local_only = self.link.dashboard()
+        self.software = self.link.software()
+        self.running: list[str] = []  # what is going on now (the Robot tab)
+        self.features: dict[str, Feature] = {}  # the Apps rows this robot has
+        self.active: set[str] = set()  # ... and the ones that are on right now
+        self.missing: set[str] = set()  # the Settings and Robot rows this robot has nothing for
+        self.busy: set[str] = set()  # rows whose button was tapped: it is on its way
+        self.confirm: tuple[str, float] | None = None  # (row, until) a row waiting for its second tap
         self.notice = ""
         self.notice_until = 0.0
         self.flash: tuple[str, float] | None = None  # (control id, when) a tapped control lights up
         self.starting: str | None = None  # a game being started
         self.sleeping = False  # asked to sleep (the service closes the card when LittleBot falls asleep)
-        self.saving = False  # "Save the last 3 minutes" is on its way
-        self.calling = False  # the WhatsApp row was tapped: opening (or closing) is on its way
-        self.whatsapp_on = self.link.whatsapp_on()
         self.clip_minutes = self.link.clip_minutes()
+        self._plans: dict[str, tuple[list[tuple[str, str, int, int]], int]] | None = None
         self._poll = 0.0
         self._done_lock = threading.Lock()
         self._results: list[tuple[str, bool, str]] = []  # (what, ok, why) from the robot's loop
+        self.refresh()
 
     # ------------------------------------------------------------ the values
     @property
@@ -475,20 +967,95 @@ class SettingsCard(Card):
         v = str(self.values.get(ALWAYS) or "auto").lower()
         return v if v in ALWAYS_MODES else "auto"
 
+    @property
+    def armed(self) -> bool:
+        return bool(self.values.get(ARMED))
+
+    @property
+    def saving(self) -> bool:
+        return "clip" in self.busy
+
+    @property
+    def calling(self) -> bool:
+        return "whatsapp" in self.busy
+
+    @property
+    def whatsapp_on(self) -> bool:
+        return "whatsapp" in self.active
+
+    def switch_on(self, rid: str) -> bool:
+        """Whether the switch of row ``rid`` is on."""
+        return self.dark if rid == "dark" else bool(self.values.get(SWITCHES[rid]))
+
+    # ------------------------------------------------------------ what is there
+    def refresh(self) -> None:
+        """Ask the robot again which rows it has and what they can do (opening a tab, after a button)."""
+        features, missing = self.link.features(), self.link.missing()
+        if set(features) != set(self.features) or missing != self.missing:
+            self._plans = None
+        self.features, self.missing = features, missing
+        self.active = self.link.active() if self.link.ctx is not None else set()
+
+    def feature(self, rid: str) -> Feature | None:
+        f = self.features.get(rid)
+        if rid == "glance" and f is not None and not self.cards_on:
+            return Feature("off", "Info cards are switched off")
+        return f
+
+    def present(self, rid: str) -> bool:
+        """Whether row ``rid`` is on this robot's panel."""
+        if rid in APPS:
+            return rid in self.features
+        if rid == "battery":
+            return self.battery is not None
+        return rid not in self.missing
+
+    def row_ids(self, tab: str | None = None) -> list[str]:
+        """The rows of a tab, top to bottom (no headings)."""
+        return [rid for rid, kind, _y, _h in self.plan(tab) if kind != "head"]
+
     # ------------------------------------------------------------ layout
     def tab_rect(self, name: str) -> pygame.Rect:
         i = TABS.index(name)
         h = (RAIL.h - TAB_GAP * (len(TABS) - 1)) // len(TABS)
         return pygame.Rect(RAIL.x, RAIL.y + i * (h + TAB_GAP), RAIL.w, h)
 
+    def plan(self, tab: str | None = None) -> list[tuple[str, str, int, int]]:
+        """A tab's rows as (id, kind, y in the scrolled content, height), headings included."""
+        return self._plan(tab or self.tab)[0]
+
+    def _plan(self, tab: str) -> tuple[list[tuple[str, str, int, int]], int]:
+        if self._plans is None:
+            self._plans = {}
+            for name, rows in TAB_ROWS.items():
+                out: list[tuple[str, str, int, int]] = []
+                y = ROW_PAD
+                head: str | None = None
+                for rid, kind in rows:
+                    if kind == "head":
+                        head = rid
+                        continue
+                    if not self.present(rid):
+                        continue
+                    if kind == "note":
+                        head = None  # (the last words stand alone)
+                    if head is not None:
+                        out.append((head, "head", y, HEAD_H))
+                        y += HEAD_H
+                        head = None
+                    h = {"info": INFO_H, "dash": self._dash_layout()[1], "note": self._note_layout()[1]}.get(kind,
+                                                                                                           ROW_H)
+                    out.append((rid, kind, y, h))
+                    y += h
+                self._plans[name] = (out, y + ROW_PAD)
+        return self._plans.get(tab, ([], VIEW.h))
+
     def content_height(self, tab: str | None = None) -> int:
         tab = tab or self.tab
-        if tab == "settings":
-            return 2 * ROW_PAD + len(_ROWS) * ROW_H
         if tab == "games":
             rows = -(-len(self.games) // G_COLS)
             return 2 * G_PAD + rows * G_H + max(0, rows - 1) * G_GAP
-        return VIEW.h
+        return self._plan(tab)[1]
 
     @property
     def max_offset(self) -> float:
@@ -502,9 +1069,13 @@ class SettingsCard(Card):
     def offset(self, value: float) -> None:
         self.offsets[self.tab] = float(value)
 
-    def row_rect(self, i: int) -> pygame.Rect:
-        """The settings tab's row ``i`` (volume, brightness, dark, flip, cards, sleep, always, clip), scrolled."""
-        return pygame.Rect(ROW_X, int(VIEW.y + ROW_PAD + i * ROW_H - self.offsets["settings"]), ROW_W, ROW_H)
+    def row_rect(self, rid: str, tab: str | None = None) -> pygame.Rect | None:
+        """Where row ``rid`` is now (scrolled), or None when it isn't on this robot's panel."""
+        tab = tab or self.tab
+        for row, _kind, y, h in self.plan(tab):
+            if row == rid:
+                return pygame.Rect(ROW_X, int(VIEW.y + y - self.offsets[tab]), ROW_W, h)
+        return None
 
     def tile_rect(self, i: int) -> pygame.Rect:
         """The games tab's tile ``i`` (reading order), scrolled."""
@@ -517,22 +1088,23 @@ class SettingsCard(Card):
         the panel)."""
         out = [Control(f"tab:{t}", self.tab_rect(t), scrolls=False) for t in TABS]
         out.append(Control("close", CLOSE.copy(), scrolls=False))
-        if self.tab == "settings":
-            for i, (rid, kind) in enumerate(_ROWS):
-                r = self.row_rect(i)
-                cy = r.centery
-                if kind == "level":
-                    plus = pygame.Rect(r.right - BUTTON, cy - BUTTON // 2, BUTTON, BUTTON)
-                    bar = pygame.Rect(plus.x - 12 - BAR_W, cy - BUTTON // 2, BAR_W, BUTTON)
-                    minus = pygame.Rect(bar.x - 12 - BUTTON, cy - BUTTON // 2, BUTTON, BUTTON)
-                    out += [Control(f"{rid}-", minus), Control(f"{rid}:bar", bar, focusable=False),
-                            Control(f"{rid}+", plus)]
-                elif kind == "switch":
-                    out.append(Control(rid, r.copy()))  # the whole row: a big target
-                else:  # the sleep button
-                    out.append(Control(rid, pygame.Rect(r.right - SLEEP_W, cy - BUTTON // 2, SLEEP_W, BUTTON)))
-        elif self.tab == "games":
-            out += [Control(f"game:{g.id}", self.tile_rect(i)) for i, g in enumerate(self.games)]
+        if self.tab == "games":
+            return out + [Control(f"game:{g.id}", self.tile_rect(i)) for i, g in enumerate(self.games)]
+        top = int(VIEW.y - self.offset)
+        for rid, kind, y, h in self.plan():
+            r = pygame.Rect(ROW_X, top + y, ROW_W, h)
+            cy = r.centery
+            if kind == "level":
+                plus = pygame.Rect(r.right - BUTTON, cy - BUTTON // 2, BUTTON, BUTTON)
+                bar = pygame.Rect(plus.x - 12 - BAR_W, cy - BUTTON // 2, BAR_W, BUTTON)
+                minus = pygame.Rect(bar.x - 12 - BUTTON, cy - BUTTON // 2, BUTTON, BUTTON)
+                out += [Control(f"{rid}-", minus), Control(f"{rid}:bar", bar, focusable=False),
+                        Control(f"{rid}+", plus)]
+            elif kind == "switch":
+                out.append(Control(rid, r.copy()))  # the whole row: a big target
+            elif kind == "button":
+                w = SLEEP_W if rid == "sleep" else BUTTON_W
+                out.append(Control(rid, pygame.Rect(r.right - w, cy - BUTTON // 2, w, BUTTON)))
         return out
 
     def control(self, cid: str) -> Control | None:
@@ -567,6 +1139,8 @@ class SettingsCard(Card):
                     self.offset = target
         if self.notice and self.t >= self.notice_until:
             self.notice = ""
+        if self.confirm is not None and self.t >= self.confirm[1]:
+            self.confirm = None
         self._take_results()
         self._poll -= dt
         if self._poll <= 0:
@@ -574,7 +1148,8 @@ class SettingsCard(Card):
             self.sync()
 
     def sync(self) -> None:
-        """Pick up what landed, and changes made elsewhere (the voice, the dashboard, an edge swipe)."""
+        """Pick up what landed, and changes made elsewhere (the voice, the dashboard, an edge swipe, something
+        opening or closing)."""
         landed, failed = self.link.landed()
         for key, value in landed.items():
             if key in DEFAULTS and value is not None and not self.link.busy(key):
@@ -586,8 +1161,19 @@ class SettingsCard(Card):
             if key in failed or value != self._seen.get(key):
                 self.values[key] = value
             self._seen[key] = value
-        if self.tab == "about":
-            self.battery = self.link.battery()
+        if self.tab == "apps":
+            self.refresh()
+        elif self.tab == "robot":
+            self._read_robot()
+
+    def _read_robot(self) -> None:
+        """The Robot tab's readings: the battery, what is running, how long it has been on."""
+        had = self.battery is not None
+        self.battery = self.link.battery()
+        if (self.battery is not None) != had:
+            self._plans = None
+        self.software = self.link.software()
+        self.running = self.link.running() if self.link.ctx is not None else []
 
     def _take_results(self) -> None:
         with self._done_lock:
@@ -598,23 +1184,37 @@ class SettingsCard(Card):
                 if not ok:
                     self.say_notice("LittleBot can't go to sleep right now.")
                     self.host.sound("uhoh")
-            elif what == "whatsapp":
-                self.calling = False
-                self.whatsapp_on = self.link.whatsapp_on()
-                if not ok:
-                    self.say_notice(why or "WhatsApp didn't open.")
-                    self.host.sound("uhoh")
-            elif what == "clip":
-                self.saving = False
-                self.say_notice(why or ("Saved." if ok else "That couldn't be saved."))
-                if not ok:
-                    self.host.sound("uhoh")
             elif what.startswith("game:"):
                 name = next((g.name for g in self.games if g.id == what[5:]), "That game")
                 self.starting = None
                 if not ok:
                     self.say_notice(why or f"{name} can't start right now.")
                     self.host.sound("uhoh")
+            else:
+                self._done(what, ok, why)
+
+    def _done(self, rid: str, ok: bool, why: str) -> None:
+        """A row's button finished on the robot's loop."""
+        if not (ok and rid in ("restart", "poweroff")):  # (those two stay "on their way" until LittleBot is gone)
+            self.busy.discard(rid)
+        self.refresh()
+        if not ok:
+            self.say_notice(why or FAILED.get(rid, "That didn't work."))
+            self.host.sound("uhoh")
+        elif rid == "clip":
+            self.say_notice(why or "Saved.")
+        elif rid == "video":
+            self.say_notice("Recording. Tap Stop to save it." if "video" in self.active else "Saved in the gallery.")
+        elif rid == "iphone" and "iphone" in self.active:
+            self.say_notice(f"On the iPhone: Screen Mirroring, {self.link.airplay_name()}.")
+        elif rid == "restart":
+            self.say_notice("Restarting. Back in about a minute.")
+        elif rid == "poweroff":
+            self.say_notice("Switching off. Goodbye!")
+        elif rid == "stop":
+            self.say_notice("Everything is stopped.")
+        elif rid == "demo":
+            self.host.close()  # the face shows its demo
 
     def _result(self, what: str) -> Callable[..., None]:
         """A callback for the robot's loop: noted, and taken in on the display thread (``update``)."""
@@ -634,6 +1234,7 @@ class SettingsCard(Card):
         if self.max_offset <= 0:
             return
         self.dragging = True
+        self.confirm = None
         self.scroll_by(-dy)
         self.velocity = art.lerp(self.velocity, -dy * 30.0, 0.5)  # ~30 fps of motion events
 
@@ -646,6 +1247,7 @@ class SettingsCard(Card):
         self.keyboard = False
         c = self.control_at(x, y)
         if c is None:
+            self.confirm = None
             return False
         if c.focusable:
             self.focus = c.id
@@ -722,6 +1324,8 @@ class SettingsCard(Card):
     # ------------------------------------------------------------ what a press does
     def press(self, cid: str, x: float | None = None) -> None:
         self.flash = (cid, self.t)
+        if self.confirm is not None and self.confirm[0] != cid:
+            self.confirm = None  # a tap elsewhere: the question is off
         if cid == "close":
             self.host.sound("pop")
             self.host.close()
@@ -744,20 +1348,21 @@ class SettingsCard(Card):
                     self.set_brightness(max(BRIGHTNESS_MIN, level))
         elif cid == "dark":
             self.set_dark(not self.dark)
-        elif cid == "flip":
-            self.set_flipped(not self.flipped)
-        elif cid == "cards":
-            self.toggle_cards()
+        elif cid in SWITCHES:
+            self.set_switch(cid, not self.switch_on(cid))
         elif cid == "sleep":
             self.go_to_sleep()
+        elif cid == "rest":
+            self.set_value(REST_AFTER, next_rest(self.values.get(REST_AFTER)))
         elif cid == "always":
             self.set_always(ALWAYS_MODES[(ALWAYS_MODES.index(self.always) + 1) % len(ALWAYS_MODES)])
-        elif cid == "clip":
-            self.save_clip()
-        elif cid == "whatsapp":
-            self.open_whatsapp()
+        elif cid == "motors":
+            self.disarm()
+        elif cid in APPS or cid in ACTIONS:
+            self.run(cid)
 
     def open_tab(self, name: str) -> None:
+        name = TAB_ALIASES.get(name, name)
         if name not in TABS:
             return
         if name != self.tab:
@@ -765,9 +1370,20 @@ class SettingsCard(Card):
             self.tab = name
             self.velocity = 0.0
             self.dragging = False
-            if name == "about":
-                self.battery = self.link.battery()
+            self.confirm = None
+            if name == "robot":
+                self._read_robot()
+            self.refresh()
         self.focus = f"tab:{name}"
+
+    def confirmed(self, rid: str) -> bool:
+        """True on the second tap of a row that asks for one (``CONFIRM``); the first only asks."""
+        if self.confirm is not None and self.confirm[0] == rid and self.t < self.confirm[1]:
+            self.confirm = None
+            return True
+        self.confirm = (rid, self.t + CONFIRM_SECONDS)
+        self.host.sound("pop")
+        return False
 
     def set_volume(self, v: float) -> None:
         v = round(art.clamp(v, 0.0, self.max_volume), 3)
@@ -787,50 +1403,65 @@ class SettingsCard(Card):
         self.link.set_setting(BRIGHTNESS, v)  # the display loop applies it
         self.host.sound("click")
 
+    def set_value(self, key: str, value: Any) -> None:
+        """A setting, at once on the screen and on its way to the robot."""
+        self.values[key] = value
+        self.link.set_setting(key, value)
+        self.host.sound("click")
+
     def set_dark(self, on: bool) -> None:
-        self.values[THEME] = "dark" if on else "light"
-        self.link.set_setting(THEME, self.values[THEME])  # the display loop draws the next frame in it
-        self.host.sound("click")
+        self.set_value(THEME, "dark" if on else "light")  # the display loop draws the next frame in it
 
-    def set_flipped(self, on: bool) -> None:
-        self.values[FLIPPED] = bool(on)
-        self.link.set_setting(FLIPPED, bool(on))
-        self.host.sound("click")
-
-    def toggle_cards(self) -> None:
-        """Info cards during chats, on or off. (The screen service keeps this panel up, and lets it open, with
-        them off: ``service.ALWAYS_SHOWN``.)"""
-        on = not self.cards_on
-        self.values[CARDS] = on
-        self.host.sound("click")
-        self.link.set_setting(CARDS, on)
+    def set_switch(self, rid: str, on: bool) -> None:
+        """A switch row. The microphone and the camera go off at once, and on again only with a second tap (a
+        child can end up in this panel)."""
+        if on and rid in CONFIRM and not self.confirmed(rid):
+            return
+        self.set_value(SWITCHES[rid], bool(on))
 
     def set_always(self, mode: str) -> None:
         """Always recording: auto (while plugged in), on (on the battery too, until it is low) or off. The capture
         service follows the setting (and puts "on" back to "auto" by itself)."""
-        if mode not in ALWAYS_MODES:
+        if mode in ALWAYS_MODES:
+            self.set_value(ALWAYS, mode)
+
+    def disarm(self) -> None:
+        """The Motors row: armed motors are switched off (never on: arming is a typed step on the dashboard)."""
+        if not self.armed:
+            self.host.sound("boop")
+            self.say_notice("The motors are off. Arming is on the dashboard.")
             return
-        self.values[ALWAYS] = mode
-        self.link.set_setting(ALWAYS, mode)
+        self.values[ARMED] = False
+        self.link.disarm()
         self.host.sound("click")
+
+    def run(self, rid: str) -> None:
+        """A row's button: an app opens (or closes, while it is on), or one of the Robot tab's actions runs."""
+        if rid in self.busy:
+            return
+        on = rid in self.active
+        if rid in APPS:
+            f = self.feature(rid)
+            if f is None:
+                return
+            if f.state == "off" and not on:  # greyed: it only says what it needs
+                self.host.sound("boop")
+                self.say_notice(f.words + ".")
+                return
+        if rid in CONFIRM and not self.confirmed(rid):
+            return
+        self.host.sound("click")
+        self.busy.add(rid)
+        self.link.run(rid, on, self._result(rid))
+        self._take_results()
 
     def save_clip(self) -> None:
         """What the always-recording buffer holds becomes a video in the gallery."""
-        if self.saving:
-            return
-        self.host.sound("click")
-        self.saving = True
-        self.link.save_clip(self._result("clip"))
-        self._take_results()
+        self.run("clip")
 
     def open_whatsapp(self) -> None:
         """WhatsApp for a video call takes the screen (this card goes); tapped while it is open, it closes."""
-        if self.calling:
-            return
-        self.host.sound("click")
-        self.calling = True
-        self.link.whatsapp(self._result("whatsapp"))
-        self._take_results()
+        self.run("whatsapp")
 
     def go_to_sleep(self) -> None:
         if self.sleeping:
@@ -856,13 +1487,14 @@ class SettingsCard(Card):
         self._take_results()
 
     def say_notice(self, text: str) -> None:
-        self.notice = str(text)[:60]
+        self.notice = str(text)[:NOTICE_CHARS]
         self.notice_until = self.t + NOTICE_SECONDS
 
     # ------------------------------------------------------------ the voice
     def command(self, action: str, args: dict[str, Any]) -> bool:
         if action == "tab":
             name = str(args.get("name") or args.get("tab") or "").strip().lower()
+            name = TAB_ALIASES.get(name, name)
             if name in TABS:
                 self.open_tab(name)
                 return True
@@ -884,21 +1516,140 @@ class SettingsCard(Card):
         if self.tab == "games":
             names = ", ".join(g.name for g in self.games)
             return f"{line} Showing the games: {names}."
-        if self.tab == "about":
+        if self.tab == "apps":
+            names = ", ".join(self._row_words(rid)[0] for rid in self.row_ids("apps"))
+            return f"{line} Showing what can open on the screen: {names}."
+        if self.tab == "robot":
             where = " or ".join(self.urls) or "the dashboard"
             bat = ""
             if self.battery is not None:
                 charging = ", charging" if self.battery["charging"] else ""
                 bat = f" The battery is at {self.battery['percent']}%{charging}."
-            return f"{line} Showing about: the parent dashboard is at {where}.{bat}"
+            return f"{line} Showing the robot: the parent dashboard is at {where}.{bat}"
         return line
 
     def status(self) -> dict[str, Any]:
+        apps = {rid: ("on" if rid in self.active else f.state) for rid, f in self.features.items()}
         return {**super().status(), "tab": self.tab, "volume": round(self.volume, 3),
                 "max_volume": round(self.max_volume, 3), "brightness": round(self.brightness, 3), "dark": self.dark,
                 "flipped": self.flipped, "cards": self.cards_on, "always_recording": self.always,
-                "focus": self.focus, "offset": round(self.offset),
+                "focus": self.focus, "offset": round(self.offset), "apps": apps,
+                "confirm": self.confirm[0] if self.confirm else None,
                 "starting": self.starting, "dashboard": list(self.urls), "battery": self.battery}
+
+    # ------------------------------------------------------------ what the rows say
+    def _asking(self, rid: str) -> bool:
+        return self.confirm is not None and self.confirm[0] == rid
+
+    def _row_words(self, rid: str) -> tuple[str, str]:
+        """A row's name and the small words under it."""
+        v = self.values
+        if rid in CONFIRM and self._asking(rid):
+            name = {"mic": "Microphone", "camera": "Camera", "restart": "Restart LittleBot",
+                    "poweroff": "Switch off"}[rid]
+            return name, CONFIRM[rid]
+        if rid == "vol":
+            top = round(self.max_volume * 100)
+            return "Volume", ("The most allowed" if self.volume >= self.max_volume - 1e-6 else f"Up to {top}%")
+        if rid == "bright":
+            return "Brightness", "The screen"
+        if rid == "dark":
+            return "Dark mode", "Night colours, glowing eyes"
+        if rid == "flip":
+            return "Upside down", "Turn the screen round"
+        if rid == "cards":
+            return "Info cards", "Pictures and facts in chats"
+        if rid == "sleep":
+            return "Go to sleep", "Sleepy face, quiet"
+        if rid == "doze":
+            return "Doze when quiet", "Sleepy eyes after a little while"
+        if rid == "rest":
+            if int(_num(v.get(REST_AFTER), 180)) <= 0:
+                return "Rest in the dark", "Never: the face stays bright"
+            return "Rest in the dark", ("The screen goes off after quiet minutes" if v.get(REST_MODE) == "off" else
+                                        "The face sleeps after quiet minutes")
+        if rid == "mic":
+            return "Microphone", ("LittleBot can hear" if v.get(MIC) else "Off: LittleBot can't hear")
+        if rid == "wake":
+            if not v.get(MIC):
+                return "\"Hey LittleBot\"", "Needs the microphone"
+            return "\"Hey LittleBot\"", ("Wakes it for a chat" if v.get(WAKE) else "It doesn't listen for its name")
+        if rid == "camera":
+            return "Camera", ("LittleBot can see" if v.get(CAMERA) else "Off: LittleBot can't see")
+        if rid == "follow":
+            return "Follow faces", ("Needs the camera" if not v.get(CAMERA) and "camera" not in self.missing else
+                                    "Its eyes look at you")
+        if rid == "lowbat":
+            return "Battery warnings", "Says when it needs charging"
+        if rid == "door":
+            return "Door alerts", "Says when someone is at the door"
+        if rid == "always":
+            return "Always recording", ALWAYS_WORDS[self.always]
+        if rid == "clip":
+            f = self.feature(rid)
+            return (f"Save the last {self.clip_minutes:g} minutes",
+                    f.words if f is not None and f.state == "off" else "As a video in the gallery")
+        if rid in APP_WORDS:
+            name, what = APP_WORDS[rid]
+            f = self.feature(rid)
+            if rid in self.active:
+                return name, APP_ON_WORDS.get(rid, "On the screen now")
+            return name, (f.words if f is not None and f.state == "off" else what)
+        if rid == "stop":
+            now = ", ".join(self.running[:2])  # (two fit beside the button)
+            return "Stop everything", (f"Now: {now}" if now else "Talking, music, games, moving")
+        if rid == "motors":
+            return "Motors", ("Armed: they can move" if self.armed else "Off. Arming is on the dashboard")
+        if rid == "demo":
+            return "Test the screen", "A short show of faces"
+        if rid == "restart":
+            return "Restart LittleBot", "Back in about a minute"
+        if rid == "poweroff":
+            return "Switch off", "Everything stops safely first"
+        if rid == "battery":
+            b = self.battery or {}
+            left = b.get("minutes_left")
+            if b.get("full"):
+                return "Battery", "Full"
+            if b.get("charging"):
+                return "Battery", "Charging"
+            if left:
+                return "Battery", f"About {ago(left * 60)} left"
+            return "Battery", ("Plugged in" if b.get("plugged_in") else "On the battery")
+        if rid == "software":
+            s = self.software
+            bits = [f"On for {ago(s['uptime'])}"] if s.get("uptime") is not None else []
+            if s.get("temperature") is not None:
+                bits.append(f"{round(s['temperature'])} degrees inside")
+            return f"LittleBot {s.get('version', '')}".strip(), ". ".join(bits)
+        return rid, ""
+
+    def _button_words(self, rid: str) -> tuple[str, str, bool, art.Color]:
+        """A row's button: (its word, its icon, dimmed, its colour)."""
+        col = _ROW_COLOURS.get(rid, art.SKY)
+        if rid in self.busy:
+            return {"clip": "Saving", "restart": "Restarting", "poweroff": "Goodbye"}.get(rid, "Wait"), "", True, col
+        if rid == "sleep":
+            return "Sleep now", "sleep", self.sleeping, col
+        if rid == "rest":
+            off = int(_num(self.values.get(REST_AFTER), 180)) <= 0
+            return rest_name(self.values.get(REST_AFTER)), "", off, col
+        if rid == "always":
+            return ALWAYS_NAMES[self.always], "", self.always == "off", col
+        if rid == "motors":
+            return ("Disarm", "", False, art.STRAWBERRY) if self.armed else ("Off", "", True, col)
+        if rid == "stop":
+            return "Stop", "", False, col
+        if rid == "demo":
+            return "Start", "", False, col
+        if rid == "restart":
+            return ("Yes, restart" if self._asking(rid) else "Restart"), "", False, col
+        if rid == "poweroff":
+            return ("Yes, off" if self._asking(rid) else "Switch off"), "", False, col
+        on = rid in self.active
+        f = self.feature(rid)
+        words = APP_BUTTONS.get(rid, ("Open", "Close"))
+        return words[1 if on else 0], "", f is not None and f.state == "off" and not on, col
 
     # ------------------------------------------------------------ drawing
     def draw(self, surf: Any) -> None:
@@ -910,12 +1661,10 @@ class SettingsCard(Card):
         _kit.panel(surf, PANEL, radius=28)
         clip = surf.get_clip()
         surf.set_clip(VIEW.clip(clip))
-        if self.tab == "settings":
-            self._draw_settings(surf)
-        elif self.tab == "games":
+        if self.tab == "games":
             self._draw_games(surf)
         else:
-            self._draw_about(surf)
+            self._draw_rows(surf)
         surf.set_clip(clip)
         self._draw_scrollbar(surf)
         if self.keyboard:
@@ -927,19 +1676,35 @@ class SettingsCard(Card):
                 surf.blit(_focus_ring(r.w, r.h), r.topleft)
                 surf.set_clip(clip)
         if self.notice:
-            pill = art.pill(self.notice, BODY_PX, art.WHITE, art.inkier(art.STRAWBERRY, 0.15), pad=(22, 10))
-            art.blit_center(surf, pill, (PANEL.centerx, PANEL.bottom - 44))
+            self._draw_notice(surf)
 
     def _flashing(self, cid: str) -> bool:
         return self.flash is not None and self.flash[0] == cid and self.t - self.flash[1] < FLASH_SECONDS
+
+    def _draw_notice(self, surf: Any) -> None:
+        """What a button said (why it didn't work, what was saved): a pill over the panel's foot, two lines at most."""
+        lines = list(_kit.wrap(self.notice, BODY_PX, PANEL.w - 96))[:2]
+        fill = art.inkier(art.STRAWBERRY, 0.15)
+        if len(lines) < 2:
+            pill = art.pill(self.notice, BODY_PX, art.WHITE, fill, pad=(22, 10))
+            art.blit_center(surf, pill, (PANEL.centerx, PANEL.bottom - 44))
+            return
+        pitch = art.font(BODY_PX).get_linesize()
+        imgs = [art.text(s, BODY_PX, art.WHITE, on=fill) for s in lines]
+        w = max(i.get_width() for i in imgs) + 52
+        h = pitch * len(imgs) + 22
+        box = pygame.Rect(PANEL.centerx - w // 2, PANEL.bottom - 22 - h, w, h)
+        surf.blit(art.rounded_rect(w, h, 30, fill, shadow=3), box.topleft)
+        for n, img in enumerate(imgs):
+            surf.blit(img, img.get_rect(midtop=(box.centerx, box.y + 12 + n * pitch)))
 
     def _draw_header(self, surf: Any) -> None:
         room = CLOSE.x - 16 - TITLE_X
         title = art.text(_kit.ellipsize(self.title, TITLE_PX, room), TITLE_PX, art.INK)
         surf.blit(title, title.get_rect(midleft=(TITLE_X, _PY + 38)))
-        hint = {"settings": "Changes work straight away" if self.max_offset <= 0 else
-                "Changes work straight away. Drag for more",
-                "games": "Tap a game to play it", "about": "For grown-ups"}[self.tab]
+        hint = TAB_HINTS[self.tab]
+        if self.max_offset > 0 and self.tab != "robot":
+            hint += ". Drag for more"
         sub = art.text(_kit.ellipsize(hint, SMALL_PX, room), SMALL_PX, art.INK_SOFT)
         surf.blit(sub, sub.get_rect(midleft=(TITLE_X + 2, _PY + 86)))
 
@@ -952,10 +1717,12 @@ class SettingsCard(Card):
             fill = art.inkier(col, 0.3) if on else art.mix(art.WHITE, col, 0.25)
         border = art.inkier(col, 0.4) if on else _kit.PANEL_BORDER
         surf.blit(art.rounded_rect(r.w, r.h, 28, fill, shadow=5, border=border, border_w=3), r.topleft)
-        icon = _icon(name, ICON_PX + 8, art.WHITE if on else col)
-        art.blit_center(surf, icon, (r.centerx, r.y + r.h * 0.38))
+        icon = _icon(name, 46, art.WHITE if on else col)
         label = art.text(TAB_NAMES[name], BODY_PX, art.WHITE if on else art.INK, on=fill)
-        surf.blit(label, label.get_rect(center=(r.centerx, r.y + r.h * 0.76)))
+        w = icon.get_width() + 12 + label.get_width()  # side by side: four tabs fit the rail
+        x = r.centerx - w // 2
+        surf.blit(icon, icon.get_rect(midleft=(x, r.centery)))
+        surf.blit(label, label.get_rect(midleft=(x + icon.get_width() + 12, r.centery + 1)))
 
     def _draw_close(self, surf: Any) -> None:
         r = CLOSE
@@ -969,70 +1736,78 @@ class SettingsCard(Card):
         surf.blit(icon, icon.get_rect(midleft=(x, r.centery)))
         surf.blit(label, label.get_rect(midleft=(x + icon.get_width() + 12, r.centery + 1)))
 
-    # the settings tab
-    def _draw_settings(self, surf: Any) -> None:
+    # the rows (the settings, the apps, the robot)
+    def _draw_rows(self, surf: Any) -> None:
         controls = {c.id: c.rect for c in self.controls()}
-        for i, (rid, kind) in enumerate(_ROWS):
-            r = self.row_rect(i)
+        top = int(VIEW.y - self.offset)
+        before = "head"
+        if not self.plan():  # (the Apps tab of a robot with none of them)
+            for n, (words, px, ink) in enumerate(((EMPTY_WORDS[0], BODY_PX, art.INK),
+                                                  (EMPTY_WORDS[1], SMALL_PX, _kit.TEXT_SOFT))):
+                img = art.text(_kit.ellipsize(words, px, VIEW.w - 60), px, ink)
+                surf.blit(img, img.get_rect(center=(VIEW.centerx, VIEW.centery - 22 + n * 48)))
+            return
+        for rid, kind, y, h in self.plan():
+            r = pygame.Rect(ROW_X, top + y, ROW_W, h)
+            first, before = before == "head", kind
             if r.bottom < VIEW.top or r.top > VIEW.bottom:
                 continue
-            if i:
+            if kind == "head":
+                self._draw_head(surf, rid[5:], r)
+                continue
+            if not first:
                 surf.blit(_divider(r.w), (r.x, r.y - 1))
-            col = _ROW_COLOURS[rid]
-            label, sub = self._row_words(rid)
-            if kind == "switch" and self._flashing(rid):
-                surf.blit(art.rounded_rect(r.w + 12, r.h - 8, 20, art.mix(art.WHITE, col, 0.22)), (r.x - 6, r.y + 4))
-            _badge(surf, rid, col, (r.x + 32, r.centery))
-            tx = r.x + 74
-            right = (controls.get(f"{rid}-") or controls.get(rid) or r).x if kind != "switch" else r.right - SWITCH_W
-            room = right - 14 - tx
-            name = art.text(_kit.ellipsize(label, BODY_PX, room), BODY_PX, art.INK)
-            if sub:
-                sub_img = art.text(_kit.ellipsize(sub, SMALL_PX, room), SMALL_PX, _kit.TEXT_SOFT)
-                gap = 6
-                top = r.centery - (name.get_height() + gap + sub_img.get_height()) // 2
-                surf.blit(name, (tx, top))
-                surf.blit(sub_img, (tx + 1, top + name.get_height() + gap))
+            if kind == "dash":
+                self._draw_dash(surf, r)
+            elif kind == "note":
+                self._draw_note(surf, r)
+            elif kind == "info":
+                self._draw_info(surf, rid, r)
             else:
-                surf.blit(name, name.get_rect(midleft=(tx, r.centery + 1)))
-            if kind == "level":
-                self._draw_level(surf, rid, controls)
-            elif kind == "switch":
-                on = {"dark": self.dark, "flip": self.flipped, "cards": self.cards_on}[rid]
-                sw = pygame.Rect(r.right - SWITCH_W, r.centery - SWITCH_H // 2, SWITCH_W, SWITCH_H)
-                surf.blit(_switch(on, col), sw.topleft)
-            elif rid == "always":
-                self._draw_button(surf, controls[rid], ALWAYS_NAMES[self.always], col, "", self._flashing(rid),
-                                  dim=self.always == "off")
-            elif rid == "clip":
-                self._draw_button(surf, controls[rid], "Saving" if self.saving else "Save", col, "",
-                                  self._flashing(rid), dim=self.saving)
-            elif rid == "whatsapp":
-                label = "Wait" if self.calling else "Close" if self.whatsapp_on else "Open"
-                self._draw_button(surf, controls[rid], label, col, "", self._flashing(rid), dim=self.calling)
-            else:
-                self._draw_button(surf, controls[rid], "Sleep now", art.PERIWINKLE, "sleep", self._flashing(rid),
-                                  dim=self.sleeping)
+                self._draw_row(surf, rid, kind, r, controls)
 
-    def _row_words(self, rid: str) -> tuple[str, str]:
-        if rid == "vol":
-            top = round(self.max_volume * 100)
-            return "Volume", ("The most allowed" if self.volume >= self.max_volume - 1e-6 else f"Up to {top}%")
-        if rid == "bright":
-            return "Brightness", "The screen"
-        if rid == "dark":
-            return "Dark mode", "Night colours, glowing eyes"
-        if rid == "flip":
-            return "Upside down", "Turn the screen round"
-        if rid == "cards":
-            return "Info cards", "Pictures and facts in chats"
-        if rid == "always":
-            return "Always recording", ALWAYS_WORDS[self.always]
-        if rid == "clip":
-            return f"Save the last {self.clip_minutes:g} minutes", "As a video in the gallery"
-        if rid == "whatsapp":
-            return "WhatsApp", ("On the screen now" if self.whatsapp_on else "Video calls: call or answer")
-        return "Go to sleep", "Sleepy face, quiet"
+    def _draw_head(self, surf: Any, words: str, r: pygame.Rect) -> None:
+        """A group's heading: small soft words, low in its band, with a rule running on to the right."""
+        img = art.text(words, SMALL_PX, art.INK_SOFT)
+        y = r.bottom - 12 - img.get_height()
+        surf.blit(img, (r.x + 4, y))
+        x = r.x + 4 + img.get_width() + 14
+        if r.right - x > 20:
+            surf.blit(_divider(r.right - x), (x, y + img.get_height() // 2))
+
+    def _draw_row(self, surf: Any, rid: str, kind: str, r: pygame.Rect, controls: dict[str, pygame.Rect]) -> None:
+        col = _ROW_COLOURS.get(rid, art.SKY)
+        label, sub = self._row_words(rid)
+        asking = self._asking(rid)
+        f = self.feature(rid) if rid in APPS else None
+        grey = f is not None and f.state == "off" and rid not in self.active
+        if kind == "switch" and (self._flashing(rid) or asking):
+            tint = art.mix(art.WHITE, art.STRAWBERRY if asking else col, 0.22)
+            surf.blit(art.rounded_rect(r.w + 12, r.h - 8, 20, tint), (r.x - 6, r.y + 4))
+        _badge(surf, rid, art.mix(col, art.INK_SOFT, 0.55) if grey else col, (r.x + 32, r.centery))
+        tx = r.x + 74
+        right = (controls.get(f"{rid}-") or controls.get(rid) or r).x if kind != "switch" else r.right - SWITCH_W
+        room = right - 14 - tx
+        name = art.text(_kit.ellipsize(label, BODY_PX, room), BODY_PX, art.INK_SOFT if grey else art.INK)
+        if sub:
+            ink = art.inkier(art.STRAWBERRY, 0.3) if asking else _kit.TEXT_SOFT
+            sub_img = art.text(_kit.ellipsize(sub, SMALL_PX, room), SMALL_PX, ink)
+            gap = 6
+            y = r.centery - (name.get_height() + gap + sub_img.get_height()) // 2
+            surf.blit(name, (tx, y))
+            surf.blit(sub_img, (tx + 1, y + name.get_height() + gap))
+        else:
+            surf.blit(name, name.get_rect(midleft=(tx, r.centery + 1)))
+        if kind == "level":
+            self._draw_level(surf, rid, controls)
+        elif kind == "switch":
+            sw = pygame.Rect(r.right - SWITCH_W, r.centery - SWITCH_H // 2, SWITCH_W, SWITCH_H)
+            surf.blit(_switch(self.switch_on(rid), col), sw.topleft)
+        else:
+            word, icon, dim, colour = self._button_words(rid)
+            if asking:
+                colour = art.STRAWBERRY
+            self._draw_button(surf, controls[rid], word, colour, icon, self._flashing(rid), dim=dim)
 
     def _draw_level(self, surf: Any, rid: str, controls: dict[str, pygame.Rect]) -> None:
         col = _ROW_COLOURS[rid]
@@ -1099,47 +1874,58 @@ class SettingsCard(Card):
                     art.blit_center(surf, art.circle(6 if on else 5, art.inkier(col, 0.2)),
                                     (r.right - 46 + k * 15, r.y + 22))
 
-    # the about tab
-    def _draw_about(self, surf: Any) -> None:
-        x = VIEW.x + 22
-        y = VIEW.y + 14
-        room = VIEW.right - 22 - x
-        # the parent dashboard: where to open it
+    # the robot tab's own rows
+    def _chip(self, url: str) -> pygame.Surface:
+        return art.pill(_kit.ellipsize(url, BODY_PX, ROW_W - 74 - 40), BODY_PX, art.INK,
+                        art.mix(art.WHITE, art.SKY, 0.2), pad=(18, 8), border=art.mix(art.SKY, art.WHITE, 0.3))
+
+    def _dash_layout(self) -> tuple[list[tuple[str, int, int]], int]:
+        """The dashboard's addresses as chips, side by side while they fit: [(address, x, y in the row)], and the
+        row's height."""
+        x0, x, y, line = 74, 74, 80, 0
+        out: list[tuple[str, int, int]] = []
+        for u in self.urls:
+            w = self._chip(u).get_width()
+            line = self._chip(u).get_height()
+            if x > x0 and x + w > ROW_W:
+                x, y = x0, y + line + 10
+            out.append((u, x, y))
+            x += w + 14
+        return out, y + line + 18
+
+    def _draw_dash(self, surf: Any, r: pygame.Rect) -> None:
+        """The parent dashboard: where to open it."""
         where = ("Only on LittleBot itself: LAN access is off" if self.local_only else
                  "On a phone or computer on the same Wi-Fi")
-        y = self._about_row(surf, "dashboard", art.SKY, x, y, "The parent dashboard", sub=where)
-        cx, line = x + 70, 0
-        for u in self.urls:  # side by side while they fit
-            chip = art.pill(_kit.ellipsize(u, BODY_PX, room - 110), BODY_PX, art.INK, art.mix(art.WHITE, art.SKY, 0.2),
-                            pad=(18, 8), border=art.mix(art.SKY, art.WHITE, 0.3))
-            if cx > x + 70 and cx + chip.get_width() > x + room:
-                cx, y = x + 70, y + line + 10
-            surf.blit(chip, (cx, y))
-            cx += chip.get_width() + 14
-            line = chip.get_height()
-        y += line + 20
-        # the battery, when one is fitted
-        if self.battery is not None:
-            b = self.battery
-            words = f"{b['percent']}%"
-            words += ", full" if b["full"] else ", charging" if b["charging"] else (", plugged in" if b["plugged_in"]
-                                                                                   else "")
-            col = art.STRAWBERRY if b["percent"] < LOW_BATTERY and not b["charging"] else art.MINT
-            y = self._about_row(surf, "battery", col, x, y, "Battery", value=words, level=b["percent"] / 100)
-            y += 8
-        # how to open these settings
-        surf.blit(_divider(room), (x, y))
-        y += 14
-        lines = list(_kit.wrap(f"Hold a finger still for {HOLD_WORDS} anywhere to open these settings", BODY_PX,
-                               room - 74))
-        block = _kit.text_block(lines, BODY_PX, art.INK)
-        h = max(64, block.get_height())
-        _badge(surf, "hold", art.GRAPE, (x + 32, y + h // 2))
-        surf.blit(block, (x + 74, y + (h - block.get_height()) // 2))
+        self._draw_words(surf, "dashboard", art.SKY, r.x, r.y + 8, "The parent dashboard", where)
+        for u, x, y in self._dash_layout()[0]:
+            surf.blit(self._chip(u), (r.x + x, r.y + y))
 
-    def _about_row(self, surf: Any, icon: str, col: art.Color, x: int, y: int, label: str, *, sub: str = "",
-                   value: str = "", level: float | None = None) -> int:
-        """A heading with its badge (and a small line under it, or a value beside it); the y under it."""
+    def _draw_info(self, surf: Any, rid: str, r: pygame.Rect) -> None:
+        """A row that only says something: the battery (its level beside its name), the version."""
+        label, sub = self._row_words(rid)
+        y = r.y + (r.h - 68) // 2
+        if rid != "battery" or self.battery is None:
+            self._draw_words(surf, rid, _ROW_COLOURS.get(rid, art.GRAPE), r.x, y, label, sub)
+            return
+        b = self.battery
+        col = art.STRAWBERRY if b["percent"] < LOW_BATTERY and not b["charging"] else art.MINT
+        self._draw_words(surf, rid, col, r.x, y, label, sub, value=f"{b['percent']}%", level=b["percent"] / 100)
+
+    def _note_layout(self) -> tuple[list[str], int]:
+        lines = list(_kit.wrap(f"Hold a finger still for {HOLD_WORDS} anywhere to open these settings", BODY_PX,
+                               ROW_W - 74))
+        return lines, max(68, _kit.text_block(lines, BODY_PX, art.INK).get_height()) + 28
+
+    def _draw_note(self, surf: Any, r: pygame.Rect) -> None:
+        """How to open these settings."""
+        block = _kit.text_block(self._note_layout()[0], BODY_PX, art.INK)
+        _badge(surf, "hold", art.GRAPE, (r.x + 32, r.centery))
+        surf.blit(block, (r.x + 74, r.centery - block.get_height() // 2))
+
+    def _draw_words(self, surf: Any, icon: str, col: art.Color, x: int, y: int, label: str, sub: str = "", *,
+                    value: str = "", level: float | None = None) -> None:
+        """A badge, a name with small words under it, and a value beside the name (the battery's percent)."""
         h = 68
         c = (x + 32, y + h // 2)
         if level is not None:
@@ -1149,16 +1935,17 @@ class SettingsCard(Card):
             _badge(surf, icon, col, c)
         img = art.text(label, BODY_PX, art.INK)
         if sub:
-            note = art.text(_kit.ellipsize(sub, SMALL_PX, VIEW.right - 22 - (x + 74)), SMALL_PX, _kit.TEXT_SOFT)
+            note = art.text(_kit.ellipsize(sub, SMALL_PX, ROW_W - 74), SMALL_PX, _kit.TEXT_SOFT)
             top = c[1] - (img.get_height() + 6 + note.get_height()) // 2
             surf.blit(img, (x + 74, top))
             surf.blit(note, (x + 75, top + img.get_height() + 6))
+            mid = top + img.get_height() // 2
         else:
             surf.blit(img, img.get_rect(midleft=(x + 74, c[1] + 1)))
+            mid = c[1] + 1
         if value:
             v = art.text(value, BODY_PX, art.inkier(col, 0.45))
-            surf.blit(v, v.get_rect(midleft=(x + 74 + img.get_width() + 18, c[1] + 1)))
-        return y + h + 6
+            surf.blit(v, v.get_rect(midleft=(x + 74 + img.get_width() + 18, mid)))
 
     def _draw_scrollbar(self, surf: Any) -> None:
         total = self.content_height()
@@ -1173,13 +1960,16 @@ class SettingsCard(Card):
         surf.blit(art.rounded_rect(10, thumb_h, 5, art.INK_SOFT), (x, y))
 
 
-# the settings' rows, in order: (id, kind)
-_ROWS: tuple[tuple[str, str], ...] = (("vol", "level"), ("bright", "level"), ("dark", "switch"), ("flip", "switch"),
-                                      ("cards", "switch"), ("sleep", "button"), ("always", "button"),
-                                      ("clip", "button"), ("whatsapp", "button"))
-_ROW_COLOURS: dict[str, art.Color] = {"vol": art.SKY, "bright": art.TANGERINE, "dark": art.GRAPE,
-                                      "flip": art.PERIWINKLE, "cards": art.MINT, "sleep": art.PERIWINKLE,
-                                      "always": art.STRAWBERRY, "clip": art.STRAWBERRY, "whatsapp": art.MINT}
+_ROW_COLOURS: dict[str, art.Color] = {
+    "vol": art.SKY, "bright": art.TANGERINE, "dark": art.GRAPE, "flip": art.PERIWINKLE, "cards": art.MINT,
+    "sleep": art.PERIWINKLE, "doze": art.PERIWINKLE, "rest": art.GRAPE, "mic": art.STRAWBERRY, "wake": art.SKY,
+    "camera": art.TANGERINE, "follow": art.MINT, "lowbat": art.MINT, "door": art.TANGERINE,
+    "nanit": art.BUBBLEGUM, "doorcam": art.TANGERINE, "gallery": art.GRAPE, "photo": art.SKY,
+    "video": art.STRAWBERRY, "always": art.STRAWBERRY, "clip": art.STRAWBERRY, "whatsapp": art.MINT,
+    "iphone": art.PERIWINKLE, "phone": art.MINT, "android": art.MINT, "glance": art.SKY,
+    "stop": art.STRAWBERRY, "motors": art.TANGERINE, "software": art.GRAPE, "demo": art.BUBBLEGUM,
+    "restart": art.PERIWINKLE, "poweroff": art.STRAWBERRY,
+}
 
 
 # ---------------------------------------------------------------- sprites (cached per theme by art.cached)
@@ -1442,11 +2232,203 @@ def _icon_hold(s: pygame.Surface, z: float, c: art.Color) -> None:
                     max(2, int(z * 0.06)))
 
 
+_HOLE = (0, 0, 0, 0)  # cut out of an icon
+
+
+def _icon_grid(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """Apps: four rounded squares."""
+    for x in (0.08, 0.54):
+        for y in (0.08, 0.54):
+            pygame.draw.rect(s, c, pygame.Rect(z * x, z * y, z * 0.38, z * 0.38), border_radius=int(z * 0.1))
+
+
+def _icon_robot(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """The robot: a head with two eyes and an antenna."""
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.1, z * 0.3, z * 0.8, z * 0.58), border_radius=int(z * 0.2))
+    art.capsule(s, c, (z * 0.5, z * 0.12), (z * 0.5, z * 0.3), z * 0.08)
+    pygame.draw.circle(s, c, (z * 0.5, z * 0.1), z * 0.09)
+    for x in (0.34, 0.66):
+        pygame.draw.rect(s, _HOLE, pygame.Rect(z * (x - 0.08), z * 0.46, z * 0.16, z * 0.24),
+                         border_radius=int(z * 0.07))
+
+
+def _icon_zzz(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """Dozing: three Zs, growing."""
+    for x, y, d, w in ((0.1, 0.56, 0.3, 0.09), (0.46, 0.3, 0.24, 0.08), (0.72, 0.1, 0.18, 0.07)):
+        x0, y0, d0, lw = z * x, z * y, z * d, max(2, z * w)
+        art.capsule(s, c, (x0, y0), (x0 + d0, y0), lw)
+        art.capsule(s, c, (x0 + d0, y0), (x0, y0 + d0), lw)
+        art.capsule(s, c, (x0, y0 + d0), (x0 + d0, y0 + d0), lw)
+
+
+def _icon_rest(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """Resting in the dark: the screen with a moon on it."""
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.04, z * 0.14, z * 0.92, z * 0.66), border_radius=int(z * 0.14))
+    pygame.draw.circle(s, _HOLE, (z * 0.48, z * 0.48), z * 0.22)
+    pygame.draw.circle(s, c, (z * 0.6, z * 0.4), z * 0.2)
+    art.capsule(s, c, (z * 0.34, z * 0.92), (z * 0.66, z * 0.92), z * 0.08)
+
+
+def _icon_mic(s: pygame.Surface, z: float, c: art.Color) -> None:
+    art.capsule(s, c, (z * 0.5, z * 0.2), (z * 0.5, z * 0.5), z * 0.26)
+    lw = max(2, int(z * 0.08))
+    pygame.draw.arc(s, c, pygame.Rect(z * 0.2, z * 0.2, z * 0.6, z * 0.56), math.pi, math.tau, lw)
+    art.capsule(s, c, (z * 0.5, z * 0.76), (z * 0.5, z * 0.9), z * 0.08)
+    art.capsule(s, c, (z * 0.34, z * 0.92), (z * 0.66, z * 0.92), z * 0.08)
+
+
+def _icon_bubble(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """The wake word: a speech bubble."""
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.06, z * 0.12, z * 0.88, z * 0.58), border_radius=int(z * 0.22))
+    pygame.draw.polygon(s, c, [(z * 0.24, z * 0.64), (z * 0.2, z * 0.92), (z * 0.5, z * 0.66)])
+    for x in (0.3, 0.5, 0.7):
+        pygame.draw.circle(s, _HOLE, (z * x, z * 0.41), z * 0.065)
+
+
+def _icon_lens(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """The camera: its lens."""
+    pygame.draw.circle(s, c, (z / 2, z / 2), z * 0.44)
+    pygame.draw.circle(s, _HOLE, (z / 2, z / 2), z * 0.3)
+    pygame.draw.circle(s, c, (z / 2, z / 2), z * 0.19)
+    pygame.draw.circle(s, _HOLE, (z * 0.43, z * 0.43), z * 0.06)
+
+
+def _icon_eye(s: pygame.Surface, z: float, c: art.Color) -> None:
+    pygame.draw.ellipse(s, c, pygame.Rect(z * 0.04, z * 0.24, z * 0.92, z * 0.52))
+    pygame.draw.circle(s, _HOLE, (z / 2, z / 2), z * 0.2)
+    pygame.draw.circle(s, c, (z / 2, z / 2), z * 0.11)
+
+
+def _icon_bell(s: pygame.Surface, z: float, c: art.Color) -> None:
+    pygame.draw.circle(s, c, (z / 2, z * 0.42), z * 0.3)
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.2, z * 0.42, z * 0.6, z * 0.3))
+    art.capsule(s, c, (z * 0.12, z * 0.74), (z * 0.88, z * 0.74), z * 0.1)
+    pygame.draw.circle(s, c, (z / 2, z * 0.9), z * 0.09)
+    pygame.draw.circle(s, c, (z / 2, z * 0.1), z * 0.07)
+
+
+def _icon_low(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """Battery warnings: a battery with a little left in it."""
+    body = pygame.Rect(z * 0.04, z * 0.26, z * 0.8, z * 0.48)
+    pygame.draw.rect(s, c, body, border_radius=int(z * 0.1))
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.84, z * 0.4, z * 0.1, z * 0.2), border_radius=int(z * 0.04))
+    inner = body.inflate(-z * 0.14, -z * 0.14)
+    pygame.draw.rect(s, _HOLE, pygame.Rect(inner.x + inner.w * 0.34, inner.y, inner.w * 0.66, inner.h),
+                     border_radius=int(z * 0.04))
+
+
+def _icon_baby(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """The baby camera: a little face with a curl."""
+    pygame.draw.circle(s, c, (z / 2, z * 0.56), z * 0.38)
+    pygame.draw.arc(s, c, pygame.Rect(z * 0.4, z * 0.02, z * 0.26, z * 0.26), math.pi * 0.2, math.pi * 1.5,
+                    max(2, int(z * 0.08)))
+    for x in (0.37, 0.63):
+        pygame.draw.circle(s, _HOLE, (z * x, z * 0.52), z * 0.055)
+    pygame.draw.arc(s, _HOLE, pygame.Rect(z * 0.38, z * 0.5, z * 0.24, z * 0.24), math.pi * 1.15, math.pi * 1.85,
+                    max(2, int(z * 0.06)))
+
+
+def _icon_door(s: pygame.Surface, z: float, c: art.Color) -> None:
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.22, z * 0.06, z * 0.56, z * 0.84), border_radius=int(z * 0.08))
+    pygame.draw.circle(s, _HOLE, (z * 0.64, z * 0.5), z * 0.06)
+    art.capsule(s, c, (z * 0.08, z * 0.92), (z * 0.92, z * 0.92), z * 0.08)
+
+
+def _icon_picture(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """The gallery: a picture of hills and a sun."""
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.04, z * 0.14, z * 0.92, z * 0.72), border_radius=int(z * 0.14))
+    pygame.draw.circle(s, _HOLE, (z * 0.3, z * 0.36), z * 0.09)
+    pygame.draw.polygon(s, _HOLE, [(z * 0.14, z * 0.74), (z * 0.4, z * 0.46), (z * 0.54, z * 0.6),
+                                   (z * 0.68, z * 0.42), (z * 0.88, z * 0.74)])
+
+
+def _icon_photo(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """A photo: a camera."""
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.04, z * 0.26, z * 0.92, z * 0.6), border_radius=int(z * 0.14))
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.32, z * 0.12, z * 0.36, z * 0.24), border_radius=int(z * 0.07))
+    pygame.draw.circle(s, _HOLE, (z / 2, z * 0.56), z * 0.2)
+    pygame.draw.circle(s, c, (z / 2, z * 0.56), z * 0.1)
+
+
+def _icon_film(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """A video: a frame with a play triangle."""
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.04, z * 0.16, z * 0.92, z * 0.68), border_radius=int(z * 0.14))
+    pygame.draw.polygon(s, _HOLE, [(z * 0.4, z * 0.33), (z * 0.4, z * 0.67), (z * 0.68, z * 0.5)])
+
+
+def _icon_phone(s: pygame.Surface, z: float, c: art.Color) -> None:
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.24, z * 0.04, z * 0.52, z * 0.92), border_radius=int(z * 0.12))
+    pygame.draw.rect(s, _HOLE, pygame.Rect(z * 0.31, z * 0.14, z * 0.38, z * 0.6), border_radius=int(z * 0.04))
+    pygame.draw.circle(s, _HOLE, (z / 2, z * 0.85), z * 0.045)
+
+
+def _icon_android(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """Android: the little green robot's head."""
+    pygame.draw.circle(s, c, (z / 2, z * 0.62), z * 0.42)
+    pygame.draw.rect(s, _HOLE, pygame.Rect(0, z * 0.64, z, z * 0.4))
+    for x, dx in ((0.3, -0.1), (0.7, 0.1)):
+        art.capsule(s, c, (z * x, z * 0.3), (z * (x + dx), z * 0.1), z * 0.07)
+        pygame.draw.circle(s, _HOLE, (z * (0.5 + (x - 0.5) * 0.9), z * 0.44), z * 0.055)
+    pygame.draw.rect(s, c, pygame.Rect(z * 0.08, z * 0.7, z * 0.84, z * 0.2), border_radius=int(z * 0.08))
+
+
+def _icon_clock(s: pygame.Surface, z: float, c: art.Color) -> None:
+    pygame.draw.circle(s, c, (z / 2, z / 2), z * 0.45)
+    art.capsule(s, _HOLE, (z / 2, z / 2), (z / 2, z * 0.22), z * 0.09)
+    art.capsule(s, _HOLE, (z / 2, z / 2), (z * 0.7, z * 0.6), z * 0.09)
+
+
+def _icon_stop(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """Stop: an eight-sided sign with a bar."""
+    pts = [(z / 2 + math.cos(math.pi / 8 + i * math.pi / 4) * z * 0.48,
+            z / 2 + math.sin(math.pi / 8 + i * math.pi / 4) * z * 0.48) for i in range(8)]
+    pygame.draw.polygon(s, c, pts)
+    art.capsule(s, _HOLE, (z * 0.28, z / 2), (z * 0.72, z / 2), z * 0.14)
+
+
+def _icon_wheel(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """The motors: a wheel with spokes."""
+    pygame.draw.circle(s, c, (z / 2, z / 2), z * 0.46, max(2, int(z * 0.14)))
+    pygame.draw.circle(s, c, (z / 2, z / 2), z * 0.13)
+    for i in range(3):
+        a = math.pi / 2 + i * math.tau / 3
+        art.capsule(s, c, (z / 2, z / 2), (z / 2 + math.cos(a) * z * 0.36, z / 2 + math.sin(a) * z * 0.36), z * 0.08)
+
+
+def _icon_eyes(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """Test the screen: LittleBot's two eyes."""
+    for x in (0.08, 0.56):
+        pygame.draw.rect(s, c, pygame.Rect(z * x, z * 0.2, z * 0.36, z * 0.6), border_radius=int(z * 0.16))
+        pygame.draw.circle(s, _HOLE, (z * (x + 0.24), z * 0.38), z * 0.07)
+
+
+def _icon_restart(s: pygame.Surface, z: float, c: art.Color) -> None:
+    lw = max(2, int(z * 0.11))
+    pygame.draw.arc(s, c, pygame.Rect(z * 0.12, z * 0.12, z * 0.76, z * 0.76), math.radians(40), math.radians(330), lw)
+    a = math.radians(40)
+    px, py = z / 2 + math.cos(a) * z * 0.33, z / 2 - math.sin(a) * z * 0.33
+    d = z * 0.2
+    pygame.draw.polygon(s, c, [(px + d * 0.7, py - d * 1.05), (px + d * 0.75, py + d * 0.55),
+                               (px - d * 0.85, py + d * 0.1)])
+
+
+def _icon_power(s: pygame.Surface, z: float, c: art.Color) -> None:
+    lw = max(2, int(z * 0.11))
+    pygame.draw.arc(s, c, pygame.Rect(z * 0.12, z * 0.16, z * 0.76, z * 0.76), math.radians(125), math.radians(415), lw)
+    art.capsule(s, c, (z / 2, z * 0.08), (z / 2, z * 0.5), z * 0.11)
+
+
 _ICONS: dict[str, Callable[[pygame.Surface, float, art.Color], None]] = {
-    "settings": _icon_gear, "games": _icon_pad, "about": _icon_info, "close": _icon_close, "minus": _icon_minus,
-    "plus": _icon_plus, "vol": _icon_speaker, "bright": _icon_sun, "dark": _icon_moon, "flip": _icon_flip,
-    "cards": _icon_card, "sleep": _icon_sleep, "dashboard": _icon_globe, "hold": _icon_hold,
-    "always": _icon_record, "clip": _icon_save, "whatsapp": _icon_call,
+    "settings": _icon_gear, "apps": _icon_grid, "games": _icon_pad, "robot": _icon_robot, "about": _icon_info,
+    "close": _icon_close, "minus": _icon_minus, "plus": _icon_plus,
+    "vol": _icon_speaker, "bright": _icon_sun, "dark": _icon_moon, "flip": _icon_flip, "cards": _icon_card,
+    "sleep": _icon_sleep, "doze": _icon_zzz, "rest": _icon_rest, "mic": _icon_mic, "wake": _icon_bubble,
+    "camera": _icon_lens, "follow": _icon_eye, "lowbat": _icon_low, "door": _icon_bell,
+    "nanit": _icon_baby, "doorcam": _icon_door, "gallery": _icon_picture, "photo": _icon_photo,
+    "video": _icon_film, "always": _icon_record, "clip": _icon_save, "whatsapp": _icon_call,
+    "iphone": _icon_phone, "phone": _icon_phone, "android": _icon_android, "glance": _icon_clock,
+    "stop": _icon_stop, "motors": _icon_wheel, "dashboard": _icon_globe, "software": _icon_info,
+    "demo": _icon_eyes, "restart": _icon_restart, "poweroff": _icon_power, "hold": _icon_hold,
 }
 
 
@@ -1462,14 +2444,17 @@ async def _build(spec: dict[str, Any], ctx: Any, host: Any) -> Card | None:
 register(CardType(
     kind=KIND,
     description="LittleBot's own settings panel for a grown-up at the robot (opened by holding a finger on the "
-                f"screen for {HOLD_WORDS}): volume, brightness, dark mode, the games, the dashboard's address.",
+                f"screen for {HOLD_WORDS}): volume, brightness, dark mode, the cameras and apps that can open on "
+                "the screen, the games, the dashboard's address.",
     fields={"tab": {"type": "string", "enum": list(TABS), "description": "Which tab opens (default settings)"}},
     build=_build,
-    actions={"tab": "open a tab: {name: \"settings\" | \"games\" | \"about\"}",
+    actions={"tab": "open a tab: {name: \"settings\" | \"apps\" | \"games\" | \"robot\"}",
              "scroll": "scroll the open tab: {direction: \"down\" | \"up\"}"},
     offered=False,
 ))
 
-SAMPLES: list[dict[str, Any]] = [{"card": KIND}, {"card": KIND, "tab": "games"}, {"card": KIND, "tab": "about"}]
+SAMPLES: list[dict[str, Any]] = [{"card": KIND}, {"card": KIND, "tab": "apps"}, {"card": KIND, "tab": "games"},
+                                 {"card": KIND, "tab": "robot"}]
 
-__all__ = ["KIND", "SAMPLES", "Control", "RobotLink", "SettingsCard", "step_level"]
+__all__ = ["KIND", "SAMPLES", "Control", "Feature", "RobotLink", "SettingsCard", "next_rest", "rest_name",
+           "screen_words", "step_level"]

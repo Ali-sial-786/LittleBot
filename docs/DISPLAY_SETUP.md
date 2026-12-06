@@ -86,7 +86,7 @@ sudo apt install -y evtest && sudo evtest                    # pick it, tap the 
 
 With one screen the desktop (labwc) maps the touch to it by itself. LittleBot reads taps, holds and drags
 as the mouse (SDL turns the first finger into mouse events): a tap makes LittleBot giggle, a finger held still
-for 3 seconds anywhere opens LittleBot's settings panel (volume, brightness, dark mode, the games...; a ring
+for 3 seconds anywhere opens LittleBot's settings panel (volume, brightness, the cameras, the games...; a ring
 fills around the finger from the first second), a slide up or down at the edge changes the volume or the
 brightness.
 

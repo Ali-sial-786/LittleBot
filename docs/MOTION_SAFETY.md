@@ -29,6 +29,8 @@ orders over one UART line (what the software does with them: [MOVEMENT.md](MOVEM
 * With key 1 and an answering base, the wheels are sent `STOP` and the servos stay limp (the firmware gives them no
   pulse until their first command). Motion commands are refused and nothing is energised until key 2 (arming).
 * Disarming stops the wheels and sends `OFF` (every servo limp) immediately, from whichever thread made the change.
+  The settings panel on the robot's screen (a 3 second hold, **Robot**, **Motors**) can disarm too. It can never
+  arm: arming stays the typed step on the dashboard.
 * `head_tilt` has no servo on v5. It keeps working in the simulation and on the face (nod), and nothing is ever sent
   to the base for it.
 * Motion only ever happens when something explicitly commands it (an activity step, a dashboard button, a gesture,

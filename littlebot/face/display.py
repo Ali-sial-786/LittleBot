@@ -48,10 +48,10 @@ TAP_REACTION_ENABLED = True
 TAP_REACTION_SOUND = "giggle"
 TAP_COOLDOWN_SECONDS = 1.5
 # Holding a finger still anywhere on the screen this long opens LittleBot's settings (littlebot/screens/cards/
-# settings.py: volume, brightness, dark mode, the games...), over the face, a card or a game. A plain tap still
+# settings.py: volume, brightness, the cameras, the games...), over the face, a card or a game. A plain tap still
 # giggles: babies tap the face all the time and rest a hand on it; a finger kept still this long is a grown-up's.
-# After HOLD_RING_FROM seconds a ring fills around the finger, so whoever holds knows it is coming. The words that say how long (the key help, the log, the settings card's About tab) are
-# built from this number.
+# After HOLD_RING_FROM seconds a ring fills around the finger, so whoever holds knows it is coming. The words that
+# say how long (the key help, the log, the settings card's Robot tab) are built from this number.
 SETTINGS_HOLD_SECONDS = 3.0
 HOLD_RING_FROM = 1.0
 HOLD_RING_R = 64  # px on the 1024x600 screen (scaled with the face)
