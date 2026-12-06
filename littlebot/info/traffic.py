@@ -28,7 +28,8 @@ the answer then says "from <town>". Distances follow the weather's units (miles 
 
 Privacy: places and addresses are personal. They go to the one service being asked and nowhere else: never into a
 log line (those say the service, the result and the milliseconds), and a saved place's address never into a tool
-result, a card or the dashboard's status events. A street address said out loud never reaches this module at all
+result or a card: besides the service it is shown only to the signed-in parent, on the dashboard page where they
+typed it. A street address said out loud never reaches this module at all
 (LittleBot takes addresses out before its internet brain hears them): the tool then asks for a saved place or a
 place's name. Nothing is sent in offline mode or while cloud communication is off in Privacy. The keys are read with
 ``config.secret`` when a request is made and are never logged or returned.

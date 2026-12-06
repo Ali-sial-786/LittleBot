@@ -33,12 +33,13 @@ from littlebot.dashboard.routes.remote_routes import router as remote
 from littlebot.dashboard.routes.robot_routes import router as robot
 from littlebot.dashboard.routes.screens_routes import router as screens
 from littlebot.dashboard.routes.sim_routes import router as sim
+from littlebot.dashboard.routes.traffic_routes import router as traffic
 from littlebot.dashboard.routes.voice_routes import router as voice_lines
 from littlebot.dashboard.routes.voice_setup_routes import router as voice_setup
 from littlebot.dashboard.routes.wake_clip_routes import router as wake_clips
 
 ROUTERS = (auth, robot, assistant, voice_setup, face, camera, activities, games, screens, browser, media, profile, people,
            ai, chatgpt, decide, info, privacy, devices, motion, sim, voice_lines, power, doorbell, keys, calendar,
-           mirror, nanit, android, calls, wake_clips, capture, doorcam, remote)
+           mirror, nanit, android, calls, wake_clips, capture, doorcam, remote, traffic)
 
 __all__ = ["ROUTERS"]

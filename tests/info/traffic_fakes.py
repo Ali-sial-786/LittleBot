@@ -218,9 +218,9 @@ def traffic_service(ctx: Any, roads: FakeRoads | None = None, *, home: dict[str,
 def production_logging(caplog: Any) -> None:
     """Capture everything the way the robot logs it: INFO, with httpx and httpcore at WARNING (setup_logging: at
     INFO httpx writes whole request addresses, which is why LittleBot never runs it there)."""
-    caplog.set_level(logging.INFO)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    caplog.set_level(logging.WARNING, logger="httpx")
+    caplog.set_level(logging.WARNING, logger="httpcore")
+    caplog.set_level(logging.INFO)  # (last: each call also sets what the capture itself lets through)
 
 
 def assert_nothing_private(text: str) -> None:
