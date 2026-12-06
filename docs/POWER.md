@@ -339,6 +339,8 @@ There was no power-off in LittleBot before (the dashboard's Shutdown only stops 
 exits exactly like a normal stop (subsystems stopped, servos safe, database closed) and only
 then runs `systemctl --no-ask-password poweroff`, logged at CRITICAL level. No sudo.
 
+- The same power-off is behind **Switch off** in the settings panel on the robot's screen (a 3 second hold,
+  **Robot**, then a second tap to confirm), where LittleBot runs as its service.
 - It only does this when `power.allow_poweroff` allows it. The default (empty) means: on the
   Raspberry Pi (`mode: pi`) yes, in the desktop simulation never (there it only logs and goes
   to sleep). Set `power.allow_poweroff: false` to never switch the Pi off.

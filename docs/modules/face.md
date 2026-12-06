@@ -194,7 +194,7 @@ cached by the quantised shape.
 * Touch: when not in simulator mode (the robot's own screen), tapping the face makes
   LittleBot look at the finger, smile, bounce and giggle (`audio.play_sound("giggle")`),
   with a 1.5 s cooldown. Disable with `TAP_REACTION_ENABLED = False` in `face/display.py`.
-* A finger held still for `SETTINGS_HOLD_SECONDS` (5 s) anywhere (the face, a card or a game) opens LittleBot's
+* A finger held still for `SETTINGS_HOLD_SECONDS` (3 s) anywhere (the face, a card or a game) opens LittleBot's
   settings panel (`littlebot/screens/cards/settings.py`; a running game stops for it). From
   `HOLD_RING_FROM` (1 s) a ring fills around the finger with "Settings" above it, so a grown-up knows it is
   coming; a finger that wanders more than `LONG_PRESS_SLOP` starts again. (The 1 s hold that opened the games
@@ -216,7 +216,7 @@ cached by the quantised shape.
   height (about 5 cm) covers the whole range, relative to where the finger started. A rounded bar with the
   icon and percentage shows while sliding and 3 s after, then fades; it also shows when the volume
   changes elsewhere (dashboard, voice). A press at the edge that doesn't slide is the usual tap
-  (its giggle waits for the release, or 0.3 s of a resting finger) or a 5 s hold. Brightness uses
+  (its giggle waits for the release, or 0.3 s of a resting finger) or a 3 s hold. Brightness uses
   a real backlight (`/sys/class/backlight/*`, only if writable without root, only fullscreen
   without the sim panel) and otherwise dims in software: one cached black veil over the face,
   re-made only when the level changes. Each swipe logs one INFO line (`touch: volume 45% -> 70%`).

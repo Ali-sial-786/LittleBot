@@ -39,6 +39,8 @@ bash ~/LittleBot/scripts/setup_nanit.sh --check
 * Say **"Hey LittleBot, show the baby camera"**. With more than one camera, name it: "show the nursery camera".
   Without a name you get the first one.
 * Or on the dashboard: **Assistant page, Baby camera (Nanit), Show &lt;camera&gt;**.
+* Or on the robot's screen: hold a finger on it for 3 seconds, then **Apps**, **Baby camera**, **Show** (the first
+  camera; **Close** while it is on).
 * To close it: say **"close the camera"** or **"stop"**, tap **Close the camera** on the card, or the big STOP.
 
 It also closes by itself:

@@ -47,7 +47,8 @@ can still be saved. It forgets them as it goes: nothing is kept unless someone a
 | "Turn on always recording" / "turn off always recording" | Changes the setting below to **On** / **Off**. |
 
 The same **Save the last 3 minutes** button is on the dashboard's Photos page and in LittleBot's own settings
-panel (hold a finger on the screen for 5 seconds; the last two rows). From a button, LittleBot says "Saved the last
+panel (hold a finger on the screen for 3 seconds; **Apps**, under Photos and videos, where the gallery, **Take a
+photo** and **Record a video** are too). From a button, LittleBot says "Saved the last
 3 minutes." out loud, so the room knows. The saved clip is a normal video: it shows in the gallery ("show me the
 video") and can be sent to a phone. It isn't put on the screen by itself (a new video isn't either).
 

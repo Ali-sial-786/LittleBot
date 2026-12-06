@@ -81,7 +81,7 @@ STOPPED = "door_camera.stopped"  # {camera, reason, code}
 DOOR_EVENT = "doorbell.event"  # littlebot.skills.doorbell.EVENT {kind, camera, said}
 MIRROR_STOPPED = "mirror.stopped"  # littlebot.mirror.service.STOPPED
 KINDS = ("doorbell", "person", "package", "motion", "vehicle", "animal", "other")  # littlebot.skills.doorbell.KINDS
-SOURCES = ("voice", "dashboard", "auto")
+SOURCES = ("voice", "dashboard", "screen", "auto")  # screen: the settings on LittleBot's screen
 ADB_S = 8.0
 UI_S = 15.0  # uiautomator dump takes a few seconds
 SETTLE_S = 0.6  # after waking or unlocking, before asking the phone again
@@ -118,7 +118,7 @@ FROM_MIRROR = {"disabled": "mirror_off", "not_paired": "not_paired", "no_phone":
 class _View:
     id: int
     camera: str  # the camera's name asked for (or the parent's default), "" = the app as it opens
-    source: str  # voice | dashboard | auto
+    source: str  # voice | dashboard | screen | auto
     started: float
     deadline: float
     serial: str = ""

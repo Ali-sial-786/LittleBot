@@ -83,7 +83,7 @@ export default {
             h('span', { class: 'hint', text: 'Real sleep after a long quiet spell (the camera checks less often). 0: never.' }))),
         h('div', { class: 'btn-row' }, saveSleep), sleepNote));
 
-    // How the screen looks: dark mode (also "dark mode" by voice, or the robot's own settings: hold 5 s) and turned round.
+    // How the screen looks: dark mode (also "dark mode" by voice, or the robot's own settings: hold 3 s) and turned round.
     const darkRow = switchRow({ title: 'Dark mode',
       text: 'A night-blue face with glowing eyes, and dark cards and games: gentler in a dark room. Also by voice: "dark mode", "light mode".',
       onChange: async (v) => (await app.act(() => put('/face/look', { dark_mode: v }), v ? 'Dark mode is on.' : 'Light mode is on.')) !== null });
@@ -92,7 +92,7 @@ export default {
       onChange: async (v) => (await app.act(() => put('/face/look', { flipped: v }), v ? 'The screen is turned round.' : 'The screen is the right way up.')) !== null });
     const lookCard = h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', {}, icon('moon'), 'Screen')),
-      h('p', { class: 'muted', text: 'On the robot itself, hold a finger still on the screen for 5 seconds for its settings and the games.' }),
+      h('p', { class: 'muted', text: 'On the robot itself, hold a finger still on the screen for 3 seconds for its settings and the games.' }),
       h('div', { class: 'stack' }, darkRow.el, flipRow.el));
     function showLook(l) {
       if (!l) return;

@@ -14,6 +14,8 @@ important needs the screen. Then the face comes back.
 
 * Say **"Hey LittleBot, mirror my iPhone"** (or "show my Android phone on your screen", "cast my phone").
 * Or on the dashboard: **Assistant page → Phone mirroring → Mirror an iPhone / Mirror an Android**.
+* Or on the robot's screen: hold a finger on it for 3 seconds, then **Apps**, **Show an iPhone** or **Show an
+  Android phone** (**Stop** while it is on).
 * To stop: stop mirroring on the phone, say **"stop mirroring"**, press **Stop** on the card, or the big STOP.
 
 It also stops by itself when LittleBot goes to sleep, a video, game or activity starts, or the parent's switch
