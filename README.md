@@ -91,6 +91,7 @@ remove them.
 | `docs/CHATGPT.md` | Sign in with ChatGPT and live voice: setup, safety, privacy, troubleshooting |
 | `docs/CLAUDE.md` | Claude (Anthropic API key) as the text model for cards and hand-offs, with ChatGPT behind it: key, switch, cost, measuring |
 | `docs/CALLS.md` | Video calls through WhatsApp on the robot's screen: linking, what to say, when it shuts down, privacy (not tried on the robot yet) |
+| `docs/TRAFFIC.md` | "How long to get to work?": live driving times from TomTom (a free key) or Google Maps, saved places, what it costs, privacy (not tried on the robot yet) |
 | `docs/REMOTE.md` | The dashboard away from home through Tailscale: setting it up, phones, Data saver, why Funnel is refused (not set up on the robot yet) |
 | `docs/VOICES.md` | Recognising family voices (opt-in, on the robot): setup, privacy, troubleshooting |
 | `docs/DEV_CONVENTIONS.md`, `docs/modules/*.md` | For developers |

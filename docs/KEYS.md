@@ -1,6 +1,6 @@
 # API keys and tokens
 
-LittleBot uses a few paid services, each with its own key. You can add, change, check and remove every one of
+LittleBot uses a few online services, most of them paid, each with its own key. You can add, change, check and remove every one of
 them from your phone: open the dashboard, then **More → Keys** (or **Settings → API keys**). No ssh, no restart.
 
 ## The keys
@@ -13,6 +13,8 @@ them from your phone: open the dashboard, then **More → Keys** (or **Settings 
 | Cartesia | The fastest natural voice | [play.cartesia.ai](https://play.cartesia.ai/keys) |
 | ElevenLabs | A natural voice, used when Cartesia isn't set or doesn't answer | [elevenlabs.io](https://elevenlabs.io/app/settings/api-keys) |
 | Home Assistant | Your lights, plugs and fans (a long-lived access token; also set `skills.home_assistant_url`) | Your Home Assistant profile page, "Long-lived access tokens" |
+| TomTom | Live traffic and driving times ([TRAFFIC.md](TRAFFIC.md)). Free, no card needed | [my.tomtom.com/keys](https://my.tomtom.com/keys) |
+| Google Maps | Live traffic and driving times, asked before TomTom when both are set (the Routes API: needs a Google Cloud project with billing, so a card on file) | [console.cloud.google.com](https://console.cloud.google.com/google/maps-apis/credentials) |
 | TypeSafe (Jev) | The fast decider (only when it is chosen, docs/DECISIONS.md) | [typesafe.ai](https://typesafe.ai/) |
 
 With Deepgram and Cartesia (or ElevenLabs) set, "Hey LittleBot" uses the fast assistant voice
@@ -28,6 +30,9 @@ example, the list of models):
   couldn't be checked;
 * cloud communication is off (Privacy page) or LittleBot is in offline mode: the key is saved without being tried
   (nothing is sent anywhere). TypeSafe keys can't be tried at all and are saved as they are.
+
+The two traffic keys are tried with one small request too: TomTom's looks up the city of Amsterdam, Google Maps' asks
+for a drive between two fixed public points (one of the month's free plain route requests).
 
 A saved key is used at once: the next question uses it. **Check** tries the key in use again. The page then only ever
 shows the last four characters of a key ("ends in …abcd"); the robot never sends a key back to the phone, and its log
