@@ -30,9 +30,9 @@ export function trafficPanel(app) {
   }
 
   function keysBox() {
-    const line = (p) => h('span', { class: ['chip', p.key_set ? 'ok' : ''], text: `${p.label}: ${p.key_set ? 'key set' : 'no key'}` });
+    const line = (p) => h('span', { class: ['badge', p.key_set ? 'ok' : ''], text: `${p.label}: ${p.key_set ? 'key set' : 'no key'}` });
     return h('div', { class: 'btn-row', style: { alignItems: 'center' } },
-      h('div', { class: 'chips' }, (data.providers || []).map(line)),
+      (data.providers || []).map(line),
       h('a', { class: 'btn soft small', href: '#/keys' }, icon('key'), h('span', { text: 'Open the Keys page' })));
   }
 

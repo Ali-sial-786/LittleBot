@@ -1,4 +1,4 @@
-"""Dashboard: Traffic (Settings page) - which traffic service answers, the saved places, "check the traffic now".
+"""Dashboard: Traffic (Settings page): which traffic service answers, the saved places, "check the traffic now".
 The keys never pass here: only whether each is set."""
 
 from __future__ import annotations
