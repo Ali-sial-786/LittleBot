@@ -73,6 +73,12 @@ KEYS: tuple[KeySpec, ...] = (
     KeySpec("home_assistant", "home_assistant_token", "HOME_ASSISTANT_TOKEN", "home_assistant_token",
             "Home Assistant", "Turns your lights, plugs and fans on and off (a long-lived access token).",
             "https://www.home-assistant.io/docs/authentication/#your-account-profile"),
+    KeySpec("google_maps", "google_maps_api_key", "GOOGLE_MAPS_API_KEY", "google_maps_api_key", "Google Maps",
+            "Live traffic and driving times (the Routes API; needs a Google Cloud project with billing).",
+            "https://console.cloud.google.com/google/maps-apis/credentials"),
+    KeySpec("tomtom", "tomtom_api_key", "TOMTOM_API_KEY", "tomtom_api_key", "TomTom",
+            "Live traffic and driving times, used when there is no Google Maps key (free for a family's use).",
+            "https://my.tomtom.com/keys"),
     KeySpec("typesafe", "typesafe_api_key", "TYPESAFE_API_KEY", None, "TypeSafe (Jev)",
             "Jev, the fast decider for LittleBot's small yes/no choices (only when it is chosen).",
             "https://typesafe.ai/", checkable=False),
@@ -319,7 +325,32 @@ def _request(s: KeySpec, key: str, cfg: Any) -> tuple[str, dict[str, str]]:
         return "https://api.elevenlabs.io/v1/user", {"xi-api-key": key}
     if s.name == "home_assistant":
         return _home_url(cfg) + "/api/", {"Authorization": f"Bearer {key}"}
+    if s.name == "google_maps":  # a POST (``_body``): the key in a header, never in the address
+        return GOOGLE_ROUTES_URL, {"X-Goog-Api-Key": key, "X-Goog-FieldMask": "routes.duration"}
+    if s.name == "tomtom":  # TomTom takes its key in the address only (nothing here logs an address)
+        return TOMTOM_CHECK_URL, {}
     raise ValueError("That key can't be checked.")
+
+
+# The traffic keys' checks (docs/TRAFFIC.md). Google has no free read-only request for a Routes key, so its check is
+# the smallest real one: a drive between two fixed public points near Google's offices, without traffic (the cheapest
+# kind of request, counted against the month's free ones). TomTom's is one place search for a city's name.
+GOOGLE_ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
+TOMTOM_CHECK_URL = "https://api.tomtom.com/search/2/geocode/Amsterdam.json"
+_GOOGLE_CHECK_BODY = {
+    "origin": {"location": {"latLng": {"latitude": 37.419734, "longitude": -122.0827784}}},
+    "destination": {"location": {"latLng": {"latitude": 37.417670, "longitude": -122.079595}}},
+    "travelMode": "DRIVE", "routingPreference": "TRAFFIC_UNAWARE",
+}
+
+
+def _body(s: KeySpec) -> dict[str, Any] | None:
+    """What the check sends (a POST), or None for a plain GET."""
+    return _GOOGLE_CHECK_BODY if s.name == "google_maps" else None
+
+
+def _params(s: KeySpec, key: str) -> dict[str, str] | None:
+    return {"key": key, "limit": "1"} if s.name == "tomtom" else None
 
 
 def _unchecked(detail: str) -> dict[str, Any]:
@@ -359,13 +390,23 @@ async def check(ctx: Any, name: str, value: str | None = None) -> dict[str, Any]
     try:
         async with httpx.AsyncClient(transport=check_transport, timeout=CHECK_TIMEOUT_S,
                                      follow_redirects=False) as client:
-            r = await client.get(url, headers=headers)
+            body = _body(s)
+            if body is not None:
+                r = await client.post(url, headers=headers, json=body)
+            else:
+                r = await client.get(url, headers=headers, params=_params(s, key))
     except httpx.TimeoutException:
         return _unchecked(f"{s.label} didn't answer within {CHECK_TIMEOUT_S:.0f} seconds, so the key wasn't checked.")
     except (httpx.HTTPError, OSError):
         return _unchecked(f"Couldn't reach {s.label}, so the key wasn't checked.")
     if s.name == "elevenlabs" and r.status_code == 401 and "missing_permissions" in r.text:
         return {"result": "ok", "detail": f"{s.label} accepted the key (it may not read the account, which is fine)."}
+    if s.name == "google_maps" and r.status_code == 400 and "API_KEY_INVALID" in r.text:
+        return {"result": "refused", "detail": f"{s.label} refused that key."}
+    if s.name == "google_maps" and r.status_code == 403:  # a real key that may not use the Routes API (yet)
+        return {"result": "refused", "detail": f"{s.label} refused that key for the Routes API. In the Google Cloud "
+                "console, check that the Routes API is switched on for the key's project, that the project has "
+                "billing, and that the key isn't restricted to other APIs."}
     if r.status_code in (401, 403):
         return {"result": "refused", "detail": f"{s.label} refused that key."}
     if 200 <= r.status_code < 300:

@@ -235,6 +235,7 @@ address or where their school is.
 | Personality | "Be more concise", "Be witty", "Go back to normal" | warm, witty, calm, concise, playful |
 | Briefing & news | "Good morning", "What's my day?", "What's the news?" | weather, the calendar, reminders, lists, headlines (CBC, BBC) |
 | Smart home | "Turn off the kitchen lights", "Set the thermostat to 21" | Home Assistant: `skills.home_assistant_url` + `scripts/set_key.py home_assistant` |
+| Traffic | "What's the traffic like to work?", "How long to get to the airport?", "What's the traffic from work to daycare?" | the driving time right now, the delay against a usual day and the main road, with a card. Needs one key: TomTom's (free, no card) or Google Maps' (a card on file). Save home and work on the dashboard (Settings → Traffic). With no key the map opens on the screen instead: [TRAFFIC.md](TRAFFIC.md) |
 | Routines | "When I say good night, turn off the lights and set an alarm for 7" | then "Good night" runs it |
 | Music | "Play some jazz", "Play my liked songs", "Next song", "What's playing?", "Play it on YouTube" | Spotify by default once it is set up ([SPOTIFY.md](SPOTIFY.md): Premium, `scripts/setup_spotify.sh` for the robot's speaker (Spotify Soloist, with a Soloist API key; it replaced librespot), Connect on the dashboard), with a now-playing card; else YouTube audio with a now-playing screen |
 | Translator | "Translate to Urdu", "Be my interpreter for Spanish", "Stop translating" | |

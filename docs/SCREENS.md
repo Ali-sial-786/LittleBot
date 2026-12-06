@@ -36,6 +36,9 @@ what was asked) is `littlebot/screens/director.py` and the live voice's tools.
   exception: a night-time game-show look (deep navy, LittleBot's cyan, white text). They are internal
   (`CardType.offered=False`): only the games show them, and they follow the live game.
 
+* The `traffic` card (docs/TRAFFIC.md) is internal too: the traffic tool puts it up with the numbers the traffic
+  service gave (the time now, the delay, the main road), so the brain never fills it in.
+
 See them without a robot: `.venv/bin/python scripts/screen_preview.py --out /tmp/cards` renders every
 card type's samples to PNGs (`--kind weather` for one kind, `--mouth 0.8` for a talking presenter).
 

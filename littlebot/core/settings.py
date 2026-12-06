@@ -138,6 +138,10 @@ def build_defaults(cfg: LittleBotConfig) -> dict[str, Any]:
         # dashboard ({} = config ``info.location``, else from the internet connection), and the units
         "info.location": {},
         "info.units": cfg.info.units,
+        # traffic (littlebot/info/traffic.py): the places the parent saved on the dashboard, name -> address
+        # ({"work": "100 King Street West, Toronto"}); "home" here is a more exact start than the weather's town.
+        # Addresses stay on the robot: only the names are ever given to the AI.
+        "traffic.places": {},
         # info cards on the screen during voice chats (littlebot/screens), and whether they may show
         # pictures from the internet (strict safe search, never kept)
         "screens.enabled": True,

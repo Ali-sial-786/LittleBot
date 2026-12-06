@@ -14,6 +14,8 @@ _MODULES = ("weather", "clock", "timer", "maths", "definition", "explain", "reci
             # the rethink's cards (a module not written yet is skipped)
             "lists", "reminders", "calendar", "briefing", "home", "glance", "note", "music", "quiz", "word_game",
             "game_board",
+            # the traffic skill's own card (littlebot/skills/traffic.py): never offered to the director
+            "traffic",
             # LittleBot's own photos and videos (littlebot/capture): never offered to the director
             "gallery",
             # LittleBot's own settings panel (a long hold on the screen): never offered to the director

@@ -1,7 +1,9 @@
-// Settings: password, sessions, dashboard access (LAN opt-in), weather & time, system info, events, config, power.
+// Settings: password, sessions, dashboard access (LAN opt-in), weather & time, traffic, system info, events, config,
+// power.
 
 import { get, post, put } from '../api.js';
 import { banner, button, clear, confirmDialog, fmtDuration, h, icon, pageHead, setText, titleCase, toast } from '../ui.js';
+import { trafficPanel } from './traffic_panel.js';
 
 export default {
   mount(view, app) {
@@ -80,9 +82,10 @@ export default {
               } })))),
         h('section', { class: 'card span-2' }, h('div', { class: 'card-head' }, h('h2', {}, icon('wifi'), 'Dashboard access')), accessBox),
         h('section', { class: 'card span-2' }, h('div', { class: 'card-head' }, h('h2', {}, icon('key'), 'API keys')),
-          h('p', { class: 'muted', text: 'Add, change, check or remove the keys for Claude, the voices (Cartesia, ElevenLabs, Deepgram, OpenAI) and the smart home.' }),
+          h('p', { class: 'muted', text: 'Add, change, check or remove the keys for Claude, the voices (Cartesia, ElevenLabs, Deepgram, OpenAI), the smart home and the traffic.' }),
           h('div', { class: 'btn-row mt-2' }, h('a', { class: 'btn soft', href: '#/keys' }, icon('key'), h('span', { text: 'Open the Keys page' })))),
         weatherCard,
+        trafficPanel(app).el, // traffic: which service answers, the saved places (traffic_panel.js)
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('cpu'), 'System')), h('div', { class: 'stack' }, sysKv, services)),
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('power'), 'Restart or shut down')),
           h('p', { class: 'muted', text: 'Stops LittleBot safely (motors off first). On the Raspberry Pi the system service starts it again after a restart.' }),
