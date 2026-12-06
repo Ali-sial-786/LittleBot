@@ -211,6 +211,52 @@ async def test_each_check_is_one_read_only_request(cctx, monkeypatch, name, url,
         assert req.headers["cartesia-version"] == API_VERSION
 
 
+async def test_the_traffic_keys_are_checked_with_one_small_request_each(cctx, monkeypatch):
+    # Google Maps: one drive between two fixed public points, without traffic; the key in a header
+    svc = _serve(monkeypatch, body='{"routes": [{"duration": "92s"}]}')
+    res = await keys.check(cctx, "google_maps", "fake-key-for-check-0014")
+    assert res == {"result": "ok", "detail": "Google Maps accepted the key."}
+    (req,) = svc.requests
+    assert req.method == "POST" and str(req.url) == "https://routes.googleapis.com/directions/v2:computeRoutes"
+    assert req.headers["x-goog-api-key"] == "fake-key-for-check-0014"
+    assert req.headers["x-goog-fieldmask"] == "routes.duration"
+    sent = json.loads(req.content)
+    assert sent["routingPreference"] == "TRAFFIC_UNAWARE" and sent["travelMode"] == "DRIVE"
+    assert set(sent["origin"]) == {"location"} and set(sent["destination"]) == {"location"}  # no address of ours
+    # TomTom: one search for a city's name (its key goes in the address: TomTom takes it no other way)
+    svc = _serve(monkeypatch, body='{"results": []}')
+    res = await keys.check(cctx, "tomtom", "fake-key-for-check-0015")
+    assert res == {"result": "ok", "detail": "TomTom accepted the key."}
+    (req,) = svc.requests
+    assert req.method == "GET" and req.url.host == "api.tomtom.com"
+    assert req.url.path == "/search/2/geocode/Amsterdam.json"
+    assert dict(req.url.params) == {"key": "fake-key-for-check-0015", "limit": "1"}
+
+
+async def test_a_traffic_key_that_is_refused(cctx, monkeypatch):
+    _serve(monkeypatch, status=400, body='{"error": {"code": 400, "message": "API key not valid. Please pass a '
+                                         'valid API key.", "status": "INVALID_ARGUMENT", "details": [{"reason": '
+                                         '"API_KEY_INVALID"}]}}')
+    assert await keys.check(cctx, "google_maps", "fake-key-0016") == {"result": "refused",
+                                                                      "detail": "Google Maps refused that key."}
+    _serve(monkeypatch, status=403, body='{"error": {"code": 403, "status": "PERMISSION_DENIED"}}')
+    res = await keys.check(cctx, "google_maps", "fake-key-0016")  # a real key the Routes API isn't switched on for
+    assert res["result"] == "refused" and "Routes API" in res["detail"] and "billing" in res["detail"]
+    assert "fake-key" not in res["detail"]
+    _serve(monkeypatch, status=400, body='{"error": {"code": 400, "status": "INVALID_ARGUMENT"}}')
+    assert (await keys.check(cctx, "google_maps", "fake-key-0016"))["result"] == "unchecked"
+    _serve(monkeypatch, status=403, body="<h1>Developer Inactive</h1>")
+    assert await keys.check(cctx, "tomtom", "fake-key-0017") == {"result": "refused",
+                                                                 "detail": "TomTom refused that key."}
+    _serve(monkeypatch, status=429)
+    assert (await keys.check(cctx, "tomtom", "fake-key-0017"))["result"] == "unchecked"
+    svc = _serve(monkeypatch)
+    cctx.privacy.set(cloud_enabled=False)
+    assert (await keys.check(cctx, "google_maps", "fake-key-0016"))["result"] == "unchecked"
+    assert (await keys.check(cctx, "tomtom", "fake-key-0017"))["result"] == "unchecked"
+    assert svc.requests == []
+
+
 async def test_refused_unchecked_and_elevenlabs_without_permissions(cctx, monkeypatch):
     _serve(monkeypatch, status=401)
     assert await keys.check(cctx, "cartesia", "fake-key-0010") == {"result": "refused",

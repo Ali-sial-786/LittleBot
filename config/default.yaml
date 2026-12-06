@@ -150,6 +150,15 @@ browser:
   mobile_layout: false     # true: claim to be a phone for sites' phone layout (Google then asks more captchas)
   kiosk: null              # null = full screen on the robot only (a 1024x600 window on a desktop)
 
+traffic:
+  # "What's the traffic like to work?" (docs/TRAFFIC.md). Needs one key: TomTom's (free) or Google Maps' (billing),
+  # added on the dashboard's Keys page. Saved places (home, work) are set on the dashboard's Settings page.
+  enabled: true
+  providers: [google, tomtom]   # the order they are asked in; one without a key is skipped
+  map_fallback: true       # no key: show Google Maps' directions in the browser view instead (needs browser.enabled)
+  timeout_seconds: 6       # the longest LittleBot waits for the traffic before saying it couldn't get it
+  cache_minutes: 2         # the same drive asked again within this long is answered from memory
+
 mirror:
   # A phone's screen on LittleBot's screen (docs/MIRRORING.md): an iPhone by AirPlay (uxplay), an Android phone by
   # scrcpy over Wi-Fi (adb). Only while someone asked for it. Install: scripts/setup_mirroring.sh

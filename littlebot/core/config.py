@@ -630,6 +630,32 @@ class InfoConfig(_Section):
     cache_minutes: float = Field(default=10.0, ge=0)  # a forecast is reused this long
 
 
+class TrafficConfig(_Section):
+    """Live traffic for the tools: how long a drive takes right now (littlebot/info/traffic.py, docs/TRAFFIC.md).
+
+    The key of each traffic service goes in .env (GOOGLE_MAPS_API_KEY, TOMTOM_API_KEY), on the dashboard's Keys page
+    or in a key file under data/ (chmod 600), never here. Saved places (home, work ...) are the parent's, set on the
+    dashboard (Settings, "Traffic"): they are kept in the robot's database, not in a config file."""
+
+    enabled: bool = True
+    # Asked in this order; the first one that has a key answers. The next is asked only when that one refuses its
+    # key, is over its limit or can't be reached. google: Google Maps Platform's Routes API; tomtom: TomTom's
+    # Routing and Search APIs.
+    providers: list[Literal["google", "tomtom"]] = Field(default_factory=lambda: ["google", "tomtom"])
+    # No key at all (or every key refused): Google Maps' directions for the two places open in the browser view on
+    # LittleBot's screen instead (littlebot/browser), and LittleBot says the map is there.
+    map_fallback: bool = True
+    timeout_seconds: float = Field(default=6.0, gt=0, le=30)  # per answer, all requests together
+    cache_minutes: float = Field(default=2.0, ge=0, le=30)  # the same drive asked again this soon: the same answer
+
+    @field_validator("providers", mode="before")
+    @classmethod
+    def _one_or_more(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return [v]
+        return list(dict.fromkeys(v)) if isinstance(v, (list, tuple)) else v
+
+
 class ScreensConfig(_Section):
     """Info cards on the face screen during voice chats (littlebot/screens, docs/SCREENS.md).
 
@@ -1151,6 +1177,7 @@ class LittleBotConfig(BaseModel):
     text: TextConfig = Field(default_factory=TextConfig)
     claude: ClaudeConfig = Field(default_factory=ClaudeConfig)
     info: InfoConfig = Field(default_factory=InfoConfig)
+    traffic: TrafficConfig = Field(default_factory=TrafficConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     voice_games: VoiceGamesConfig = Field(default_factory=VoiceGamesConfig)
@@ -1181,6 +1208,9 @@ class LittleBotConfig(BaseModel):
     assemblyai_api_key: SecretStr | None = Field(default=None, exclude=True)
     elevenlabs_api_key: SecretStr | None = Field(default=None, exclude=True)
     home_assistant_token: SecretStr | None = Field(default=None, exclude=True)
+    # The traffic services (littlebot/info/traffic.py, docs/TRAFFIC.md): either one is enough.
+    google_maps_api_key: SecretStr | None = Field(default=None, exclude=True)
+    tomtom_api_key: SecretStr | None = Field(default=None, exclude=True)
     # The calendar's secret iCal address(es) and the phone notifications' ntfy topic (littlebot/skills/agenda.py,
     # push.py): not API keys, but anyone who has them can read the calendar / the notifications.
     calendar_ics_url: SecretStr | None = Field(default=None, exclude=True)
@@ -1229,6 +1259,8 @@ EXTRA_KEYS: tuple[tuple[str, str, str], ...] = (
     ("assemblyai_api_key", "ASSEMBLYAI_API_KEY", "assemblyai_api_key"),
     ("elevenlabs_api_key", "ELEVENLABS_API_KEY", "elevenlabs_api_key"),
     ("home_assistant_token", "HOME_ASSISTANT_TOKEN", "home_assistant_token"),
+    ("google_maps_api_key", "GOOGLE_MAPS_API_KEY", "google_maps_api_key"),
+    ("tomtom_api_key", "TOMTOM_API_KEY", "tomtom_api_key"),
     ("calendar_ics_url", "CALENDAR_ICS_URL", "calendar_ics_url"),
     ("ntfy_topic", "NTFY_TOPIC", "ntfy_topic"),
 )

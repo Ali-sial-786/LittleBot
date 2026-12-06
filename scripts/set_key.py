@@ -7,7 +7,9 @@
     .venv/bin/python scripts/set_key.py elevenlabs
     .venv/bin/python scripts/set_key.py anthropic
     .venv/bin/python scripts/set_key.py home_assistant  # the Home Assistant long-lived access token
-    .venv/bin/python scripts/set_key.py --check         # which keys are set (never the keys)
+    .venv/bin/python scripts/set_key.py tomtom          # live traffic (docs/TRAFFIC.md)
+    .venv/bin/python scripts/set_key.py google_maps     # live traffic from Google Maps instead
+    .venv/bin/python scripts/set_key.py --check        # which keys are set (never the keys)
     .venv/bin/python scripts/set_key.py --remove deepgram
 
 Over ssh, use -t so it can ask: ssh -t alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/set_key.py
@@ -35,6 +37,8 @@ KEYS = {
     "elevenlabs": ("elevenlabs_api_key", "ELEVENLABS_API_KEY"),
     "anthropic": ("anthropic_api_key", "ANTHROPIC_API_KEY"),
     "home_assistant": ("home_assistant_token", "HOME_ASSISTANT_TOKEN"),
+    "google_maps": ("google_maps_api_key", "GOOGLE_MAPS_API_KEY"),
+    "tomtom": ("tomtom_api_key", "TOMTOM_API_KEY"),
 }
 
 
