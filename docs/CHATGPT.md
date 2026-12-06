@@ -751,7 +751,7 @@ behind it. The live voice stays GPT-Live. See [CLAUDE.md](CLAUDE.md).
 | "The speaker or microphone could not be opened." | The USB devices are missing or in use by another program | **Audio & devices**: check both devices. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#no-sound--sound-from-the-wrong-device) |
 | It hears itself, echoes or answers itself | Its own voice reaches the microphone after the gate opens | Lower the volume, move the microphone away from the speaker, raise `chatgpt.live_echo_tail_ms` (for example to 700). Keep `live_half_duplex: true`. With echo cancelling: `scripts/setup_echo_cancel.sh --check` |
 | It doesn't react when you talk | It was still talking (without echo cancelling the microphone is shut then), or your voice is too quiet | Wait until it stops, speak closer. Raise **Audio & devices → Microphone level** (for example 1.5–2×) |
-| It doesn't stop when I talk over it | Echo cancelling isn't set up (the journal says "audio: echo cancelling off (...)" and "one at a time"), your voice is too quiet next to its voice, or it is high (above `live_barge_in_max_pitch_hz`, 260 Hz, counts as a child) | `scripts/setup_echo_cancel.sh --check` (see [Talking over it](#talking-over-it-barge-in)); speak closer or louder; lower the volume; lower `chatgpt.live_barge_in_over_echo_db` (for example 6); for a high voice raise `chatgpt.live_barge_in_max_pitch_hz` (for example 300). `journalctl --user-unit littlebot \| grep "interrupted by"` shows each time it did stop, and "but it didn't stop" each time it heard a grown-up and why it didn't |
+| It doesn't stop when I talk over it | Echo cancelling isn't set up (the journal says "audio: echo cancelling off (...)" and "one at a time"), your voice is too quiet next to its voice, or it is high (above `live_barge_in_max_pitch_hz`, 260 Hz, counts as a child) | `scripts/setup_echo_cancel.sh --check` (see [Talking over it](#talking-over-it-barge-in)); speak closer or louder; lower the volume; lower `chatgpt.live_barge_in_over_echo_db` (for example 6); for a high voice raise `chatgpt.live_barge_in_max_pitch_hz` (for example 300). `journalctl --user-unit littlebot \| grep "interrupted by"` shows each time it did stop, and "but it didn't stop" each time it heard a grown-up and why it didn't. The `barge-in ...` lines say it in numbers ([ASSISTANT.md](ASSISTANT.md#you-say-stop-while-it-talks-and-it-talks-on)): `mic_peak` under `threshold_avg` means your voice never got over the echo or the room's noise (`floor`) |
 | It stops by itself in the middle of a sentence | Something loud and voice-like (a TV, another grown-up nearby) or its own echo, when echo cancelling works poorly | The journal says "false alarm (...), the voice carried on" when nobody's words followed. Raise `chatgpt.live_barge_in_over_echo_db` (for example 14) or `live_barge_in_speech_ms` (600); lower the volume; or `chatgpt.live_barge_in: off` for one at a time |
 | Too quiet or too loud | The speaker volume | **Audio & devices** → volume (capped at `audio.speaker.max_volume`). Or set `chatgpt.live_volume` for live voice only |
 | "hung up after 90 s of quiet" | Nobody talked | Normal. Change `chatgpt.live_idle_hangup_seconds` if it's too short |
@@ -876,6 +876,16 @@ voice is audible:
   voice plays, tracked near the top of its spread (up quickly in capped steps, down slowly) and
   frozen for 1 s after anything loud, so someone's speech doesn't teach it. Nothing interrupts in
   the first 0.3 s of voice of a call, while it measures.
+  If it still isn't measured after 2 s of voice (every frame came out loud: an echo louder than the
+  level the speaker played, or one that jumps about while the canceller settles), it is taken from
+  the loudest of the next 0.3 s ("barge-in echo measured late"). Before, such a call never measured
+  it: nothing could interrupt and every stop word was turned down.
+  The room's noise is at least the quietest the microphone has been in the last 1.5 s without the
+  voice. (It was only measured in frames that weren't loud, so a steady noise above 0.008, like the
+  Pi's fan beside the microphone, never was, and counted as someone making sound.) Noise is taken
+  out of the level before the echo is measured, and never raises `coupling`. In noise a voice must
+  be 10 dB over it to count, whatever the voice does: across the room from a loud fan it can't
+  interrupt.
 * *A grown-up's voice:* each loud frame's pitch is estimated by normalised autocorrelation on the
   last 40 ms at 8 kHz (one 1024-point FFT pair; the shortest period whose peak is within 85 % of the
   best wins, so a baby's 450 Hz never reads as 225 Hz). Voiced (correlation 0.5 or more) at 75 Hz to
@@ -913,6 +923,9 @@ and state go to listening (`LiveCall._barge_in_changed`). Then either:
 * **No words within `live_barge_in_false_alarm_ms`** (2.5 s; longer while they are still making
   sound, at most 4 s): a false alarm. The gate shuts and the held voice fades back in where it
   stopped (a little late for the rest of that turn).
+* **A stop word while the voice is held** ("stop talking" outlasts the 0.3 s that held it; the stop
+  words go on listening): the call goes quiet at once ("they said 'stop talking' 540 ms after
+  cutting in"). A stop word Vosk finds only after the hold was given up counts too.
 * **Quiet the moment the voice stopped** (nothing loud from 0.25 s after it was held): its own echo
   leaking through, or a bump, not a person (they go on talking): it carries on after 0.6 s instead
   ("false alarm (quiet as soon as the voice stopped: its own echo, 0.6 s)"). On the robot such an
@@ -921,6 +934,13 @@ and state go to listening (`LiveCall._barge_in_changed`). Then either:
 One INFO line each time, never any sound: "live voice: interrupted by a grown-up after 0.3 s of
 speech (pitch 120 Hz, voice Ali)", "live voice: false alarm (no words within 2.5 s), the voice
 carried on", "live voice: they didn't mean to interrupt ("go ahead"); the voice carries on".
+
+And in numbers only, for finding out why it did not stop: `live voice: barge-in taken`, `barge-in
+not taken` (why, how long, how loud, what it had to reach), `barge-in speaker quiet` (how long the
+speaker went on after the cut), `barge-in stop word not taken` and `barge-in watch` (the microphone
+beside the threshold while the voice talked). They are explained in
+[ASSISTANT.md](ASSISTANT.md#you-say-stop-while-it-talks-and-it-talks-on), with the command to read
+them from the robot's log.
 
 Known limits: a TV or a radio voice louder than the threshold interrupts like a person; after a
 false alarm on a noise, OpenAI's own turn detection may already have cut its reply short; "go

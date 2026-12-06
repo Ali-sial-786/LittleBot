@@ -857,8 +857,14 @@ class VoiceSession:
         if self._answering():
             voice = self._voice
             if voice is None or (voice.first_audio_at is None and not voice.heard):
-                text = f"{self._answer_text} {text}".strip()  # they kept talking while it was thinking: one question
-                log.info("assistant: more words before the answer started; asking again with them")
+                if self._says_stop(text, wait=False):
+                    # not more of the question: "what's the capital of France stop talking" went to the brain, and
+                    # its answer was said all the same
+                    log.info("assistant: told to stop before the answer started; the question is dropped")
+                else:
+                    # they kept talking while it was thinking: one question
+                    text = f"{self._answer_text} {text}".strip()
+                    log.info("assistant: more words before the answer started; asking again with them")
             else:
                 self._record_cut()
             self._cut_answer(silence=voice is not None and voice.first_audio_at is not None)
@@ -1628,6 +1634,13 @@ class VoiceSession:
         answering = floor.answered or self._answering() or getattr(self.audio, "speaking", False)
         if not answering or floor.turn_is_holders():
             return False
+        if self._says_stop(text):
+            # "Stop" and "wait" work for anyone. And said over its voice, their own "stop talking" often reads as
+            # someone else's: echo cancelling takes level and pitch off it. It was left out with the rest, and the
+            # voice talked on to the end of its answer.
+            log.info("assistant: %d words from someone else while it answers, telling it to stop: taken",
+                     len(text.split()))
+            return False
         log.info("assistant: %d words from someone else while it answers the one who asked; left out",
                  len(text.split()))
         if self.cfg.log_words:
@@ -1635,6 +1648,16 @@ class VoiceSession:
         if not self._answering() and not getattr(self.audio, "speaking", False):
             self._set_phase("listening")
         return True
+
+    def _says_stop(self, text: str, *, wait: bool = True) -> bool:
+        """The whole turn tells it to stop ("stop talking", "be quiet", "that's enough") or, with ``wait``, to wait
+        ("hold on")."""
+        if wait and " ".join(_words(text)) in PAUSE_WORDS:
+            return True
+        video_on, spotify = self._media_on()
+        hit = intents.match(text, media_on=video_on or spotify is not None, recording_on=self._recording(),
+                            card_on=intents.card_on(self.ctx), **intents.calls_flags(self.ctx))
+        return hit is not None and hit.name in ("stop", "stop_media", "stop_record")
 
     def _floor_turn_end(self) -> None:
         """A busy room: the floor holder's voice stopped (a pause) while others go on talking, so speech-to-text,

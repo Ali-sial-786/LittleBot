@@ -136,6 +136,98 @@ def test_nothing_interrupts_before_the_echo_is_measured():
     assert fired is None or fired >= 0.3  # the first WARMUP_S of the call only measures
 
 
+def test_an_echo_louder_than_the_level_the_speaker_played_is_still_measured():
+    """A hot microphone beside the speaker, the volume low: its voice arrives louder than the level it was played
+    at. That was "loud" from its first frame, so the echo was never measured (the first WARMUP_S only measures):
+    nothing could cut in and every stop word was turned down, for the whole call."""
+    played = 0.02  # the loudest the speaker played lately (RMS after the volume)
+    echo = frames_of((0.7 * VOICE + NOISE).astype(np.float32))  # about 0.08 at the microphone: 4 x what was played
+    det = BargeInDetector()
+    t = 100.0
+    for f in echo:
+        assert not det.step(f, played, t, voice_on=True)
+        t += FRAME_S
+    assert det.voice_s >= 0.3 and 2.0 < det.coupling < 8.0  # measured: the microphone hears it some 4 x louder
+    person = frames_of(voiced(120, 1.0, 0.6))  # someone well over that echo still cuts in
+    assert any(det.step(f + e, played, t + i * FRAME_S, voice_on=True) for i, (f, e) in enumerate(zip(person, echo)))
+
+
+def test_an_echo_that_jumps_about_from_frame_to_frame_is_measured_too():
+    """+-6 dB from frame to frame (the canceller settling): each frame that came out loud stopped the measuring for
+    a second, so in 20 s of voice it never finished (0.18 s of the 0.3 s) and nobody could have cut in."""
+    long_voice = voiced(210, 20.0, 0.12, seed=9)
+    gains = 10 ** (np.random.default_rng(3).normal(0, 6, len(long_voice) // FRAME) / 20)
+    echo = frames_of((0.05 * long_voice[:len(gains) * FRAME].reshape(len(gains), FRAME) * gains[:, None])
+                     .reshape(-1).astype(np.float32))
+    person = frames_of(voiced(120, 1.0, 0.08))
+    det = BargeInDetector()
+    fired = []
+    for i, f in enumerate(echo):
+        t = i * FRAME_S
+        if 10.0 <= t < 11.0:  # ten seconds in, someone talks over it
+            f = f + person[i - int(10.0 / FRAME_S)]
+        if det.step(f, SPEAKER_LEVEL, 100.0 + t, voice_on=True):
+            fired.append(t)
+        if abs(t - 3.0) < FRAME_S / 2:
+            assert det.voice_s >= 0.3  # measured by now (WARMUP_S), after STUCK_S of trying
+    assert fired and 10.25 <= fired[0] <= 10.5 and fired[-1] < 11.0  # they cut in; the echo alone never does
+
+
+FAN = 0.021  # the Pi's fan beside the microphone, after echo cancelling (about 700 of 32767; the robot, 2026-12-05)
+
+
+def fan(secs: float, seed: int = 21) -> np.ndarray:
+    return (FAN * np.random.default_rng(seed).standard_normal(int(secs * RATE))).astype(np.float32)
+
+
+def test_a_steady_noise_louder_than_min_level_is_learned_as_the_rooms_noise():
+    """The room's noise was only measured in frames that weren't loud, and until it was known a frame was loud
+    against live_barge_in_min_level (0.008): a fan at 0.02 was loud from the first frame and never measured. It
+    then counted as someone making sound, for the whole call."""
+    det = BargeInDetector()
+    t = 100.0
+    for f in frames_of(fan(2.0)):
+        det.step(f, 0.0, t, voice_on=False)
+        t += FRAME_S
+    assert det.floor is not None and 0.017 <= det.floor <= 0.023
+    assert det.level < det.threshold  # the fan alone is nobody talking (after a cut-in: "are they still talking?")
+    for f in frames_of(fan(1.0, seed=22)):  # nor a sound over the voice's softer passages
+        assert not det.step(f, 0.02, t, voice_on=True)
+        assert det.run is None
+        t += FRAME_S
+    quiet_room = BargeInDetector()  # a quiet room with someone talking: their speech is not its noise
+    talk = 0.002 * np.random.default_rng(8).standard_normal(3 * RATE).astype(np.float32)
+    talk += at(voiced(120, 2.0, 0.08), 0.5)[:3 * RATE]
+    for f in frames_of(talk):
+        quiet_room.step(f, 0.0, t, voice_on=False)
+        t += FRAME_S
+    assert quiet_room.floor is not None and quiet_room.floor < 0.004
+
+
+def test_the_rooms_noise_is_not_counted_as_the_voices_echo():
+    """Counted as echo, the fan's noise read as a share of whatever the speaker played: a large one while the voice
+    was soft, and then nobody could get over "the echo" where it was loud. Someone 12 dB over the fan cuts in; one
+    only 6 dB over it does not (FLOOR_OVER: the room's noise plus 10 dB, whatever the voice does)."""
+    voice = voiced(210, 10.0, 1.0, seed=9)
+    played = voice * np.where((np.arange(len(voice)) // RATE) % 2 == 0, 0.15, 0.03).astype(np.float32)  # loud, soft
+    levels = [float(np.sqrt(np.mean(f * f))) for f in frames_of(played)]
+    mic = 0.05 * played + fan(10.0, seed=23)
+    for start, level in ((6.2, 0.09), (8.2, 0.042)):  # both where the voice is loud
+        mic[int(start * RATE):int((start + 0.7) * RATE)] += voiced(120, 0.7, level)
+    det = BargeInDetector()
+    t = 100.0
+    for f in frames_of(fan(2.0)):
+        det.step(f, 0.0, t, voice_on=False)
+        t += FRAME_S
+    fired, loudest = [], 0.0
+    for i, f in enumerate(frames_of(mic)):
+        if det.step(f, max(levels[max(0, i - 25):i + 1]), t + i * FRAME_S, voice_on=True):
+            fired.append(i * FRAME_S)
+        loudest = max(loudest, det.threshold if 50 <= i < 310 else 0.0)  # once the echo is measured, until they talk
+    assert fired and 6.45 <= fired[0] <= 6.6 and fired[-1] < 6.9
+    assert loudest < 0.075 and det.coupling < 0.2  # (10 dB over the fan is 0.066)
+
+
 def test_voice_recognition_makes_a_grown_up_quicker_and_a_child_never():
     adult = ECHO + NOISE + at(voiced(120, 1.0, 0.05))
     alone = first_fire(adult)
@@ -305,6 +397,7 @@ class Call:
         self.played: list[np.ndarray] = []  # what the speaker played
         self.events: list[str] = []
         self.noise = np.random.default_rng(5)
+        self.room = 0.002  # the room's own noise at the microphone (RMS)
         audio.setup_barge_in(on_change=lambda what, info: self.events.append(what))
 
     async def tick(self, *, voice: bool = True, user: np.ndarray | None = None) -> np.ndarray:
@@ -316,7 +409,7 @@ class Call:
         out = np.zeros((FRAME, 1), dtype=np.float32)
         self.audio._play_cb(out, FRAME, None, None)
         self.played.append(out[:, 0].copy())
-        mic = 0.1 * out[:, 0] + 0.002 * self.noise.standard_normal(FRAME)  # echo cancelling left 10 % of it
+        mic = 0.1 * out[:, 0] + self.room * self.noise.standard_normal(FRAME)  # echo cancelling left 10 % of it
         if user is not None:
             mic = mic + user
         block = np.clip(mic * 32768, -32768, 32767).astype(np.int16)
@@ -532,6 +625,30 @@ async def test_quiet_the_moment_the_voice_stopped_is_its_own_echo_and_it_carries
         assert 0.7 / FRAME_S <= held <= 1.0 / FRAME_S  # ECHO_HOLD_S, not live_barge_in_false_alarm_ms
         assert "its own echo" in caplog.text and audio.false_alarms == 1
         assert not audio.interrupted and audio.speaking
+    finally:
+        audio.close()
+
+
+async def test_beside_a_fan_a_false_alarm_does_not_hold_the_voice_four_seconds(call, caplog):
+    """The fan's noise (never measured: louder than live_barge_in_min_level) read as them still talking, so a false
+    alarm waited FALSE_ALARM_MAX_S instead of ECHO_HOLD_S, the voice silent all that time."""
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    c.room = FAN
+    try:
+        for _ in range(100):
+            await c.tick(voice=False)  # the room, before it talks
+        await c.warm_up()
+        for u in frames_of(voiced(120, 0.5, 0.2, seed=13)):  # a bump, over as the voice is held
+            await c.tick(user=u)
+            if audio.interrupted:
+                break
+        assert audio.interrupted
+        k = len(c.sent)
+        while "carried_on" not in c.events:
+            await c.tick()
+            assert len(c.sent) - k < 250, "never carried on"
+        assert 0.7 / FRAME_S <= len(c.sent) - k <= 1.0 / FRAME_S and "its own echo" in caplog.text
     finally:
         audio.close()
 
@@ -860,6 +977,122 @@ async def test_a_stop_word_the_voice_just_said_itself_does_not(call, caplog):
         assert c.events == [] and "heard 'stop', but the voice itself just said it" in caplog.text
     finally:
         audio.close()
+
+
+async def test_a_stop_that_outlasts_the_cut_in_is_still_listened_for(call, caplog):
+    """"Stop talking" is long enough for the detector: it held the voice mid-phrase, and the stop words stopped
+    listening right there. With no words from speech-to-text yet, so short a phrase was then taken for the voice's
+    own echo (ECHO_HOLD_S) and it talked on."""
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    words = FakeStopWords()
+    audio.setup_barge_in(on_change=lambda what, info: c.events.append(what), stop_words=words)
+    try:
+        await c.warm_up()
+        assert await c.talk_over(0.7) is not None  # the detector held the voice after 0.3 s of it
+        pushed, said_at = words.pushed, c.clock.t
+        for i in range(12):
+            if i == 6:
+                words.hit = ("stop talking", said_at)  # the recogniser has it a moment after they said it
+            await c.tick()
+        assert words.pushed > pushed  # it went on listening while the voice waited
+        assert c.events == ["interrupted", "stop_word"] and audio.false_alarms == 0
+        assert "live voice: they said 'stop talking' " in caplog.text and " ms after cutting in" in caplog.text
+    finally:
+        audio.close()
+
+
+async def test_a_stop_word_recognised_after_the_hold_was_given_up_still_stops_it(call, caplog):
+    """The recogniser on the robot lags over a second. By then the hold was given up as "its own echo", and the run
+    that had held the voice was not among those a stop word may belong to: "nothing louder than its own echo"."""
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    words = FakeStopWords()
+    audio.setup_barge_in(on_change=lambda what, info: c.events.append(what), stop_words=words)
+    try:
+        await c.warm_up()
+        assert await c.talk_over(0.7) is not None
+        said_at = c.clock.t
+        for _ in range(60):
+            if "carried_on" in c.events:
+                break
+            await c.tick()
+        assert c.events == ["interrupted", "carried_on"]  # no words within 0.8 s: taken for its own echo
+        words.hit = ("stop", said_at)
+        for _ in range(5):
+            await c.tick()
+        assert c.events == ["interrupted", "carried_on", "interrupted", "stop_word"]
+        assert "nothing louder than its own echo" not in caplog.text
+    finally:
+        audio.close()
+
+
+def _numbers(caplog, what: str) -> list[dict[str, str]]:
+    """The "live voice: barge-in <what>: key=value ..." log lines as dicts; every one is labels and numbers only."""
+    found = []
+    for r in caplog.records:
+        m = r.getMessage()
+        if m.startswith(f"live voice: barge-in {what}: "):
+            assert re.fullmatch(r"live voice: barge-in [a-z ]+: (?:[a-z_]+=[-a-z0-9_.:,]+ ?)+", m), m
+            found.append(dict(kv.split("=", 1) for kv in m.split(": ", 2)[2].split()))
+    return found
+
+
+async def test_the_log_says_in_numbers_what_cut_in_and_when_the_speaker_was_quiet(call, caplog):
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    try:
+        await c.warm_up()
+        assert await c.talk_over(1.0) is not None
+        for _ in range(5):
+            await c.tick()
+        taken = _numbers(caplog, "taken")
+        assert len(taken) == 1 and taken[0]["by"] == "speech" and 280 <= int(taken[0]["speech_ms"]) <= 360
+        assert float(taken[0]["peak"]) > float(taken[0]["threshold"]) > 0 and 0.05 < float(taken[0]["coupling"]) < 0.5
+        assert 100 <= int(taken[0]["pitch_hz"]) <= 140 and int(taken[0]["in_band"]) > int(taken[0]["above"])
+        quiet = _numbers(caplog, "speaker quiet")
+        assert len(quiet) == 1 and quiet[0]["cut"] == "cut-in" and quiet[0]["fade_ms"] == "50"
+        assert 40 <= int(quiet[0]["after_ms"]) <= 100  # the 50 ms fade, in 20 ms blocks (the fake speaker has no delay)
+        assert int(quiet[0]["after_first_sound_ms"]) >= int(quiet[0]["after_ms"]) + 280
+    finally:
+        audio.close()
+    watch = _numbers(caplog, "watch")
+    assert len(watch) == 1 and watch[0]["taken"] == "1" and watch[0]["not_taken"] == "-"
+    assert 1.5 <= float(watch[0]["voice_s"]) <= 2.2 and 1.2 <= float(watch[0]["guard_s"]) <= 1.4  # ONSET_GUARD_S + WARMUP_S
+    assert float(watch[0]["threshold_max"]) < 0.1
+    assert float(watch[0]["mic_peak"]) > float(watch[0]["threshold_avg"]) > 0 and int(watch[0]["over_ms"]) >= 200
+
+
+async def test_the_log_says_in_numbers_why_a_sound_over_the_voice_did_not_cut_in(call, caplog):
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    words = FakeStopWords()
+    audio.setup_barge_in(on_change=lambda what, info: c.events.append(what), stop_words=words)
+    try:
+        await c.warm_up()
+        await short_word(c, None)  # 0.16 s: too short, and no stop word in it
+        await c.talk_over(1.0, f0=450.0)  # a child's pitch
+        for _ in range(90):
+            await c.tick()
+        words.hit = ("stop", c.clock.t)  # the recogniser "hears" a stop where there was no sound: the voice's own
+        for _ in range(5):
+            await c.tick()
+        assert c.events == []
+        not_taken = _numbers(caplog, "not taken")
+        assert [n["why"] for n in not_taken] == ["short", "high_pitch"]
+        assert 100 <= int(not_taken[0]["speech_ms"]) <= 200
+        assert float(not_taken[0]["peak"]) > float(not_taken[0]["threshold"]) > float(not_taken[0]["floor"]) >= 0
+        assert int(not_taken[1]["above"]) > int(not_taken[1]["in_band"]) and int(not_taken[1]["pitch_hz"]) > 400
+        stop = _numbers(caplog, "stop word not taken")
+        assert len(stop) == 1 and stop[0]["why"] == "no_sound" and stop[0]["sounds_lately"] == "0"
+        for _ in range(130):
+            await c.tick(voice=False)  # the voice has been quiet for 2 s: the line for what it just said
+        watch = _numbers(caplog, "watch")
+        assert len(watch) == 1 and watch[0]["not_taken"] == "high_pitch:1,short:1"
+        assert (watch[0]["taken"], watch[0]["stop_heard"], watch[0]["stop_taken"]) == ("0", "1", "0")
+    finally:
+        audio.close()
+    assert len(_numbers(caplog, "watch")) == 1  # nothing new to say as it closes
 
 
 async def test_the_same_short_sound_without_a_stop_word_does_not_interrupt(call):

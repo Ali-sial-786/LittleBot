@@ -340,6 +340,22 @@ async def test_more_words_while_thinking_join_the_question() -> None:
     await _wait(lambda: not svc.status()["active"])
 
 
+async def test_stop_while_it_is_thinking_is_not_more_of_the_question() -> None:
+    """ "Stop talking" said before the answer started was added to the question ("what's the capital of Australia
+    stop talking"); the brain answered that, and its answer was said all the same."""
+    brain = Scripted(["Canberra."], delay=0.5)
+    svc, stt, tts, _ = _service(brain, follow_up_seconds=3)
+    await svc.start()
+    await svc.start_session()
+    await _wait(lambda: stt.stream is not None)
+    stt.say("what's the capital of Australia")
+    await _wait(lambda: brain.questions)
+    stt.say("Stop talking.")
+    await _wait(lambda: not svc.status()["active"])
+    assert brain.questions == ["what's the capital of Australia"] and tts.said == []
+    assert svc.last_call["ended_reason"] == "said stop"
+
+
 async def test_barge_in_cuts_the_answer() -> None:
     brain = Scripted(["One. ", "Two. ", "Three."], ["Okay, new topic."], delay=0.0)
     svc, stt, tts, audio = _service(brain, follow_up_seconds=0.4)
