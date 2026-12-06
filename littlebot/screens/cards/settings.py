@@ -39,7 +39,7 @@ Every tab but the games is a list of rows under small headings; drag to scroll.
 (``ctx.games.start(id, source="screen")``): the game takes the screen and this card goes.
 
 **Robot**: **Stop everything** (``robot.stop_all``, with what is running now), **Motors** (only where real motors
-are enabled: Disarm while they are armed), the parent dashboard's address(es), the battery (when one is fitted), the
+are enabled: Arm, on a second tap, and not during an emergency stop; Disarm while they are armed), the parent dashboard's address(es), the battery (when one is fitted), the
 version, how long LittleBot has been on and how warm it is, **Test the screen** (the dashboard's short face demo),
 **Restart LittleBot** and **Switch off** (each asks for a second tap; only where LittleBot runs as its service, and
 Switch off only where ``power.allow_poweroff`` lets the battery switch the Raspberry Pi off too:
@@ -53,8 +53,10 @@ the camera is off, nothing is recorded) shows greyed with a few words saying so;
 Everything else a feature checks (memory, the screen being busy, privacy) stays its own: the row calls the feature's
 own entry point with ``source="screen"`` and shows why it refused.
 
-Never on this screen, because a child can end up here: arming the motors (a typed step on the dashboard; the row
-can only disarm), deleting anything, signing in or out, keys, passwords, phone numbers, contacts, chats, the
+Arming the motors is here because the owner wants it at the robot (2026-12-06); it asks for a second tap, as the
+dashboard asks for typed words, and it is refused during an emergency stop, as the dashboard's is.
+
+Never on this screen, because a child can end up here: deleting anything, signing in or out, keys, passwords, phone numbers, contacts, chats, the
 browser (grown-ups only, checked by voice) and the smart-home tiles.
 
 How it talks to the robot
@@ -140,7 +142,7 @@ MIC, CAMERA = "privacy.microphone_enabled", "privacy.camera_enabled"
 PRIVACY_FLAGS = {MIC: "microphone_enabled", CAMERA: "camera_enabled"}  # setting -> ``ctx.privacy.set`` flag
 WAKE, FOLLOW = "wake.enabled", "vision.follow_faces"
 LOW_SAID, DOOR_SAID = "power.announce_low", "doorbell.enabled"
-ARMED = "motion.physical_armed"  # littlebot.motion.controller.ARMED_KEY: this card only ever sets it False
+ARMED = "motion.physical_armed"  # littlebot.motion.controller.ARMED_KEY
 DEFAULTS: dict[str, Any] = {VOLUME: 0.5, BRIGHTNESS: 1.0, THEME: "light", FLIPPED: False, CARDS: True,
                             ALWAYS: "auto", DOZE: True, REST_AFTER: 180, REST_MODE: "dark", MIC: True, CAMERA: True,
                             WAKE: True, FOLLOW: True, LOW_SAID: True, DOOR_SAID: True, ARMED: False}
@@ -241,6 +243,7 @@ CONFIRM = {  # rows that only act on a second tap: the words that ask for it
     "poweroff": "Tap again to switch LittleBot off",
     "mic": "Tap again to switch the microphone on",
     "camera": "Tap again to switch the camera on",
+    "motors": "Tap again: the head and arms can move",
 }
 # (name, what it is) of each app, and its button: (to open it, while it is on)
 APP_WORDS = {
@@ -614,12 +617,16 @@ class RobotLink:
                 return bool(settings.get(key))
             return door
         if key == ARMED:
-            def disarm(v: Any) -> Any:
-                if v:
-                    raise PermissionError("the motors are only armed on the dashboard")
-                log.warning("motors disarmed in the settings on the screen")
-                return settings.set(key, False, source=SOURCE)
-            return disarm
+            def arm(v: Any) -> Any:
+                if not v:
+                    log.warning("motors disarmed in the settings on the screen")
+                    return settings.set(key, False, source=SOURCE)
+                why = self.arm_refusal()
+                if why:  # the dashboard's own checks
+                    raise PermissionError(why)
+                log.warning("physical motion ARMED from the settings on the screen")
+                return settings.set(key, True, source=SOURCE)
+            return arm
         return plain
 
     def set_volume(self, value: float) -> None:
@@ -632,8 +639,26 @@ class RobotLink:
             self.set_setting(VOLUME, value)
 
     def disarm(self) -> None:
-        """The motors off (``motion.physical_armed`` False, as the dashboard's Disarm). There is no arming here."""
+        """The motors off (``motion.physical_armed`` False, as the dashboard's Disarm)."""
         self.set_setting(ARMED, False)
+
+    def arm_refusal(self) -> str:
+        """Why the motors can't be armed now ("" = they can): the dashboard's checks."""
+        ctx = self.ctx
+        cfg = getattr(getattr(ctx, "config", None), "motion", None)
+        if getattr(ctx, "motion", None) is None or not getattr(cfg, "physical_enabled", False):
+            return "Real motors are switched off in the settings file"
+        try:
+            st = ctx.motion.status() or {}
+        except Exception:  # noqa: BLE001
+            st = {}
+        if st.get("estop"):
+            return "The emergency stop is on. Reset it on the dashboard first"
+        return ""
+
+    def arm(self) -> None:
+        """The motors on (``motion.physical_armed`` True, as the dashboard's Arm)."""
+        self.set_setting(ARMED, True)
 
     def sleep(self, done: Callable[[bool], None]) -> None:
         """What the voice's ``go_to_sleep`` tool does: ``robot.sleep``, else the state machine. ``done(ok)``."""
@@ -1357,7 +1382,10 @@ class SettingsCard(Card):
         elif cid == "always":
             self.set_always(ALWAYS_MODES[(ALWAYS_MODES.index(self.always) + 1) % len(ALWAYS_MODES)])
         elif cid == "motors":
-            self.disarm()
+            if self.armed:
+                self.disarm()
+            else:
+                self.arm()
         elif cid in APPS or cid in ACTIONS:
             self.run(cid)
 
@@ -1426,13 +1454,29 @@ class SettingsCard(Card):
             self.set_value(ALWAYS, mode)
 
     def disarm(self) -> None:
-        """The Motors row: armed motors are switched off (never on: arming is a typed step on the dashboard)."""
+        """The Motors row while armed: off in one tap."""
         if not self.armed:
-            self.host.sound("boop")
-            self.say_notice("The motors are off. Arming is on the dashboard.")
             return
+        self.confirm = None
         self.values[ARMED] = False
         self.link.disarm()
+        self.host.sound("click")
+
+    def arm(self) -> None:
+        """The Motors row while off: armed on a second tap (the dashboard asks for typed words), never during an
+        emergency stop."""
+        if self.armed:
+            return
+        why = self.link.arm_refusal()
+        if why:
+            self.confirm = None
+            self.host.sound("boop")
+            self.say_notice(why + ".")
+            return
+        if not self.confirmed("motors"):
+            return
+        self.values[ARMED] = True
+        self.link.arm()
         self.host.sound("click")
 
     def run(self, rid: str) -> None:
@@ -1546,7 +1590,7 @@ class SettingsCard(Card):
         v = self.values
         if rid in CONFIRM and self._asking(rid):
             name = {"mic": "Microphone", "camera": "Camera", "restart": "Restart LittleBot",
-                    "poweroff": "Switch off"}[rid]
+                    "poweroff": "Switch off", "motors": "Motors"}[rid]
             return name, CONFIRM[rid]
         if rid == "vol":
             top = round(self.max_volume * 100)
@@ -1599,7 +1643,7 @@ class SettingsCard(Card):
             now = ", ".join(self.running[:2])  # (two fit beside the button)
             return "Stop everything", (f"Now: {now}" if now else "Talking, music, games, moving")
         if rid == "motors":
-            return "Motors", ("Armed: they can move" if self.armed else "Off. Arming is on the dashboard")
+            return "Motors", ("Armed: they can move" if self.armed else "Off: the head and arms keep still")
         if rid == "demo":
             return "Test the screen", "A short show of faces"
         if rid == "restart":
@@ -1637,7 +1681,9 @@ class SettingsCard(Card):
         if rid == "always":
             return ALWAYS_NAMES[self.always], "", self.always == "off", col
         if rid == "motors":
-            return ("Disarm", "", False, art.STRAWBERRY) if self.armed else ("Off", "", True, col)
+            if self.armed:
+                return "Disarm", "", False, art.STRAWBERRY
+            return ("Yes, arm" if self._asking(rid) else "Arm"), "", False, col
         if rid == "stop":
             return "Stop", "", False, col
         if rid == "demo":

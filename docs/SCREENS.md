@@ -102,7 +102,7 @@ the games is a list of rows under small headings, and drags to scroll. Every but
 | | Calls and phones | **WhatsApp** ([CALLS.md](CALLS.md)), **Show an iPhone**, **Show an Android phone** ([MIRRORING.md](MIRRORING.md)), **Android** ([ANDROID_ON_PI.md](ANDROID_ON_PI.md)) |
 | | More | **Today** (the `glance` card, as a double tap on the face) |
 | **Games** | | every on-screen game as a big tile; a tap starts it |
-| **Robot** | Now | **Stop everything** (the big STOP, with what is running now), **Motors** (Disarm while they are armed) |
+| **Robot** | Now | **Stop everything** (the big STOP, with what is running now), **Motors** (Arm on a second tap, not during an emergency stop; Disarm in one tap while they are armed) |
 | | About LittleBot | the dashboard's address(es), the battery, the version, how long it has been on and how warm it is |
 | | Care | **Test the screen** (the Face page's demo), **Restart LittleBot**, **Switch off** |
 
@@ -121,8 +121,9 @@ What it follows:
 * **A second tap** for what is disruptive: **Restart LittleBot**, **Switch off**, and switching the **Microphone**
   or the **Camera** back *on* (off is at once). The row asks in red ("Tap again to restart LittleBot") for 5
   seconds; a tap elsewhere or a drag takes the question away.
-* **Never on this screen**, because a child can end up here: arming the motors (that stays a typed step on the
-  dashboard, [MOTION_SAFETY.md](MOTION_SAFETY.md); the Motors row can only disarm), deleting anything, signing in or
+* **Arming the motors** is on the Robot tab: **Arm**, then **Yes, arm** within 5 seconds (the dashboard asks for
+  typed words instead). Refused during an emergency stop. See [MOTION_SAFETY.md](MOTION_SAFETY.md).
+* **Never on this screen**, because a child can end up here: deleting anything, signing in or
   out, keys, passwords, phone numbers, contacts, chats, the browser and the smart-home tiles.
 * A row changes at once and the change runs on the robot's loop, never on the display thread; a change made
   elsewhere (the voice, the dashboard) shows within half a second. Outside a chat the panel goes a minute after

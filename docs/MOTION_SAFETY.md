@@ -17,7 +17,7 @@ orders over one UART line (what the software does with them: [MOVEMENT.md](MOVEM
 | Key | Who | Where | Persisted? |
 |-----|-----|-------|------------|
 | **1. Configuration**: `motion.physical_enabled: true`, plus `motion.drive.backend: rp2040` (set in `config/pi.yaml`) for the wheels and **also** `motion.servo_output: rp2040` for the servos | the person who built and checked the hardware | `config/local.yaml` (git-ignored) | yes |
-| **2. Arming**: `motion.physical_armed = true` | a parent, on the dashboard's Camera & drive page (type ARM MOTORS), each session | settings store | **never**. Every start begins disarmed |
+| **2. Arming**: `motion.physical_armed = true` | a parent, on the dashboard's Camera & drive page (type ARM MOTORS) or at the robot (settings panel, Robot, Motors: Arm, then Yes, arm), each session | settings store | **never**. Every start begins disarmed |
 
 * Every shipped config keeps `physical_enabled: false` and `servo_output: "off"`. Without key 1 the controller uses
   `SimulatedServos` and `MockDrive`: nothing is written to the UART. `status()` reports `simulation_only: true` and a
@@ -29,8 +29,10 @@ orders over one UART line (what the software does with them: [MOVEMENT.md](MOVEM
 * With key 1 and an answering base, the wheels are sent `STOP` and the servos stay limp (the firmware gives them no
   pulse until their first command). Motion commands are refused and nothing is energised until key 2 (arming).
 * Disarming stops the wheels and sends `OFF` (every servo limp) immediately, from whichever thread made the change.
-  The settings panel on the robot's screen (a 3 second hold, **Robot**, **Motors**) can disarm too. It can never
-  arm: arming stays the typed step on the dashboard.
+  The settings panel on the robot's screen (a 3 second hold, **Robot**, **Motors**) can disarm too, in one tap. It
+  can also arm: **Arm**, then **Yes, arm** within 5 seconds, refused during an emergency stop (as on the
+  dashboard). The log says `physical motion ARMED from the settings on the screen`. A second tap is less than typed
+  words: a child who finds the panel could arm the motors, so keep an eye on it.
 * `head_tilt` has no servo on v5. It keeps working in the simulation and on the face (nod), and nothing is ever sent
   to the base for it.
 * Motion only ever happens when something explicitly commands it (an activity step, a dashboard button, a gesture,

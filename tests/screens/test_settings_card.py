@@ -1,5 +1,5 @@
 """LittleBot's settings panel (a 3 s hold on the screen): the settings, what can open on the screen, the games,
-the robot itself. And what is never there: arming the motors."""
+the robot itself, arming the motors (on a second tap)."""
 
 from __future__ import annotations
 
@@ -778,9 +778,15 @@ async def test_every_rows_words_fit_beside_its_control(ctx, monkeypatch):
         card.update(S.POLL_SECONDS + 0.01)
         every_row()  # greyed, saying what it needs
     for rid in S.CONFIRM:  # asking for the second tap
+        on_robot = rid in S.ACTIONS or rid == "motors"
+        card.open_tab("robot" if on_robot else "settings")
         card.confirm = (rid, card.t + 1)
-        card.open_tab("robot" if rid in S.ACTIONS else "settings")
-        fits(card.tab, rid, "button" if rid in S.ACTIONS else "switch")
+        fits(card.tab, rid, "button" if on_robot else "switch")
+    ctx.settings.set(S.ARMED, False)
+    card.update(S.POLL_SECONDS + 0.01)
+    card.open_tab("robot")
+    card.confirm = ("motors", card.t + 1)
+    fits("robot", "motors", "button")  # "Yes, arm"
 
 
 # ---------------------------------------------------------------- the settings tab: resting, listening, alerts
@@ -1108,29 +1114,65 @@ async def test_stop_everything(ctx):
     assert robot.did == [("stop_all", "screen")] and len(stops) == 1  # the robot's own stop_all
 
 
-async def test_motors_can_be_disarmed_and_never_armed(ctx):
+async def test_motors_arm_on_a_second_tap_and_disarm_on_one(ctx, caplog):
     from littlebot.motion.controller import ARMED_KEY
 
     assert S.ARMED == ARMED_KEY
-    assert "motors" not in (await make(ctx, tab="robot")).row_ids()  # simulated motors: nothing real to switch off
+    assert "motors" not in (await make(ctx, tab="robot")).row_ids()  # simulated motors: nothing real to arm
     ctx.config.motion.physical_enabled = True
     card = await make(ctx, tab="robot")
-    assert card._row_words("motors") == ("Motors", "Off. Arming is on the dashboard")
-    assert card._button_words("motors")[0] == "Off" and card._button_words("motors")[2]
-    press(card, "motors")  # off already: it only says where arming is
-    assert ctx.settings.get(ARMED_KEY) is False and "dashboard" in card.notice
-    ctx.settings.set(ARMED_KEY, True)  # armed on the dashboard
-    card.update(S.POLL_SECONDS + 0.01)
-    assert card.armed and card._button_words("motors")[0] == "Disarm" and "Armed" in card._row_words("motors")[1]
-    press(card, "motors")  # one tap, no question: off is the safe way
-    assert ctx.settings.get(ARMED_KEY) is False and not card.armed
-    card.link.set_setting(S.ARMED, True)  # even asked directly, the panel's link never arms
+    assert card._row_words("motors") == ("Motors", "Off: the head and arms keep still")
+    assert card._button_words("motors")[:3] == ("Arm", "", False)
+    press(card, "motors")  # the first tap only asks
     assert ctx.settings.get(ARMED_KEY) is False
+    assert card._row_words("motors")[1] == S.CONFIRM["motors"] and card._button_words("motors")[0] == "Yes, arm"
+    with caplog.at_level("WARNING", logger="littlebot.screens.settings"):
+        press(card, "motors")  # the second tap arms
+        await asyncio.sleep(0.05)
+    assert ctx.settings.get(ARMED_KEY) is True and card.armed
+    assert "physical motion ARMED from the settings on the screen" in caplog.text
+    assert card._button_words("motors")[0] == "Disarm" and "Armed" in card._row_words("motors")[1]
+    press(card, "motors")  # one tap, no question: off is the safe way
+    await asyncio.sleep(0.05)
+    assert ctx.settings.get(ARMED_KEY) is False and not card.armed
+
+
+async def test_arming_waits_for_its_second_tap_only_a_while(ctx):
+    from littlebot.motion.controller import ARMED_KEY
+
+    ctx.config.motion.physical_enabled = True
+    card = await make(ctx, tab="robot")
+    press(card, "motors")
+    card.update(S.CONFIRM_SECONDS + 0.1)  # too late: the question is gone
+    press(card, "motors")  # ... so this one asks again
+    await asyncio.sleep(0.05)
+    assert ctx.settings.get(ARMED_KEY) is False
+    press(card, "motors")
+    await asyncio.sleep(0.05)
+    assert ctx.settings.get(ARMED_KEY) is True
+
+
+async def test_no_arming_during_an_emergency_stop_or_without_real_motors(ctx):
+    from littlebot.motion.controller import ARMED_KEY
+
+    ctx.config.motion.physical_enabled = True
+    card = await make(ctx, tab="robot")
+    ctx.motion.estop = True
+    press(card, "motors")
+    press(card, "motors")
+    await asyncio.sleep(0.05)
+    assert ctx.settings.get(ARMED_KEY) is False and "emergency stop" in card.notice
+    assert card.confirm is None
+    with pytest.raises(PermissionError):  # asked directly, the link checks too
+        card.link._setter(S.ARMED)(True)
+    ctx.motion.estop = False
+    ctx.config.motion.physical_enabled = False
     with pytest.raises(PermissionError):
         card.link._setter(S.ARMED)(True)
+    assert ctx.settings.get(ARMED_KEY) is False
 
 
-async def test_no_tap_anywhere_arms_the_motors(ctx, monkeypatch):
+async def test_only_the_motors_row_arms_the_motors(ctx, monkeypatch):
     from littlebot.motion.controller import ARMED_KEY
 
     robot = full(ctx, monkeypatch)
@@ -1139,7 +1181,7 @@ async def test_no_tap_anywhere_arms_the_motors(ctx, monkeypatch):
         for tab in ("settings", "apps", "robot"):
             card.open_tab(tab)
             for c in list(card.controls()):
-                if c.id == "close" or c.id.startswith("tab:") or c.id.endswith(":bar"):
+                if c.id in ("close", "motors") or c.id.startswith("tab:") or c.id.endswith(":bar"):
                     continue
                 card.press(c.id)
                 card.press(c.id)
@@ -1150,7 +1192,6 @@ async def test_no_tap_anywhere_arms_the_motors(ctx, monkeypatch):
         card.update(0.05)
     assert ctx.settings.get(ARMED_KEY) is False
     assert ("request_shutdown", "restart from the settings on the screen", True) in robot.did  # (they did act)
-    assert not any(c.id in ("arm", "motors:arm", "reset") for tab in S.TABS for c in card.controls())
 
 
 async def test_test_the_screen_runs_the_dashboards_face_demo(ctx, monkeypatch):
@@ -1244,4 +1285,4 @@ async def test_nothing_private_or_dangerous_is_on_the_panel(ctx, monkeypatch):
                   "lights", "reset"):
         assert never not in words, never
     assert S.SOURCE == "screen" and not {"browser", "smart", "contacts", "arm"} & ids
-    assert set(S.CONFIRM) == {"restart", "poweroff", "mic", "camera"}
+    assert set(S.CONFIRM) == {"restart", "poweroff", "mic", "camera", "motors"}
