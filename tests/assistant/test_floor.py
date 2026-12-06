@@ -202,6 +202,36 @@ async def test_someone_else_talking_while_it_thinks_is_left_out_then_anyone_may_
     await svc.stop()
 
 
+async def test_stop_from_a_voice_that_is_not_the_floor_holders_still_stops_it(caplog: Any) -> None:
+    """ "Stop" and "wait" work for anyone. And their own "stop talking" said over its voice often reads as someone
+    else's (echo cancelling takes level and pitch off it): it was left out with the rest and the answer was said."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="littlebot.assistant")
+    brain = Scripted(["Paris."], delay=2.0)
+    svc, stt, tts, mic = _session(brain, follow_up_seconds=3.0)
+    await svc.start()
+    await svc.start_session()
+    await _wait(lambda: stt.stream is not None)
+    mic.play(voiced(120, 0.2, 0.15, rate=48000))
+    ev(stt, "start_of_turn")
+    mic.play(voiced(120, 1.2, 0.15, rate=48000))
+    await _played(mic)
+    ev(stt, "end_of_turn", "what's the capital of France")
+    await _wait(lambda: brain.questions == ["what's the capital of France"])
+    session = svc._session
+    ev(stt, "start_of_turn")
+    mic.play(voiced(260, 0.8, 0.03, rate=48000, seed=6))  # quieter and at another pitch: "someone else"
+    await _played(mic)
+    assert not session.floor.turn_is_holders()
+    ev(stt, "end_of_turn", "Stop talking.")
+    await _wait(lambda: not svc.status()["active"], timeout=4.0)
+    assert "Paris." not in tts.said and session.end_reason == "said stop"
+    assert "2 words from someone else while it answers, telling it to stop: taken" in caplog.text
+    assert "left out" not in caplog.text
+    await svc.stop()
+
+
 async def test_the_answer_waits_only_for_the_one_who_asked() -> None:
     session_box: list[Any] = []
     brain = Scripted(["Seven."])

@@ -148,6 +148,31 @@ async def test_speech_started_starts_the_turn_once():
     await stream.aclose()
 
 
+async def test_its_counts_for_the_log_are_numbers_and_take_in_what_comes_as_it_closes():
+    # For the session's "assistant no turn:" line: was audio sent, did anything come back, were there words that
+    # never ended a turn. The last words and the audio AssemblyAI says it got come only as the stream closes.
+    conn, events = Connector(), Events()
+    stream = await _aai(conn).open(events)
+    ws = conn.ws
+    await stream.feed(np.zeros(6400, dtype=np.float32))  # 400 ms: 4 packets
+    assert stream.stats() == {"packets": 4, "messages": 0, "begin": 0, "speech_started": 0, "turn_messages": 0,
+                              "with_words": 0, "turn_ends": 0, "errors": 0}
+    ws.inbox.put_nowait(json.dumps({"type": "Begin", "id": "s1", "configuration": {}}))
+    ws.inbox.put_nowait(json.dumps({"type": "SpeechStarted", "timestamp": 120}))
+    ws.turn(0, "what time")
+    ws.turn(0, "", end=True)
+    ws.inbox.put_nowait(json.dumps({"type": "SomethingNew"}))
+    await settle()
+    assert stream.stats() == {"packets": 4, "messages": 5, "begin": 1, "speech_started": 1, "turn_messages": 2,
+                              "with_words": 1, "turn_ends": 1, "errors": 0}
+    heard = len(events)
+    ws.turn(1, "What time is it?", end=True)  # words that come while it closes: counted, not passed on
+    await stream.aclose()
+    assert stream.stats() == {"packets": 4, "messages": 7, "begin": 1, "speech_started": 1, "turn_messages": 3,
+                              "with_words": 2, "turn_ends": 2, "errors": 0, "heard_s": 1.0}
+    assert len(events) == heard
+
+
 async def test_turn_messages_as_flux_gives_them():
     conn, events = Connector(), Events()
     stream = await _aai(conn).open(events)

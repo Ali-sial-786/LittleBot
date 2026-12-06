@@ -72,6 +72,14 @@ class ShadowedStream:
             if fn is not None:
                 await fn(terms)
 
+    def stats(self) -> dict[str, float]:
+        """The listening stream's numbers for the log (``UniversalStream.stats``; else its packets, if it counts)."""
+        stats = getattr(self.main, "stats", None)
+        if callable(stats):
+            return dict(stats())
+        packets = getattr(self.main, "packets", None)
+        return {"packets": packets} if isinstance(packets, int) else {}
+
     async def aclose(self) -> None:
         try:
             await self.main.aclose()

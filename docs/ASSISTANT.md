@@ -75,7 +75,8 @@ wins over both). After an ssh change restart: `systemctl --user restart littlebo
 4. Talk over it to interrupt (echo cancelling must be on, as for GPT-Live's barge-in). "Stop" quiets it at once.
    Telling it to stop in any words ("stop talking", "shh", "end the call", "that's all", "can you be quiet")
    ends the conversation **without a word**; "wait" / "hold on" only pauses it and it listens. Words said while
-   it's still thinking are added to your question.
+   it's still thinking are added to your question (but a stop ends it there too). If it talks on after a "stop":
+   [You say "stop" while it talks, and it talks on](#you-say-stop-while-it-talks-and-it-talks-on).
 5. "Play a video", "start peekaboo", "go to sleep": it says so, then hands over the screen and speaker.
 
 ### In a busy room: whoever asked first is answered
@@ -94,7 +95,9 @@ has one voice holding **the floor** (`assistant.first_speaker`, `littlebot/assis
 * While it thinks and talks, other people's words are left out (`assistant: 7 words from someone else while it
   answers the one who asked; left out`), its answer doesn't wait for them to stop, and only the floor holder can
   talk over it. A child it is answering can interrupt it too (before, children never could). "Stop" and "wait"
-  still work for anyone.
+  still work for anyone: a turn that only says that is never left out (`assistant: 2 words from someone else
+  while it answers, telling it to stop: taken`). Your own "stop" said over its voice often reads as someone
+  else's, because echo cancelling takes level and pitch off it.
 * Once the answer was said completely the floor is free (`assistant: floor free again (its answer was said)`):
   whoever talks next is answered next.
 
@@ -260,6 +263,115 @@ assistant turn: by=brain stt=deepgram first_text_ms=480 first_audio_ms=690 total
 ssh alisial3@littlebot.local "grep -a assistant.turn ~/LittleBot/data/logs/littlebot.log | tail -20"
 ```
 
+### It hears its name, then nothing
+
+A session that listened and ended without a turn (`session ended (no words after the wake word) ... 0 turn(s)`)
+logs one more line. Numbers and labels only, never a word or a sound:
+
+```
+assistant no turn: stt=assemblyai listened_s=6.4 carry_s=0.9 carry_peak=0.31 carry_rms=0.041 mic_s=6.5 mic_peak=1.00 mic_rms=0.212 clipped_pct=3.1 voice_s=5.2 quiet_ms=180 gain=1.0 gated_s=0.0 lost_ms=0 gap_ms=40 waiting_s=0.0 starts=0 partials=0 wake_only=0 ends=0 empty_ends=0 errors=- stt_packets=74 stt_messages=2 stt_begin=1 stt_speech_started=0 stt_turn_messages=0 stt_with_words=0 stt_turn_ends=0 stt_errors=0 stt_heard_s=7.4
+```
+
+```
+ssh alisial3@littlebot.local "grep -a 'assistant no turn' ~/LittleBot/data/logs/littlebot.log | tail -5"
+```
+
+Levels are of full scale (1.0). A quiet room is about 0.002, a voice near the robot 0.05 to 0.3.
+
+| Field | Meaning |
+|---|---|
+| `listened_s` | how long it listened |
+| `carry_s`, `carry_peak`, `carry_rms` | what was said with the wake word, as sent first: seconds, loudest sample, level |
+| `mic_s` | seconds of microphone sent to speech-to-text. It should be about `listened_s` |
+| `mic_peak`, `mic_rms` | the loudest sample and the level of all of it |
+| `clipped_pct` | share of its samples at full scale |
+| `voice_s` | seconds louder than a quiet room (0.01) |
+| `quiet_ms` | how long before the end it was last that loud (-1: never) |
+| `gain` | `audio.input_gain` (the microphone is multiplied by it) |
+| `gated_s` | microphone silenced because LittleBot's own sound was playing |
+| `lost_ms`, `gap_ms` | microphone dropped because it was not read in time; the longest wait for a frame (20 ms is normal) |
+| `waiting_s` | microphone that speech-to-text never took (it was not open) |
+| `starts`, `partials`, `ends` | what speech-to-text told the session: turns started, words so far, turns ended with words |
+| `wake_only`, `empty_ends` | events whose words were only "Hey LittleBot"; turns ended with no words |
+| `errors` | speech-to-text failures in the session (`assemblyai:closed`), or `-` |
+| `stt_*` | AssemblyAI's own counts: audio packets sent (100 ms each), messages back, `Begin`, `SpeechStarted`, `Turn` messages, those with words, those that ended a turn, errors, and the seconds of audio it says it got |
+
+How to read it:
+
+| What you see | What happened |
+|---|---|
+| `mic_s` far under `listened_s`, or `lost_ms` / `gap_ms` / `waiting_s` large | the sound did not reach speech-to-text: the robot was too busy to read the microphone, or the microphone stalled |
+| `mic_rms` under 0.003 and `voice_s` near 0 | the microphone was silent: nobody spoke, or it is muted or dead (`gated_s` large: LittleBot's own sound shut it) |
+| `voice_s` above 0 but `mic_rms` under 0.01 | very quiet: far away, or the echo canceller holds the microphone down |
+| `mic_peak=1.00` and `clipped_pct` above 1 | clipped: the microphone (or `gain`) is too loud, or a loud noise is on it |
+| `voice_s` near `mic_s` with nobody talking | a steady noise at the microphone (a motor, a fan) |
+| `stt_packets` fits `mic_s`, `stt_speech_started=0`, `stt_turn_messages=0` | speech-to-text got the sound and heard no speech in it |
+| `stt_begin=0` | AssemblyAI never started its session |
+| `partials` above 0, `ends=0` | words came but the turn never ended |
+| `stt_with_words` above `partials` + `ends` + `wake_only` | the words came only as it closed: you were still talking when it gave up. Raise `first_words_seconds` |
+| `wake_only` above 0 and nothing else | it heard "Hey LittleBot" and nothing after it |
+| `quiet_ms` small | something was still loud when it ended |
+| `errors` not `-` | speech-to-text failed; the warning lines above it say how |
+
+### You say "stop" while it talks, and it talks on
+
+While its voice plays, the microphone is shut to speech-to-text. Only two things open it
+(`littlebot/chatgpt/live_audio.py`, details in [CHATGPT.md](CHATGPT.md#barge-in-echo-cancelling)):
+
+* **Talking over it.** 0.3 s of voiced speech from the one it is answering, each 20 ms frame louder than all of:
+  0.008, the room's noise plus 10 dB, and what is left of its own voice plus 8 dB. Not in the first second of an
+  answer after a silence.
+* **A stop word** ("stop", "stop talking", "wait", "be quiet" ...), found on the robot by Vosk. It needs only 3
+  such loud frames (60 ms), but Vosk finds it up to a second after you said it.
+
+Then the voice fades out in 50 ms. What was already handed to the sound card still plays (`out_delay_ms` below).
+Your words go to speech-to-text from just before you started. A stop word ends the conversation at once. Other
+words cut the answer when speech-to-text has the first of them. No words within 0.8 s (2.5 s if you went on making
+sound): a false alarm, and the voice carries on.
+
+**A noisy microphone blocks it.** A frame must be 10 dB over the room's noise. With the Pi's fan running next to
+the microphone (about 0.02 after echo cancelling) that is 0.066: a voice from across the room never makes a loud
+frame, so neither of the two reacts, and it talks to the end of its answer. `floor` and `mic_peak` below show it.
+
+One line of numbers at each step, never a sound or a word you said (a stop word is named: it is one of a fixed
+list):
+
+```
+live voice: barge-in taken: by=speech speech_ms=299 loud=15 in_band=15 above=0 pitch_hz=123 peak=0.103 threshold=0.033 echo_ref=0.158 coupling=0.084 floor=0.002 queued_ms=420
+live voice: barge-in speaker quiet: cut=cut-in after_ms=139 after_first_sound_ms=439 out_delay_ms=60 fade_ms=50
+live voice: barge-in not taken: why=short speech_ms=159 loud=8 in_band=8 above=0 pitch_hz=122 peak=0.107 threshold=0.033 echo_ref=0.158 coupling=0.084 floor=0.002 measured_ms=580
+live voice: barge-in stop word not taken: why=no_sound late_ms=640 sure=0.86 measured_ms=1400 threshold=0.035 coupling=0.086 sounds_lately=0
+live voice: barge-in watch: voice_s=5.3 guard_s=1.3 measured_s=1.9 coupling=0.059 floor=0.002 threshold_avg=0.033 threshold_max=0.035 mic_avg=0.031 mic_peak=0.107 clipped_pct=0.0 over_ms=1160 taken=0 false_alarms=0 stop_heard=1 stop_taken=0 not_taken=high_pitch:1,short:1
+```
+
+After a "stop" it ignored, on your computer (the log has binary bytes in it, so `grep -a`):
+
+```bash
+ssh alisial3@littlebot.local "grep -a -E 'live voice: (barge-in|false alarm|heard |they said|someone talked|ChatGPT heard)|live audio: mic |assistant: (interrupted|their turn ended|that turn was its own|[0-9]+ words from someone else|told to stop|session ended|.[a-z ]+.: (stopped|quiet now))' ~/LittleBot/data/logs/littlebot.log | tail -60"
+```
+
+| Line | When | What it says |
+|---|---|---|
+| `barge-in watch` | 2 s after its voice went quiet, and as the conversation ends | the microphone while it talked: `voice_s` it talked, of that `guard_s` in which nothing can cut in; `floor` the room's noise; `coupling` what is left of its voice at the microphone (per unit played); `threshold_avg` / `threshold_max` what a frame had to reach; `mic_avg` / `mic_peak` what it did reach; `over_ms` how long it was over; `clipped_pct`; then what came of it |
+| `barge-in not taken` | a sound over the voice ended (the first 30 of a conversation) | `why`: `short` (under 0.3 s), `no_pitch` (a noise), `high_pitch` / `other_pitch` (not the voice it listens for), `few_voiced`, `child_by_voice` / `other_voice` (voice recognition), `not_measured` (its echo was not measured yet) |
+| `barge-in taken` | the voice stops for you | `by=speech` or `by=stop_word`; `speech_ms` from your first loud frame; `queued_ms` of voice that was waiting to play |
+| `barge-in speaker quiet` | the speaker has nothing more of the voice | `after_ms` from the cut to silence: the 50 ms fade plus `out_delay_ms`, what PortAudio had already taken. PipeWire's echo canceller and the USB speaker add their own delay on top, which LittleBot cannot see. `cut` is `cut-in`, `dropped` (an answer cut by your next turn) or `muted` |
+| `barge-in stop word not taken` | Vosk heard a stop word and nothing loud went with it | `why=no_sound`: no 3 loud frames near it (your voice was under `threshold`, or it was the voice's own word); `late_ms`: how long Vosk took |
+| `barge-in echo measured late` | once | the echo could not be measured for 2 s (every frame was loud); it was then taken from the loudest 0.3 s |
+
+How to read it:
+
+| What you see | What happened |
+|---|---|
+| no `taken` and no `not taken`, `mic_peak` under `threshold_avg` | your voice never got over what a frame must reach. `floor` near `threshold_avg` / 3.2: the room's noise sets it (a fan, a motor): quieter room, or come closer. `coupling` x the speaker's level sets it: lower the volume |
+| `not taken: why=short` | it heard you, for under 0.3 s. A stop word should have caught it: look for `heard 'stop'` lines |
+| `not taken: why=high_pitch` (or `other_pitch`) with your own voice | echo cancelling took the low part off your voice while it talked. A stop word still works, unless it reads above 400 Hz and Vosk is under 0.9 sure of it (`heard 'stop', but it sounded like a child or its own voice`) |
+| `stop_heard=0` although you said "stop" | Vosk did not find the word in what the microphone gave it (noise, or your voice mostly cancelled) |
+| `taken`, then `false alarm (...)` | it stopped for you, and no words came from speech-to-text in time. `quiet as soon as the voice stopped`: what you said ended within half a second of the cut |
+| `taken`, a long `after_ms` | the voice went on that long after it had decided: the sound card's buffer (`out_delay_ms`) |
+| `assistant: N words from someone else while it answers ...; left out` | speech-to-text heard a turn, and it was not the voice that asked. A turn that only says stop or wait is never left out |
+| `guard_s` close to `voice_s` | short answers: nothing cuts in during the first second of voice after a silence, nor in the next 0.3 s of the first answer |
+
 ## Settings (`assistant:` in config/local.yaml, `littlebot/core/config.py` AssistantConfig)
 
 | Key | Default | Meaning |
@@ -273,6 +385,7 @@ ssh alisial3@littlebot.local "grep -a assistant.turn ~/LittleBot/data/logs/littl
 | `cartesia_concurrency` | `1` | Cartesia requests open at once (the free plan allows 2: one is kept spare for a sentence just cut off). The next sentence is made while one plays, so there's no gap |
 | `pronunciations` | `{Genghis: Jenghis}` | words the voice says wrong, respelled for it (whole words, any case); add your own, e.g. a name |
 | `follow_up_seconds` | `8` | listening after an answer without the wake word (0: one question per wake word) |
+| `first_words_seconds` | `7` | after the wake word it waits this long for your first words, counted from when it starts to listen |
 | `deep_model` | `claude-sonnet-5-5` | think_harder's model (null: off) |
 | `max_requests_per_day` | `1000` | the brain's daily brake (answers and backup cards); 0 = no cap |
 | `barge_in` | `true` | talk over LittleBot to interrupt it |
@@ -301,6 +414,8 @@ Change one with `scripts/set_config.py`, e.g.
 | `assistant: no voice for a sentence (...)` | every voice failed for one sentence (it was skipped) |
 | `assistant: the brain failed (timeout)` | no answer in time: LittleBot says sorry; check the internet |
 | `assistant: no speech-to-text is available; GPT-Live answers instead` | no key, no OpenAI key and no Vosk model |
+| `assistant: session ended (no words after the wake word) ... 0 turn(s)` although you spoke | read the `assistant no turn:` line after it (above, "It hears its name, then nothing") |
+| it talks on after "stop" | read the `live voice: barge-in ...` lines (above, "You say "stop" while it talks, and it talks on") |
 | `assistant: worrying words heard (category=...)` | the parents were alerted on the dashboard; the brain was told it may be an emergency |
 | `assistant: removed personal info before thinking: phone,email` | what kinds were taken out before the cloud (never the words) |
 | `assistant: the brain was not asked (too_young)` | the child is under `ai.min_age_months_for_cloud` |

@@ -62,6 +62,7 @@ CLOSE_WAIT_S = 1.0
 MAX_TERM_CHARS = 50  # a longer keyterm is ignored by AssemblyAI
 FORCE_END = json.dumps({"type": "ForceEndpoint"})
 TERMINATE = json.dumps({"type": "Terminate"})
+MESSAGE_KINDS = ("Begin", "SpeechStarted", "Turn", "Termination", "Error")  # counted for the log (stats)
 
 
 def error_kind(code: Any, text: str) -> str:
@@ -105,10 +106,44 @@ class UniversalStream:
         self._closed = False
         self._failed = False
         self.packets = 0
+        # What came back, as counts only (never a word), for the session's "no turn" log line (``stats``)
+        self._seen: dict[str, int] = {}
+        self._heard_s: float | None = None  # Termination: the seconds of audio AssemblyAI says it got
         self._reader: asyncio.Task[None] | None = None
 
     def start(self) -> None:
         self._reader = asyncio.create_task(self._read())
+
+    def stats(self) -> dict[str, float]:
+        """Numbers about this stream, for the log: the packets of audio sent and the messages that came back, by
+        kind (``turn_messages``: every ``Turn``, ``with_words``: those with a transcript, ``turn_ends``: those that
+        ended a turn). Counted until the connection closed, so the last words at Terminate are in. ``heard_s``: the
+        audio AssemblyAI says it got (known once the stream was closed)."""
+        seen = self._seen
+        out: dict[str, float] = {
+            "packets": self.packets, "messages": sum(seen.get(k, 0) for k in MESSAGE_KINDS) + seen.get("other", 0),
+            "begin": seen.get("Begin", 0), "speech_started": seen.get("SpeechStarted", 0),
+            "turn_messages": seen.get("Turn", 0), "with_words": seen.get("with_words", 0),
+            "turn_ends": seen.get("turn_ends", 0), "errors": seen.get("Error", 0)}
+        if self._heard_s is not None:
+            out["heard_s"] = round(self._heard_s, 1)
+        return out
+
+    def _count(self, m: dict[str, Any]) -> None:
+        kind = m.get("type")
+        kind = kind if kind in MESSAGE_KINDS else "other"
+        seen = self._seen
+        seen[kind] = seen.get(kind, 0) + 1
+        if kind == "Turn":
+            if str(m.get("transcript") or "").strip():
+                seen["with_words"] = seen.get("with_words", 0) + 1
+            if m.get("end_of_turn"):
+                seen["turn_ends"] = seen.get("turn_ends", 0) + 1
+        elif kind == "Termination":
+            try:
+                self._heard_s = float(m["audio_duration_seconds"])
+            except (KeyError, TypeError, ValueError):
+                pass
 
     # ------------------------------------------------------------ STTStream
     async def feed(self, samples: np.ndarray) -> None:
@@ -196,6 +231,7 @@ class UniversalStream:
                 await self._fail(ws_error(e).kind)
 
     async def _handle(self, m: dict[str, Any]) -> None:
+        self._count(m)
         if self._closed:
             return
         kind = m.get("type")
