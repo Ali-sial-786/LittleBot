@@ -271,7 +271,10 @@ motion:
   settle_seconds: 0.5    # hold after energising a joint before moving it
   stop_all_returns_to_neutral: true   # parent STOP: halt smoothly, then return slowly to neutral
   homing_speed_factor: 0.4
-  release_when_idle_seconds: 0        # >0 makes the servos limp (OFF) after idling this long
+  release_when_idle_seconds: 10       # the servos go limp this long after moving (0 = they hold, and drain the AAs)
+  pack_check_seconds: 60              # read the motor pack (6 x AA) this often (0 = never)
+  pack_low_volts: 6.6                 # under this: "charge my motor batteries soon"
+  pack_empty_volts: 6.0               # under this: the motors are switched off (disarmed) to spare the cells
   # Per-joint limits (defaults are built in). "head" is the head's PAN axis (left/right),
   # "head_tilt" its TILT axis (up/down: no servo on v5, simulation only). channel = the base's
   # servo number (0 head, 1 left arm, 2 right arm). If you override `servos` here you must list

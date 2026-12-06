@@ -105,7 +105,7 @@ joints may be configured: gestures and look_at leave missing joints out, and a g
   UART.
 * The first target after energising (start, after `OFF` or an e-stop) is the pose the joint was energised at:
   the firmware has no position for a limp servo and jumps there.
-* Optional `release_when_idle_seconds > 0` sends `OFF <n>` after idling (positions stay
+* `release_when_idle_seconds` (default 10; 0 = hold) sends `OFF <n>` after idling (positions stay
   *known*; the next move re-energises at the same angle).
 
 ## Arbitration (`Resource.MOTION`)
@@ -186,7 +186,8 @@ Subscribed: `system.stop_all`, `settings.changed` (`motion.physical_armed`).
 means the same), `update_hz` (5-200), `servos` (per joint: `channel, neutral, min_angle, max_angle,
 max_speed_dps, max_accel_dps2, inverted, positive_toward, soft_margin_deg`), `positions_hz`, `speed_scale` (0-1], `min_move_seconds`,
 `settle_seconds`, `stop_all_returns_to_neutral`, `homing_speed_factor`,
-`release_when_idle_seconds`, `body_language`, `body_language_gap_seconds`, `idle_motion_seconds`,
+`release_when_idle_seconds` (default 10), `pack_check_seconds` / `pack_low_volts` / `pack_empty_volts` (the motor
+pack's watch, `pack.py`, in `status()["pack"]`), `body_language`, `body_language_gap_seconds`, `idle_motion_seconds`,
 `quiet_while_listening` (default true: `body.py` starts no movement of real, armed servos while LittleBot listens
 for someone's words; it reads `MotionController.physical` and `refusal()`, and logs one `body language: quiet
 while listening: ...` line per listening spell that held something back),

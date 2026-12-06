@@ -656,6 +656,17 @@ class RobotLink:
             return "The emergency stop is on. Reset it on the dashboard first"
         return ""
 
+    def motor_pack(self) -> dict[str, Any] | None:
+        """The motor pack's last reading (``motion.status()["pack"]``: volts and level) when the base reads it."""
+        motion = getattr(self.ctx, "motion", None)
+        if motion is None:
+            return None
+        try:
+            pack = (motion.status() or {}).get("pack")
+        except Exception:  # noqa: BLE001
+            return None
+        return pack if isinstance(pack, dict) and isinstance(pack.get("volts"), (int, float)) else None
+
     def arm(self) -> None:
         """The motors on (``motion.physical_armed`` True, as the dashboard's Arm)."""
         self.set_setting(ARMED, True)
@@ -946,6 +957,7 @@ class SettingsCard(Card):
         volume, self.max_volume = self.link.speaker()
         self.values[VOLUME] = volume
         self.battery = self.link.battery()
+        self.pack = self._motor_pack()
         self.urls, self.local_only = self.link.dashboard()
         self.software = self.link.software()
         self.running: list[str] = []  # what is going on now (the Robot tab)
@@ -1198,7 +1210,15 @@ class SettingsCard(Card):
         if (self.battery is not None) != had:
             self._plans = None
         self.software = self.link.software()
+        self.pack = self._motor_pack()
         self.running = self.link.running() if self.link.ctx is not None else []
+
+    def _motor_pack(self) -> dict[str, Any] | None:
+        read = getattr(self.link, "motor_pack", None)
+        try:
+            return read() if callable(read) else None
+        except Exception:  # noqa: BLE001
+            return None
 
     def _take_results(self) -> None:
         with self._done_lock:
@@ -1643,7 +1663,13 @@ class SettingsCard(Card):
             now = ", ".join(self.running[:2])  # (two fit beside the button)
             return "Stop everything", (f"Now: {now}" if now else "Talking, music, games, moving")
         if rid == "motors":
-            return "Motors", ("Armed: they can move" if self.armed else "Off: the head and arms keep still")
+            words = "Armed: they can move" if self.armed else "Off: the head and arms keep still"
+            pack = self.pack or {}
+            if pack.get("level") == "empty":
+                words = f"Batteries empty ({pack['volts']:.1f} V): charge the AAs"
+            elif pack.get("level") == "low":
+                words = f"Batteries low ({pack['volts']:.1f} V). " + ("Armed" if self.armed else "Off")
+            return "Motors", words
         if rid == "demo":
             return "Test the screen", "A short show of faces"
         if rid == "restart":

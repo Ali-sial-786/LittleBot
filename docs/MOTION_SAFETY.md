@@ -80,7 +80,7 @@ servos that means:
 * The first move after start or after `OFF` first sends the pose the joint is at (its neutral after a start): the
   firmware has no position for a limp servo, so it **jumps** there, at servo speed. Leave the arms near their
   neutral pose when the robot is off so that jump is a small one.
-* `motion.release_when_idle_seconds` (default 0 = hold) sends `OFF <n>` for a joint idle that long, to cut holding
+* `motion.release_when_idle_seconds` (default 10; 0 = hold) sends `OFF <n>` for a joint idle that long, to cut holding
   current, heat and buzz. Trade-off: a released arm can be pushed by hand, and on its next move it is re-energised
   at its last known angle; if it was moved meanwhile, it snaps back at servo speed.
 * **If the Pi crashes or the UART wire comes off**, the wheels stop by themselves within 0.5 s (the keep-alive), but
@@ -101,6 +101,27 @@ servos that means:
   wheels stop) and shows as the base not answering.
 * Weak or flat cells sag first under the servos' starting current. The firmware stops the wheels under `low_v`
   (5.8 V); the servos keep working.
+
+### The motor pack (littlebot/motion/pack.py)
+
+The Pi reads the pack's voltage from the base (`B`) every `motion.pack_check_seconds` (60) and keeps the base's
+`LOWBAT` lines (before 2026-12-06 it threw them away, so a flat pack only showed as wheels that wouldn't move).
+
+| Reading | Level | What LittleBot does |
+|---|---|---|
+| 6.6 V and up | OK | nothing |
+| under `pack_low_volts` (6.6 V), twice in a row | Low | says "My motor batteries are getting low"; dashboard and the screen's Motors row say Low |
+| under `pack_empty_volts` (6.0 V) twice in a row, or the base says `LOWBAT` | Empty | the servos go limp and the motors are **disarmed**, and it says so. Charge the AAs, then arm again |
+
+A level goes back up only 0.3 V above its line. Nothing is said in the middle of a voice chat (the log, the
+dashboard's Motors card and the Robot tab still show it).
+
+The log has a line at least every 10 minutes (`grep -a "motor pack" ~/LittleBot/data/logs/littlebot.log`), so the
+pack's day can be read afterwards. `data/motor_pack.json` keeps the last reading: at the next start the first reading
+is compared with it, and the log (and the dashboard, when it is a drain) says what the pack lost while LittleBot was
+stopped. A pack switched off should lose almost nothing; 0.3 V or more means something drains it with the switch off
+(a wire before the switch, a short in a damaged holder) or a cell is failing. A fresh charge settling by up to 0.4 V
+in its first hours is not counted.
 
 ## 5. Stop behaviour
 

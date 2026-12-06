@@ -43,6 +43,9 @@ export function drivePanel(app) {
   const wheelsText = h('span', { class: 'muted small' });
   const servosBadge = h('span', { class: 'badge' });
   const servosText = h('span', { class: 'muted small' });
+  const packBadge = h('span', { class: 'badge' });
+  const packText = h('span', { class: 'muted small' });
+  const packLine = h('div', { class: 'motor-line', hidden: true }, h('strong', { text: 'Motor batteries' }), packBadge, packText);
   const armBox = h('div', { class: 'stack-sm' });
   const resetBox = h('div', { class: 'stack-sm' });
   const estop = h('button', { type: 'button', class: 'estop-big' }, icon('stop'), 'EMERGENCY STOP');
@@ -54,6 +57,7 @@ export function drivePanel(app) {
     h('div', { class: 'card-head' }, h('h2', {}, icon('lock'), 'Motors')),
     h('div', { class: 'motor-line' }, h('strong', { text: 'Wheels' }), wheelsBadge, wheelsText),
     h('div', { class: 'motor-line' }, h('strong', { text: 'Arms & head' }), servosBadge, servosText),
+    packLine,
     h('div', { class: 'mt-2' }, armBox),
     h('div', { class: 'mt-2' }, estop),
     h('div', { class: 'mt-1' }, resetBox));
@@ -238,6 +242,20 @@ export function drivePanel(app) {
     else if (!d.simulation_only) { setBadge(servosBadge, 'ok', 'Live'); setText(servosText, 'The real servos on the RP2040 base.'); }
     else if (d.servo_output !== 'rp2040') { setBadge(servosBadge, 'warn', 'Simulated'); setText(servosText, 'Not wired yet (motion.servo_output: off).'); }
     else { setBadge(servosBadge, 'warn', 'Simulated'); setText(servosText, sentence(String(d.reason || '').replace(/^simulation only:?\s*/i, ''))); }
+
+    // The 6 x AA pack that feeds the wheels and the servos, read by the base (littlebot/motion/pack.py).
+    const pack = d.status?.pack;
+    packLine.hidden = !pack;
+    if (pack) {
+      const v = typeof pack.volts === 'number' ? `${pack.volts.toFixed(2)} V` : 'no reading';
+      const lvl = { ok: ['ok', 'OK'], low: ['warn', 'Low'], empty: ['danger', 'Empty'] }[pack.level] || ['', 'No reading'];
+      setBadge(packBadge, lvl[0], lvl[1]);
+      let t = pack.level === 'empty' ? `${v}: charge the AAs (the wheels stop under 5.8 V).`
+        : pack.level === 'low' ? `${v}: charge the AAs soon.` : (typeof pack.volts === 'number' ? `${v}.` : 'Is the motor switch on?');
+      const ws = pack.while_stopped;
+      if (ws && ws.drained) t += ` Lost ${ws.lost.toFixed(2)} V in ${ws.hours} h while LittleBot was stopped.`;
+      setText(packText, t);
+    }
 
     clear(armBox);
     const anyLive = (st && st.physical) || !d.simulation_only;

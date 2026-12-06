@@ -36,6 +36,7 @@ import logging
 import math
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from littlebot.core.arbiter import Lease, Priority, Resource
@@ -52,6 +53,8 @@ from littlebot.motion.interpolation import (
 )
 from littlebot.motion.joints import HEAD_PAN, HEAD_TILT, JointSpec, MotionConfigError, build_joint_specs
 from littlebot.motion.look import LookPlanner, LookSettings
+from littlebot.motion.pack import SAY as PACK_SAY
+from littlebot.motion.pack import MotorPack
 from littlebot.motion.rp2040 import RP2040Link
 
 LEASE_OWNER = "motion"
@@ -203,6 +206,8 @@ class MotionController(Service):
         self._wake: asyncio.Event | None = None
         self._executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._release_handle: asyncio.TimerHandle | None = None
+        self._pack: MotorPack | None = None  # the motor pack's watch (only with the real base)
+        self._pack_task: asyncio.Task[None] | None = None
         self._subs: list[Subscription] = []
         self._started = False
         self._stopped = False
@@ -235,6 +240,7 @@ class MotionController(Service):
             bus.subscribe(Topics.SETTINGS_CHANGED, self._on_settings_changed),
         ]
         self._armed = bool(self.ctx.settings.get(ARMED_KEY, False))
+        self._start_pack_watch()
         self._update_health()
         with self._lock:
             self._queue_positions(False)
@@ -256,6 +262,9 @@ class MotionController(Service):
         task, self._task = self._task, None
         if task is not None:
             await cancel_and_wait(task)
+        pack_task, self._pack_task = self._pack_task, None
+        if pack_task is not None:
+            await cancel_and_wait(pack_task)
         servos = self._servos
         with self._io_lock:
             self._servos_closed = True  # no further writes from the controller; close() makes the servos limp
@@ -504,6 +513,7 @@ class MotionController(Service):
             "update_hz": self.cfg.update_hz,
             "look": look,
             "drive": self._drive.status(),
+            "pack": self._pack.status() if self._pack is not None else None,
         }
 
     def refusal(self) -> str | None:
@@ -1106,6 +1116,55 @@ class MotionController(Service):
         if self._release_handle is not None:
             self._release_handle.cancel()
             self._release_handle = None
+
+    # ================================================================ the motor pack
+    def _start_pack_watch(self) -> None:
+        """Read the motor pack every ``pack_check_seconds`` through the base's link (only when the wheels are real)."""
+        secs = float(self.cfg.pack_check_seconds)
+        link = getattr(self._drive.wheels, "link", None)
+        if secs <= 0 or self._loop is None or link is None or not hasattr(link, "read_pack"):
+            return
+        if self._pack is None:
+            extras = getattr(self.ctx, "extras", None) or {}
+            data = getattr(self.ctx.config, "data_path", None)
+            given = extras.get("motor_pack_file")
+            path = Path(given) if given else (Path(data) / "motor_pack.json" if data else None)
+            self._pack = MotorPack(link.read_pack, low_volts=self.cfg.pack_low_volts,
+                                   empty_volts=self.cfg.pack_empty_volts, path=path, lowbat=link.lowbat_recent)
+        else:  # started again: the link is a new one
+            self._pack._read, self._pack._lowbat = link.read_pack, link.lowbat_recent
+        if self._pack_task is None or self._pack_task.done():
+            self._pack_task = self._loop.create_task(self._pack_loop(secs), name="motion-pack")
+
+    async def _pack_loop(self, secs: float) -> None:
+        pack = self._pack
+        assert pack is not None
+        while not self._closing:
+            fell = await asyncio.to_thread(pack.check)
+            if fell and not self._closing:
+                await self._pack_fell(fell, pack.volts)
+            await asyncio.sleep(secs)
+
+    async def _pack_fell(self, level: str, volts: float | None) -> None:
+        """The pack has just fallen to ``low`` (say so) or ``empty`` (and switch the motors off: flat NiMH cells
+        driven lower are harmed, and the base already holds the wheels still under 5.8 V)."""
+        reading = f"{volts:.2f} V" if volts is not None else "no reading"
+        if level == "empty":
+            self._release_now("the motor pack is empty")
+            self._disarm(f"the motor pack is empty ({reading})")
+        live = getattr(self.ctx, "live", None)
+        try:
+            if live is not None and live.status().get("active"):
+                return  # mid-conversation: the log, the dashboard and the screen say it
+        except Exception:  # noqa: BLE001
+            pass
+        audio = getattr(self.ctx, "audio", None)
+        if audio is None or not hasattr(audio, "say"):
+            return
+        try:
+            await asyncio.wait_for(audio.say(PACK_SAY[level]), 20.0)
+        except Exception:  # noqa: BLE001
+            self.log.debug("couldn't say the motor pack is %s", level, exc_info=True)
 
     # ================================================================ outputs
     def _outputs_allowed(self) -> bool:

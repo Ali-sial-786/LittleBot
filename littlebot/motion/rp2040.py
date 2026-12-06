@@ -6,7 +6,9 @@ drivers.py) send ``S <n> <deg> <deg/s>`` / ``OFF``. ``create_drive`` opens the l
 reaches it through the drive (``drive.wheels.link``), so the port is never opened twice.
 
 Each line is written whole under a lock (a wheel line can never land in the middle of a servo line). The replies the
-firmware sends ("OK" for STOP / CENTER / OFF) are read and dropped before each write, so they never pile up.
+firmware sends ("OK" for STOP / CENTER / OFF) are read before each write, so they never pile up; the ones about the
+motor pack are kept: ``B <volts>`` (the answer to ``read_pack()``), ``T ... <volts>`` and ``LOWBAT <volts>`` (sent
+every 5 s while the base holds the wheels still because the pack is under its ``low_v``).
 Nothing else on the Pi may hold the port meanwhile (``scripts/base_test.py`` needs LittleBot stopped).
 """
 
@@ -54,6 +56,10 @@ class RP2040Link:
         self.port = str(port)
         self._lock = threading.Lock()
         self.lines_sent = 0
+        self._rx = b""
+        self.pack_volts: float | None = None  # the motor pack's last reading from the base (None: no reading)
+        self.pack_read_at = -1e18             # time.monotonic() of that reading
+        self.lowbat_at = -1e18                # time.monotonic() of the base's last LOWBAT
         try:
             self.fd: int | None = (opener or open_uart)(self.port)
         except OSError as e:
@@ -75,7 +81,7 @@ class RP2040Link:
             fd = self.fd
             if fd is None:
                 return
-            self._drain(fd)
+            self._take(self._drain(fd))
             view = memoryview(data)
             while view:
                 try:
@@ -111,6 +117,51 @@ class RP2040Link:
                     return True
         return False
 
+    def read_pack(self, timeout_s: float = 0.5) -> float | None:
+        """Ask the base for the motor pack's voltage (``B``): the volts, or None when the base has no reading (its
+        sense wires) or didn't answer within ``timeout_s``."""
+        import select
+
+        asked = time.monotonic()
+        try:
+            self.send("B")
+        except LinkError:
+            return None
+        end = asked + timeout_s
+        while time.monotonic() < end:
+            if self.pack_read_at >= asked:  # another thread's send() may have read the answer first
+                return self.pack_volts
+            fd = self.fd
+            if fd is None:
+                return None
+            r, _, _ = select.select([fd], [], [], min(0.05, max(0.0, end - time.monotonic())))
+            if r:
+                with self._lock:
+                    if self.fd is not None:
+                        self._take(self._drain(self.fd))
+        return self.pack_volts if self.pack_read_at >= asked else None
+
+    def lowbat_recent(self, within_s: float = 12.0) -> bool:
+        """True when the base said LOWBAT lately (it repeats it every 5 s while it holds the wheels still)."""
+        return time.monotonic() - self.lowbat_at <= within_s
+
+    def _take(self, data: bytes) -> None:
+        """Keep what the base's replies say about the motor pack; the rest ("OK", "PONG") is dropped."""
+        if not data:
+            return
+        self._rx = (self._rx + data)[-4096:]
+        *lines, self._rx = self._rx.split(b"\n")
+        now = time.monotonic()
+        for raw in lines:
+            parts = raw.decode("ascii", "replace").strip().split()
+            if not parts or parts[0] not in ("B", "T", "LOWBAT") or len(parts) < 2:
+                continue
+            v = _volts(parts[-1])
+            if parts[0] == "LOWBAT":
+                self.lowbat_at = now
+            if parts[0] == "B" or v is not None:
+                self.pack_volts, self.pack_read_at = v, now
+
     def close(self) -> None:
         with self._lock:
             fd, self.fd = self.fd, None
@@ -121,7 +172,8 @@ class RP2040Link:
                 pass
 
     def describe(self) -> dict[str, Any]:
-        return {"port": self.port, "open": not self.closed, "lines_sent": self.lines_sent}
+        return {"port": self.port, "open": not self.closed, "lines_sent": self.lines_sent,
+                "pack_volts": self.pack_volts}
 
     @staticmethod
     def _drain(fd: int) -> bytes:
@@ -135,6 +187,14 @@ class RP2040Link:
             if not chunk:
                 return out
             out += chunk
+
+
+def _volts(text: str) -> float | None:
+    try:
+        v = float(text)
+    except ValueError:
+        return None  # "null": the base has no reading
+    return v if 0.0 < v < 30.0 else None
 
 
 __all__ = ["LinkError", "RP2040Link", "open_uart"]

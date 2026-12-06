@@ -96,12 +96,12 @@ body language: quiet while listening: kept still for 3.4 s (held back: head foll
 word means nothing was held back: the servos are simulated or not armed, the setting is off, or nothing wanted to
 move. `motion.quiet_while_listening: false` (in `config/local.yaml`, then restart) brings the old behaviour back.
 
-Holding still does not make a servo silent: once it has moved, a servo keeps holding its position
-(`release_when_idle_seconds: 0`) and some hum while they do. If the microphone still hears the servos with nothing
-moving (`python3 scripts/watch_mic.py --all` with the motors armed and LittleBot idle, against the same with the
-motors not armed), try `motion.release_when_idle_seconds: 2`: the servos then go limp two seconds after the last
-movement and are powered again for the next one (which starts half a second later, `settle_seconds`). Untested on
-the robot: watch that the arms stay where they are when they go limp.
+Holding still does not make a servo silent, and it is not free: a servo that holds its position draws current from
+the motor pack all the while (the AAs were found empty a day after a full charge, 2026-12-06). So the servos go limp
+`release_when_idle_seconds` (10) after their last movement and are powered again for the next one (which starts half
+a second later, `settle_seconds`). The arms then hang where gravity puts them, and the head's gears keep it about
+where it was; the first move after a rest starts with a small jump. `motion.release_when_idle_seconds: 0` keeps them
+holding (and humming, and draining the pack).
 
 ## look_at: eyes lead, the head follows
 
@@ -182,7 +182,8 @@ unlocks my wheels on the dashboard").
 | `body_language_gap_seconds` | `1.5` | at most one gesture (and one face nod) this often |
 | `idle_motion_seconds` | `90` | a tiny idle shift about this often (0 = never) |
 | `quiet_while_listening` | `true` | real servos start no movement while LittleBot listens for someone's words (see "Quiet while listening") |
-| `release_when_idle_seconds` | `0` | above 0: the servos go limp this long after the last movement (0 = they keep holding, and may hum) |
+| `release_when_idle_seconds` | `10` | the servos go limp this long after the last movement (0 = they keep holding: they hum and drain the motor pack) |
+| `pack_check_seconds` / `pack_low_volts` / `pack_empty_volts` | `60` / `6.6` / `6.0` | the motor pack's watch (see docs/MOTION_SAFETY.md, "The motor pack") |
 | `look.camera_on_head` | `true` | camera in the head (x/y relative to where it points) or fixed to the body |
 | `look.fov_h_deg` / `fov_v_deg` | `70` / `45` | the camera's field of view |
 | `look.follow_offset` / `follow_after_seconds` | `0.15` / `0.25` | when the head follows |

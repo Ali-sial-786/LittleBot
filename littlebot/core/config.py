@@ -1101,7 +1101,14 @@ class MotionConfig(_Section):
     settle_seconds: float = 0.5  # hold at the assumed position after energising a joint, before moving
     stop_all_returns_to_neutral: bool = True  # parent STOP: halt smoothly, then drift slowly back to neutral
     homing_speed_factor: float = 0.4  # fraction of max speed used for that return to neutral
-    release_when_idle_seconds: float = 0.0  # >0: de-energise servos after this long without motion (0 = hold)
+    # >0: the servos go limp this long after their last movement (0 = they hold, and draw current all the while from
+    # the motor pack: the AAs emptied in a day, 2026-12-06). The arms then hang; the head's gears keep it in place.
+    release_when_idle_seconds: float = 10.0
+    # The motor pack (6 x AA, read by the base: littlebot/motion/pack.py): a reading this often (0 = never); under
+    # pack_low_volts LittleBot says to charge it; under pack_empty_volts it switches the motors off (disarms).
+    pack_check_seconds: float = Field(default=60.0, ge=0.0, le=3600.0)
+    pack_low_volts: float = Field(default=6.6, ge=0.0, le=12.0)
+    pack_empty_volts: float = Field(default=6.0, ge=0.0, le=12.0)
     # Body language (littlebot/motion/body.py): the conversation turned into gaze, nods and small gestures.
     # The face parts work without servos; the movements run on the simulator until real servos are armed.
     body_language: bool = True
