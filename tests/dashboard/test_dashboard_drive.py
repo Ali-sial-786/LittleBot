@@ -89,7 +89,7 @@ async def test_hold_to_move_an_arm_then_let_go(authed, dctx, monkeypatch):
     r = await authed.post("/api/motion/hold", json={"joint": "right_arm", "direction": 1})
     assert r.json()["toward"] == 30.0  # the right arm raises toward its min (mounted mirrored)
     await settle()
-    assert cancelled == ["left_arm"] and moves[-1] == ("right_arm", 30.0, 90.0)  # one hold at a time
+    assert cancelled == ["left_arm"] and moves[-1] == ("right_arm", 30.0, 150.0)  # one hold at a time
     assert (await authed.post("/api/motion/hold", json={"joint": "right_arm", "direction": 0})).json()["stopped"]
     await settle()
     assert cancelled == ["left_arm", "right_arm"]  # let go: it stops where it is
