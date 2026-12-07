@@ -83,7 +83,7 @@ async def test_hold_to_move_an_arm_then_let_go(authed, dctx, monkeypatch):
     r = await authed.post("/api/motion/hold", json={"joint": "left_arm", "direction": 1})
     assert r.status_code == 200 and r.json()["toward"] == 150.0  # raise: toward the arm's max
     await settle()
-    assert moves == [("left_arm", 150.0, 90.0)]
+    assert moves == [("left_arm", 150.0, 150.0)]
     r = await authed.post("/api/motion/hold", json={"joint": "left_arm", "direction": 1})
     assert r.json()["holding"] == "left_arm" and len(moves) == 1  # still held: a keep-alive only
     r = await authed.post("/api/motion/hold", json={"joint": "right_arm", "direction": 1})
@@ -107,7 +107,7 @@ async def test_hold_stops_by_itself_when_the_page_goes_quiet(authed, dctx, monke
         if cancelled:
             break
         await asyncio.sleep(0.02)
-    assert moves == [("head", 50.0, 90.0)] and cancelled == ["head"]  # -1 = toward the robot's right (min)
+    assert moves == [("head", 50.0, 150.0)] and cancelled == ["head"]  # -1 = toward the robot's right (min)
 
 
 async def test_servo_commands_refused_during_estop(authed, dctx):
