@@ -1095,6 +1095,8 @@ class DriveConfig(_Section):
     backend: Literal["mock", "rp2040"] = "mock"
     port: str = "/dev/ttyAMA0"  # rp2040: the Pi's UART (dtparam=uart0=on)
     top_speed_mm_s: float = 350.0  # rp2040: the firmware's max_mm_s, the wheel speed "D 100 100" asks for
+    # rp2040: true when the base's left output drives the robot's right wheel (it turns right when told left)
+    swap_wheels: bool = False
     max_linear_mps: float = 0.15  # forward / back speed limit (hard ceiling in code: 0.5)
     max_angular_dps: float = 60.0  # turning speed limit (hard ceiling: 180)
     max_linear_accel_mps2: float = 0.3  # speeds ramp at most this fast (no jerks, no tipping)
@@ -1119,6 +1121,9 @@ class MotionConfig(_Section):
     servos: dict[str, ServoChannelConfig] = Field(default_factory=_default_servos)
     positions_hz: float = 10.0  # motion.positions event rate while moving
     speed_scale: float = 1.0  # global slow-down factor for every movement (0 < x <= 1)
+    # 1 to 2.5: the head and arms move this many times faster than their servos' max_speed_dps / max_accel_dps2 say
+    # (never over 300 deg/s and 1200 deg/s2). For a robot whose measured servo config (config/local.yaml) is slow.
+    speed_boost: float = 1.0
     min_move_seconds: float = 0.25  # no movement is ever shorter than this
     settle_seconds: float = 0.5  # hold at the assumed position after energising a joint, before moving
     stop_all_returns_to_neutral: bool = True  # parent STOP: halt smoothly, then drift slowly back to neutral

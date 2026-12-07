@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/motion", tags=["motion"])
 
 SERVO_HINT = ("Simulated: the arms and head aren't wired yet. Once they are, set motion.servo_output: rp2040 in "
               "config/local.yaml and restart LittleBot.")
-HOLD_SPEED_DPS = 90.0  # hold-to-move: brisk but easy to stop where you want (each joint's own top speed still caps it)
+HOLD_SPEED_DPS = 150.0  # hold-to-move: brisk but easy to stop where you want (each joint's own top speed still caps it)
 HOLD_TIMEOUT_S = 1.0  # ... that stops by itself when the page stops re-sending (a dropped phone, a lost Wi-Fi)
 HOLD_TASK = "motion-hold"
 

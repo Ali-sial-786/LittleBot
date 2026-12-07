@@ -40,6 +40,7 @@ motion:
   # The arms and the head's pan servo: off (simulated) until they are wired to the base. Then set
   # motion.servo_output: rp2040 in config/local.yaml (they share the wheels' UART and the same arming).
   servo_output: "off"
+  speed_boost: 1.6      # v5's head and arms: brisker than the measured servo limits (head 192, arms 240 deg/s)
   # The built-in joints fit v5: head (pan) = servo 0, left arm = 1, right arm = 2. v5 has no head-tilt servo:
   # head_tilt (channel 3) keeps nodding on the face and in the simulation, and is never sent to the base.
   drive:
@@ -47,6 +48,7 @@ motion:
     backend: rp2040     # the base over the Pi's UART (firmware/base_controller): "D <left %> <right %>"
     port: /dev/ttyAMA0
     top_speed_mm_s: 350 # the firmware's max_mm_s
+    swap_wheels: true   # v5: the base's left output drives the right wheel (2026-12-07: it turned the wrong way)
     wheel_base_m: 0.185 # v5: the wheels' centres, 2 x (61.5 + 44.5 - 13.5) mm
     max_linear_mps: 0.25
     max_angular_dps: 90

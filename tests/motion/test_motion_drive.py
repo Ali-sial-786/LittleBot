@@ -319,3 +319,20 @@ async def test_controller_drive_disabled_by_default_and_closed_on_stop(make_cont
     assert "closed" in c.drive.status()["reason"]
     await c.start()  # a restart gets fresh wheels
     assert "disabled" in c.drive.status()["reason"]
+
+
+def test_swapped_wheels_turn_the_other_way_and_drive_straight_the_same():
+    from types import SimpleNamespace
+
+    from littlebot.motion.drive import RP2040Wheels
+
+    def wheels(swap):
+        w = RP2040Wheels.__new__(RP2040Wheels)
+        w.cfg = SimpleNamespace(wheel_base_m=0.185, swap_wheels=swap)
+        w.top = 350.0
+        return w
+
+    left, right = wheels(False).percents(0.0, 60.0)  # turning left: the right wheel forwards
+    assert left < 0 < right
+    assert wheels(True).percents(0.0, 60.0) == (right, left)
+    assert wheels(True).percents(0.2, 0.0) == wheels(False).percents(0.2, 0.0)

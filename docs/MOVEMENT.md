@@ -187,6 +187,8 @@ unlocks my wheels on the dashboard").
 | `look.camera_on_head` | `true` | camera in the head (x/y relative to where it points) or fixed to the body |
 | `look.fov_h_deg` / `fov_v_deg` | `70` / `45` | the camera's field of view |
 | `look.follow_offset` / `follow_after_seconds` | `0.15` / `0.25` | when the head follows |
+| `speed_boost` | `1.0` (`1.6` on the Pi) | 1 to 2.5: the head and arms move this many times faster than their `max_speed_dps` / `max_accel_dps2` (never over 300 deg/s) |
+| `drive.swap_wheels` | `false` (`true` on the Pi) | the base's left output drives the right wheel: set it when the robot turns right for "left" |
 | `look.gain` / `settle_seconds` / `speed` | `0.85` / `0.4` / `1.0` | how far, how often, how fast (`speed`: share of the head's `max_speed_dps`) |
 | `look.pan_gear_ratio` | `1.5` | servo degrees for one degree of the head (v5's 36:24 head gears; `1.0` = no gears). Too low: the head needs several small turns to face someone and keeps shifting; too high: it overshoots |
 | `drive.enabled` | `false` | wheels off |

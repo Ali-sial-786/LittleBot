@@ -105,3 +105,20 @@ def test_duplicate_channels_and_global_settings_rejected():
     with pytest.raises(MotionConfigError, match="speed_scale"):
         build_joint_specs(MotionConfig(speed_scale=2.0))
     assert validate_specs({}) == ["no servos configured"]
+
+
+def test_speed_boost_raises_the_limits_up_to_its_own_ceilings():
+    from littlebot.core.config import load_config
+    from littlebot.motion.joints import BOOSTED_MAX_ACCEL_DPS2, BOOSTED_MAX_SPEED_DPS
+
+    plain = build_joint_specs(MotionConfig())
+    fast = build_joint_specs(MotionConfig(speed_boost=1.6))
+    assert plain["head"].speed_limit == 120.0 and fast["head"].speed_limit == pytest.approx(192.0)
+    assert fast["left_arm"].speed_limit == pytest.approx(240.0) and fast["head"].accel_limit == pytest.approx(640.0)
+    top = build_joint_specs(MotionConfig(speed_boost=2.5))
+    assert top["left_arm"].speed_limit == BOOSTED_MAX_SPEED_DPS and top["left_arm"].accel_limit <= BOOSTED_MAX_ACCEL_DPS2
+    with pytest.raises(MotionConfigError, match="speed_boost"):
+        build_joint_specs(MotionConfig(speed_boost=3.0))
+    with pytest.raises(MotionConfigError, match="speed_boost"):
+        build_joint_specs(MotionConfig(speed_boost=0.5))
+    build_joint_specs(load_config("pi", include_local=False).motion)  # the Pi's own setting is valid

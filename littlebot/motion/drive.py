@@ -180,6 +180,8 @@ class RP2040Wheels:
     def percents(self, linear_mps: float, angular_dps: float) -> tuple[float, float]:
         left, right = wheel_speeds(linear_mps, angular_dps, self.cfg.wheel_base_m)
         pct = lambda v: max(-100.0, min(100.0, v * 1000.0 / self.top * 100.0))  # noqa: E731
+        if getattr(self.cfg, "swap_wheels", False):
+            left, right = right, left
         return round(pct(left), 1), round(pct(right), 1)
 
     def set_velocity(self, linear_mps: float, angular_dps: float) -> None:

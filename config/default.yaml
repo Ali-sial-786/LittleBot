@@ -275,6 +275,7 @@ motion:
                          # to the base at most ~10 times a second, its firmware ramps in between
   positions_hz: 10       # motion.positions events while moving
   speed_scale: 1.0       # global slow-down for every movement (0 < x <= 1)
+  speed_boost: 1.0       # 1 to 2.5: the head and arms this many times faster than their servos' limits say
   min_move_seconds: 0.25
   settle_seconds: 0.5    # hold after energising a joint before moving it
   stop_all_returns_to_neutral: true   # parent STOP: halt smoothly, then return slowly to neutral

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Iterable, Mapping
 
 from littlebot.core.config import MotionConfig, ServoChannelConfig
@@ -30,6 +30,11 @@ from littlebot.core.config import MotionConfig, ServoChannelConfig
 SERVO_RANGE_DEG = 180.0
 HARD_MAX_SPEED_DPS = 180.0  # no configuration can make a joint faster than this
 HARD_MAX_ACCEL_DPS2 = 720.0
+# motion.speed_boost (a robot whose servos can go faster than its measured config says) raises a joint's limits
+# up to these, and no further
+BOOSTED_MAX_SPEED_DPS = 300.0
+BOOSTED_MAX_ACCEL_DPS2 = 1200.0
+MAX_SPEED_BOOST = 2.5
 MAX_SOFT_MARGIN_DEG = 20.0
 
 HEAD_PAN = "head"  # turn left / right (+ = the robot's left)
@@ -52,6 +57,12 @@ class MotionConfigError(ValueError):
 
 
 # --------------------------------------------------------------------------- joint spec
+def _boosted(value: float, boost: float, ceiling: float, boosted_ceiling: float) -> float:
+    base = min(float(value), ceiling)
+    b = max(1.0, min(float(boost), MAX_SPEED_BOOST))
+    return base if b <= 1.0 else min(base * b, boosted_ceiling)
+
+
 @dataclass(frozen=True)
 class JointSpec:
     name: str
@@ -64,6 +75,7 @@ class JointSpec:
     inverted: bool = False
     positive_toward: str = "max"
     soft_margin_deg: float = 0.0
+    boost: float = 1.0  # motion.speed_boost: multiplies the speed and acceleration limits (1 = as configured)
 
     @classmethod
     def from_config(cls, name: str, cfg: ServoChannelConfig) -> "JointSpec":
@@ -79,11 +91,11 @@ class JointSpec:
     @property
     def speed_limit(self) -> float:
         """Effective max speed (deg/s): config value, never above the hard ceiling."""
-        return max(1e-6, min(float(self.max_speed_dps), HARD_MAX_SPEED_DPS))
+        return max(1e-6, _boosted(self.max_speed_dps, self.boost, HARD_MAX_SPEED_DPS, BOOSTED_MAX_SPEED_DPS))
 
     @property
     def accel_limit(self) -> float:
-        return max(1e-6, min(float(self.max_accel_dps2), HARD_MAX_ACCEL_DPS2))
+        return max(1e-6, _boosted(self.max_accel_dps2, self.boost, HARD_MAX_ACCEL_DPS2, BOOSTED_MAX_ACCEL_DPS2))
 
     def clamp(self, angle: float) -> float:
         """Hard-clamp a joint angle to [min_angle, max_angle]. Non-finite values -> ValueError."""
@@ -198,6 +210,7 @@ def validate_motion_settings(cfg: MotionConfig) -> list[str]:
     errs: list[str] = []
     checks = {
         "speed_scale": (cfg.speed_scale, 0.0, 1.0, False),
+        "speed_boost": (cfg.speed_boost, 1.0, MAX_SPEED_BOOST, True),
         "homing_speed_factor": (cfg.homing_speed_factor, 0.0, 1.0, False),
         "positions_hz": (cfg.positions_hz, 0.0, 60.0, False),
         "min_move_seconds": (cfg.min_move_seconds, 0.0, 10.0, True),
@@ -213,7 +226,8 @@ def validate_motion_settings(cfg: MotionConfig) -> list[str]:
 
 def build_joint_specs(cfg: MotionConfig) -> dict[str, JointSpec]:
     """Config -> validated joint specs. Raises MotionConfigError."""
-    specs = {name: JointSpec.from_config(name, sc) for name, sc in cfg.servos.items()}
+    specs = {name: replace(JointSpec.from_config(name, sc), boost=float(cfg.speed_boost))
+             for name, sc in cfg.servos.items()}
     errs = validate_specs(specs, update_hz=cfg.update_hz)
     errs += validate_motion_settings(cfg)
     if errs:
