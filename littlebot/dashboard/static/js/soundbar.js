@@ -92,6 +92,14 @@ export function soundBar(app) {
   const micChip = h('button', { type: 'button', class: 'sound-chip', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-controls': micPanelId, 'aria-label': 'Microphone' }, micIcon, micNum, micLevel);
   const el = h('div', { class: 'sound-chips', role: 'group', 'aria-label': 'Sound', hidden: true }, spkChip, micChip);
 
+  // One tap: LittleBot stops listening (the microphone off, as in Privacy: a voice chat ends, the wake word is
+  // deaf), and one tap back. For talking near it without it answering, e.g. while filming a demo.
+  const listenIcon = h('span', { class: 'chip-ico' });
+  const listenText = h('span', { class: 'listen-text', text: 'Listening' });
+  setGlyph(listenIcon, 'mic');
+  const listenBtn = h('button', { type: 'button', class: 'listen-btn', hidden: true, 'aria-pressed': 'false', 'aria-label': 'LittleBot is listening. Tap to stop listening' }, listenIcon, listenText);
+  listenBtn.addEventListener('click', () => setMic(snd?.mic_enabled === false));
+
   // ---------------------------------------------------------------- speaker panel
   const spkValue = h('span', { class: 'sound-pop-value tnum', 'aria-hidden': 'true' });
   const volume = slider({
@@ -195,11 +203,13 @@ export function soundBar(app) {
   }
   async function setMic(on) {
     try {
+      listenBtn.disabled = true;
       await put('/privacy', { microphone_enabled: on });
-      toast(on ? 'Microphone on.' : 'Microphone off. LittleBot cannot hear anything.', 'ok');
+      toast(on ? 'Listening again: say “Hey LittleBot”.' : 'Not listening: LittleBot can’t hear anything until you tap again.', 'ok');
     } catch (e) {
       toast(e.message || 'Could not change the microphone.', 'error');
     }
+    listenBtn.disabled = false;
     app.refresh();
   }
 
@@ -239,6 +249,11 @@ export function soundBar(app) {
     gain.set(g, { force });
     const shownGain = gain.held() && !force ? Number(gain.input.value) : g;
     setGlyph(micIcon, micOn ? 'mic' : 'micOff');
+    setGlyph(listenIcon, micOn ? 'mic' : 'micOff');
+    setText(listenText, micOn ? 'Listening' : 'Not listening');
+    listenBtn.classList.toggle('off', !micOn);
+    listenBtn.setAttribute('aria-pressed', String(!micOn));
+    listenBtn.setAttribute('aria-label', micOn ? 'LittleBot is listening. Tap to stop listening' : 'LittleBot is not listening. Tap to listen again');
     setText(micNum, micOn ? pct(shownGain) : 'Off');
     setText(micValue, micOn ? pct(shownGain) : 'Off');
     micChip.classList.toggle('off', !micOn);
@@ -269,10 +284,12 @@ export function soundBar(app) {
 
   return {
     el,
+    listen: listenBtn,
     panels: [spkPanel, micPanel],
     update(st) {
       const d = st?.sound;
       el.hidden = !d;
+      listenBtn.hidden = !d;
       if (!d) { hide(false); return; }
       render(d);
       renderVideo(st);

@@ -606,3 +606,25 @@ def test_photos_viewer_goes_to_the_next_one_shares_a_link_and_deletes(desktop, g
     assert len(gallery.items()) == 1
     viewer.get_by_role("button", name="Close").click()
     expect(viewer).to_be_hidden()
+
+
+def test_one_tap_stops_listening_and_one_tap_listens_again_on_a_phone(phone):
+    page = phone.open("home")
+    btn = page.locator("button.listen-btn")
+    expect(btn).to_be_visible()
+    expect(btn).to_have_attribute("aria-pressed", "false")
+    btn.click()
+    expect(btn).to_have_attribute("aria-pressed", "true")
+    expect(btn).to_have_class(re.compile(r"\boff\b"))
+    assert phone.bot.ctx.privacy.microphone_enabled is False
+    page.screenshot(path=os.environ.get("LITTLEBOT_SHOT_DIR", "/tmp") + "/listen_off_phone.png")
+    btn.click()
+    expect(btn).to_have_attribute("aria-pressed", "false")
+    assert phone.bot.ctx.privacy.microphone_enabled is True
+
+
+def test_the_home_cameras_card_says_how_to_set_one_up(desktop):
+    page = desktop.open("assistant")
+    card = page.locator("section.card", has=page.locator("h2", has_text="Home cameras"))
+    expect(card).to_be_visible()
+    expect(card).to_contain_text("setup_camera.py")

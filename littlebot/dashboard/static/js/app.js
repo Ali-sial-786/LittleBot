@@ -223,7 +223,7 @@ function startShell(session) {
   const sound = soundBar(app); // speaker volume + microphone chips, on every page
   const topbar = h('header', { class: 'topbar' },
     h('a', { class: 'topbar-brand', href: '#/home', 'aria-label': 'Home' }, face0, h('span', { class: 'brand-text' }, nameEl, h('span', { class: 'brand-state' }, dot, stateEl))),
-    sound.el, stopBtn);
+    sound.el, sound.listen, stopBtn);
   const offline = h('div', { class: 'offline-bar', role: 'alert', hidden: true, text: "Can't reach LittleBot right now - retrying…" });
   const promptBar = h('a', { class: 'prompt-bar', hidden: true, href: '#/home' });
   const alertsBox = h('div', { class: 'alerts', role: 'alert', 'aria-live': 'assertive', hidden: true });
