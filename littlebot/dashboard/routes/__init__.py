@@ -19,6 +19,7 @@ from littlebot.dashboard.routes.doorbell_routes import router as doorbell  # als
 from littlebot.dashboard.routes.doorcam_routes import router as doorcam
 from littlebot.dashboard.routes.face_routes import router as face
 from littlebot.dashboard.routes.games_routes import router as games
+from littlebot.dashboard.routes.homecams_routes import router as homecams
 from littlebot.dashboard.routes.info_routes import router as info
 from littlebot.dashboard.routes.keys_routes import router as keys
 from littlebot.dashboard.routes.media_routes import router as media
@@ -40,6 +41,6 @@ from littlebot.dashboard.routes.wake_clip_routes import router as wake_clips
 
 ROUTERS = (auth, robot, assistant, voice_setup, face, camera, activities, games, screens, browser, media, profile, people,
            ai, chatgpt, decide, info, privacy, devices, motion, sim, voice_lines, power, doorbell, keys, calendar,
-           mirror, nanit, android, calls, wake_clips, capture, doorcam, remote, traffic)
+           mirror, nanit, homecams, android, calls, wake_clips, capture, doorcam, remote, traffic)
 
 __all__ = ["ROUTERS"]

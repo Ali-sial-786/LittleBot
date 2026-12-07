@@ -51,6 +51,7 @@ class RobotContext:
     browser: Any = None  # Google on the screen when a grown-up asks (littlebot.browser.service.BrowserView)
     mirror: Any = None  # a phone's screen on the screen when asked (littlebot.mirror.service.MirrorService)
     nanit: Any = None  # the Nanit baby camera on the screen when asked (littlebot.nanit.service.NanitService)
+    homecams: Any = None  # home cameras (RTSP) on the screen when asked (littlebot.homecams.service.HomeCamService)
     android: Any = None  # Android (Waydroid) while it's on the screen (littlebot.android.service.AndroidService)
     calls: Any = None  # video calls through WhatsApp Web (littlebot.calls.service.CallsService)
     capture: Any = None  # photos and videos by voice, the gallery (littlebot.capture.service.CaptureService)

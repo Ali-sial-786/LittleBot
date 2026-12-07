@@ -42,6 +42,7 @@ SUBSYSTEMS: tuple[tuple[str, str], ...] = (
     ("browser", "littlebot.browser"),  # Google on the screen when a grown-up asks (one Chromium with the videos)
     ("mirror", "littlebot.mirror"),  # a phone's screen on LittleBot's screen when asked (AirPlay / scrcpy)
     ("nanit", "littlebot.nanit"),  # the Nanit baby camera on the screen when asked (an unofficial bridge + ffplay)
+    ("homecams", "littlebot.homecams"),  # home cameras (RTSP: the garage's Eufy) on the screen when asked (ffplay)
     ("android", "littlebot.android"),  # Android (Waydroid) when asked, shut down once it isn't on the screen
     ("calls", "littlebot.calls"),  # video calls through WhatsApp Web, Chromium only while it is on the screen
     ("capture", "littlebot.capture"),  # photos and videos by voice, the gallery, sharing to a phone (uses vision)

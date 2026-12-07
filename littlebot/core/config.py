@@ -793,6 +793,25 @@ class NanitConfig(_Section):
     extra_ffplay_args: list[str] = Field(default_factory=list)
 
 
+class HomeCamsConfig(_Section):
+    """Home cameras on LittleBot's screen (littlebot/homecams, docs/HOME_CAMERAS.md), when someone asks.
+
+    Cameras that stream on the home network by themselves (RTSP: the garage's Eufy Outdoor Cam Pro). They are listed,
+    with their stream passwords, in ``data/cameras.json`` (chmod 600), which scripts/setup_camera.py writes. The
+    parent's switch (``homecams.enabled``, dashboard) can turn them off; ``enabled: false`` here switches them off
+    whatever the parent chose."""
+
+    enabled: bool = True
+    ffplay_command: str = "ffplay"  # a name on PATH or an absolute path
+    # The camera's sound through the system's sound. The parent's switch (``homecams.sound``) starts from this.
+    sound: bool = False
+    # The view closes by itself after this many minutes, so it doesn't run all night by accident; 0 = never.
+    max_minutes: int = Field(default=10, ge=0, le=720)
+    # The picture must start by then, else the view closes and says why (the camera can't be reached, or no picture).
+    start_timeout_seconds: float = Field(default=15.0, ge=5.0, le=120.0)
+    extra_ffplay_args: list[str] = Field(default_factory=list)
+
+
 class CaptureConfig(_Section):
     """Photos and videos by voice ("Hey LittleBot, take a picture" / "record this" / "stop recording"), the gallery on
     the screen and the dashboard, and sharing to a phone (littlebot/capture, docs/PHOTOS.md).
@@ -1201,6 +1220,7 @@ class LittleBotConfig(BaseModel):
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     mirror: MirrorConfig = Field(default_factory=MirrorConfig)
     nanit: NanitConfig = Field(default_factory=NanitConfig)
+    homecams: HomeCamsConfig = Field(default_factory=HomeCamsConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     android: AndroidConfig = Field(default_factory=AndroidConfig)
     calls: CallsConfig = Field(default_factory=CallsConfig)

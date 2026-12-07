@@ -491,7 +491,8 @@ class CallsService(Service):
         """One thing on the screen at a time: the browser view, Android, phone mirroring and the baby camera close
         (each would lose the screen's lease anyway; this waits until they are gone, the browser's Chromium first)."""
         for name, method, args in (("browser", "aclose", ("WhatsApp opened",)), ("android", "close", ("WhatsApp opened",)),
-                                   ("mirror", "astop", ("WhatsApp opened",)), ("nanit", "close", ("WhatsApp opened",))):
+                                   ("mirror", "astop", ("WhatsApp opened",)), ("nanit", "close", ("WhatsApp opened",)),
+                                   ("homecams", "close", ("WhatsApp opened",))):
             svc = getattr(self.ctx, name, None)
             try:
                 on = svc is not None and bool(getattr(svc, "active", False))

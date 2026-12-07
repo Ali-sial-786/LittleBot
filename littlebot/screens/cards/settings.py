@@ -26,7 +26,8 @@ Every tab but the games is a list of rows under small headings; drag to scroll.
 
 **Apps**: what can take the screen. A row's button opens it (the settings card goes), and closes it while it is on.
 
-* *Cameras*: the **Baby camera** (``ctx.nanit.show``) and the **Door camera** (``ctx.doorcam.show``).
+* *Cameras*: the **Baby camera** (``ctx.nanit.show``), the **Door camera** (``ctx.doorcam.show``) and the
+  home camera(s) (``ctx.homecams.show``: the row is named after the camera, e.g. **Garage camera**).
 * *Photos and videos*: **Photos and videos** (the gallery card, ``ctx.capture.show_gallery``), **Take a photo**
   (``take_photo``: "say cheese", 3, 2, 1), **Record a video** (``start_video`` / ``stop_video``), **Always
   recording** (a tap goes round Auto, On, Off: ``capture.always_recording``, littlebot/capture/buffer.py) and
@@ -222,7 +223,7 @@ SETTINGS_ROWS: tuple[tuple[str, str], ...] = (
     ("head:Alerts", "head"), ("lowbat", "switch"), ("door", "switch"),
 )
 APPS_ROWS: tuple[tuple[str, str], ...] = (
-    ("head:Cameras", "head"), ("nanit", "button"), ("doorcam", "button"),
+    ("head:Cameras", "head"), ("nanit", "button"), ("doorcam", "button"), ("homecams", "button"),
     ("head:Photos and videos", "head"), ("gallery", "button"), ("photo", "button"), ("video", "button"),
     ("always", "button"), ("clip", "button"),
     ("head:Calls and phones", "head"), ("whatsapp", "button"), ("iphone", "button"), ("phone", "button"),
@@ -249,6 +250,7 @@ CONFIRM = {  # rows that only act on a second tap: the words that ask for it
 APP_WORDS = {
     "nanit": ("Baby camera", "The nursery, live"),
     "doorcam": ("Door camera", "Who is at the door"),
+    "homecams": ("Home camera", "Live, from the home network"),  # named after the camera(s): see _row_words
     "gallery": ("Photos and videos", "What LittleBot took"),
     "photo": ("Take a photo", "Say cheese: 3, 2, 1"),
     "video": ("Record a video", "Until you tap Stop"),
@@ -258,14 +260,16 @@ APP_WORDS = {
     "android": ("Android", "Android apps on this screen"),
     "glance": ("Today", "The time, the weather, what's next"),
 }
-APP_BUTTONS = {"nanit": ("Show", "Close"), "doorcam": ("Show", "Close"), "gallery": ("Open", "Open"),
+APP_BUTTONS = {"nanit": ("Show", "Close"), "doorcam": ("Show", "Close"), "homecams": ("Show", "Close"),
+               "gallery": ("Open", "Open"),
                "photo": ("Take", "Take"), "video": ("Record", "Stop"), "whatsapp": ("Open", "Close"),
                "iphone": ("Start", "Stop"), "phone": ("Start", "Stop"), "android": ("Open", "Close"),
                "glance": ("Show", "Show"), "clip": ("Save", "Save")}
 APP_ON_WORDS = {"video": "Recording now", "iphone": "Waiting for the iPhone, or showing it"}
 EMPTY_WORDS = ("Nothing to open here yet", "Cameras, calls and phones are set up on the dashboard")
 FAILED = {"whatsapp": "WhatsApp didn't open.", "clip": "That couldn't be saved.", "nanit": "The camera didn't open.",
-          "doorcam": "The camera didn't open.", "photo": "The photo didn't work.",
+          "doorcam": "The camera didn't open.", "homecams": "The camera didn't open.",
+          "photo": "The photo didn't work.",
           "video": "The video didn't work."}
 
 
@@ -414,6 +418,7 @@ class RobotLink:
         if word:
             out.append(word)
         names = {"whatsapp": "WhatsApp", "nanit": "the baby camera", "doorcam": "the door camera",
+                 "homecams": "a home camera",
                  "iphone": "a phone", "phone": "a phone", "android": "Android", "video": "a recording"}
         on = self.active()
         for name in APPS:
@@ -490,6 +495,15 @@ class RobotLink:
             out["doorcam"] = {"unavailable": None, "disabled": OFF, "not_installed": NOT_SET, "asleep": ASLEEP,
                               "mirror_off": Feature("off", "Needs phone mirroring switched on"),
                               "not_paired": Feature("off", "No phone is paired yet")}.get(door.check(), READY)
+        home = getattr(self.ctx, "homecams", None)
+        if home is not None:
+            why = home.check()
+            if why is None and not home.cameras():
+                why = "not_set_up"
+            # ready: the words carry the cameras' names (the row is called after them)
+            names = ", ".join(c["name"] for c in home.cameras()) if why is None else ""
+            out["homecams"] = {"unavailable": None, "disabled": OFF, "not_set_up": NOT_SET, "no_player": NOT_SET,
+                               "asleep": ASLEEP}.get(why, Feature("ready", names))
         return out
 
     def _capture(self) -> dict[str, Feature | None]:
@@ -550,7 +564,8 @@ class RobotLink:
         """The apps that are on right now (their button closes them). In-memory reads."""
         ctx = self.ctx
         out: set[str] = set()
-        for name, attr in (("nanit", "nanit"), ("doorcam", "doorcam"), ("whatsapp", "calls"), ("android", "android")):
+        for name, attr in (("nanit", "nanit"), ("doorcam", "doorcam"), ("homecams", "homecams"), ("whatsapp", "calls"),
+                           ("android", "android")):
             if getattr(getattr(ctx, attr, None), "active", False) is True:
                 out.add(name)
         if isinstance(getattr(getattr(ctx, "capture", None), "recording", None), dict):
@@ -732,6 +747,11 @@ class RobotLink:
                 await ctx.doorcam.close(CLOSED)
                 return ok
             return await ctx.doorcam.show(source=SOURCE)
+        if name == "homecams":
+            if on:
+                await ctx.homecams.close(CLOSED)
+                return ok
+            return await ctx.homecams.show(source=SOURCE)
         if name == "whatsapp":
             if on:
                 await ctx.calls.hang_up(CLOSED)
@@ -1656,6 +1676,10 @@ class SettingsCard(Card):
         if rid in APP_WORDS:
             name, what = APP_WORDS[rid]
             f = self.feature(rid)
+            if rid == "homecams" and f is not None and f.state == "ready" and f.words:
+                cams = f.words.split(", ")
+                name = f"{cams[0]} camera" if len(cams) == 1 else "Home cameras"
+                what = "Live, from the home network" if len(cams) == 1 else f"Shows {cams[0]}; also {', '.join(cams[1:])}"
             if rid in self.active:
                 return name, APP_ON_WORDS.get(rid, "On the screen now")
             return name, (f.words if f is not None and f.state == "off" else what)
@@ -2036,7 +2060,7 @@ _ROW_COLOURS: dict[str, art.Color] = {
     "vol": art.SKY, "bright": art.TANGERINE, "dark": art.GRAPE, "flip": art.PERIWINKLE, "cards": art.MINT,
     "sleep": art.PERIWINKLE, "doze": art.PERIWINKLE, "rest": art.GRAPE, "mic": art.STRAWBERRY, "wake": art.SKY,
     "camera": art.TANGERINE, "follow": art.MINT, "lowbat": art.MINT, "door": art.TANGERINE,
-    "nanit": art.BUBBLEGUM, "doorcam": art.TANGERINE, "gallery": art.GRAPE, "photo": art.SKY,
+    "nanit": art.BUBBLEGUM, "doorcam": art.TANGERINE, "homecams": art.SKY, "gallery": art.GRAPE, "photo": art.SKY,
     "video": art.STRAWBERRY, "always": art.STRAWBERRY, "clip": art.STRAWBERRY, "whatsapp": art.MINT,
     "iphone": art.PERIWINKLE, "phone": art.MINT, "android": art.MINT, "glance": art.SKY,
     "stop": art.STRAWBERRY, "motors": art.TANGERINE, "software": art.GRAPE, "demo": art.BUBBLEGUM,
@@ -2406,6 +2430,15 @@ def _icon_door(s: pygame.Surface, z: float, c: art.Color) -> None:
     art.capsule(s, c, (z * 0.08, z * 0.92), (z * 0.92, z * 0.92), z * 0.08)
 
 
+def _icon_cctv(s: pygame.Surface, z: float, c: art.Color) -> None:
+    """A home camera: a security camera on its arm."""
+    pygame.draw.polygon(s, c, [(z * 0.1, z * 0.2), (z * 0.78, z * 0.2), (z * 0.9, z * 0.34), (z * 0.78, z * 0.5),
+                               (z * 0.1, z * 0.5)])
+    pygame.draw.circle(s, _HOLE, (z * 0.74, z * 0.35), z * 0.07)
+    art.capsule(s, c, (z * 0.42, z * 0.5), (z * 0.42, z * 0.78), z * 0.07)
+    art.capsule(s, c, (z * 0.22, z * 0.84), (z * 0.62, z * 0.84), z * 0.08)
+
+
 def _icon_picture(s: pygame.Surface, z: float, c: art.Color) -> None:
     """The gallery: a picture of hills and a sun."""
     pygame.draw.rect(s, c, pygame.Rect(z * 0.04, z * 0.14, z * 0.92, z * 0.72), border_radius=int(z * 0.14))
@@ -2496,7 +2529,8 @@ _ICONS: dict[str, Callable[[pygame.Surface, float, art.Color], None]] = {
     "vol": _icon_speaker, "bright": _icon_sun, "dark": _icon_moon, "flip": _icon_flip, "cards": _icon_card,
     "sleep": _icon_sleep, "doze": _icon_zzz, "rest": _icon_rest, "mic": _icon_mic, "wake": _icon_bubble,
     "camera": _icon_lens, "follow": _icon_eye, "lowbat": _icon_low, "door": _icon_bell,
-    "nanit": _icon_baby, "doorcam": _icon_door, "gallery": _icon_picture, "photo": _icon_photo,
+    "nanit": _icon_baby, "doorcam": _icon_door, "homecams": _icon_cctv, "gallery": _icon_picture,
+    "photo": _icon_photo,
     "video": _icon_film, "always": _icon_record, "clip": _icon_save, "whatsapp": _icon_call,
     "iphone": _icon_phone, "phone": _icon_phone, "android": _icon_android, "glance": _icon_clock,
     "stop": _icon_stop, "motors": _icon_wheel, "dashboard": _icon_globe, "software": _icon_info,

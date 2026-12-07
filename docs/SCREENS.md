@@ -100,7 +100,7 @@ the games is a list of rows under small headings, and drags to scroll. Every but
 | | Resting | **Go to sleep**, **Doze when quiet** (`face.doze_enabled`), **Rest in the dark** (`face.screen_off_after_seconds`: a tap goes round 3, 10, 30 minutes and Never) |
 | | Listening and looking | **Microphone** and **Camera** (the Privacy switches), **"Hey LittleBot"** (`wake.enabled`), **Follow faces** (`vision.follow_faces`) |
 | | Alerts | **Battery warnings** (`power.announce_low`), **Door alerts** (`doorbell.enabled`) |
-| **Apps** | Cameras | **Baby camera** ([NANIT.md](NANIT.md)), **Door camera** ([DOORBELL.md](DOORBELL.md)): Show, and Close while it is on |
+| **Apps** | Cameras | **Baby camera** ([NANIT.md](NANIT.md)), **Door camera** ([DOORBELL.md](DOORBELL.md)), the home camera, named after it (**Garage camera**, [HOME_CAMERAS.md](HOME_CAMERAS.md)): Show, and Close while it is on |
 | | Photos and videos | **Photos and videos** (the gallery card), **Take a photo**, **Record a video** (Stop while it records), **Always recording** (Auto / On / Off), **Save the last 3 minutes** ([PHOTOS.md](PHOTOS.md)) |
 | | Calls and phones | **WhatsApp** ([CALLS.md](CALLS.md)), **Show an iPhone**, **Show an Android phone** ([MIRRORING.md](MIRRORING.md)), **Android** ([ANDROID_ON_PI.md](ANDROID_ON_PI.md)) |
 | | More | **Today** (the `glance` card, as a double tap on the face) |

@@ -473,6 +473,11 @@ def make_test_context(*, fakes: bool = True, **config_overrides: Any) -> RobotCo
         "whatsapp-profile"
     # ... nor the real Nanit bridge's folder (littlebot/nanit: the camera list, whether a sign-in exists)
     ctx.extras["nanit_dir"] = Path(tempfile.gettempdir()) / f"littlebot-test-{uuid.uuid4().hex}" / "nanit"
+    # ... nor the real home cameras and their stream passwords (littlebot/homecams)
+    ctx.extras["homecams_file"] = Path(tempfile.gettempdir()) / f"littlebot-test-{uuid.uuid4().hex}" / "cameras.json"
+    # ... nor the real motor pack's last reading (littlebot/motion/pack.py)
+    ctx.extras["motor_pack_file"] = Path(tempfile.gettempdir()) / f"littlebot-test-{uuid.uuid4().hex}" / \
+        "motor_pack.json"
     # ... nor the real last sign of life (littlebot/power/last_seen.py)
     ctx.extras["power_last_file"] = Path(tempfile.gettempdir()) / f"littlebot-test-{uuid.uuid4().hex}" / \
         "power_last.json"

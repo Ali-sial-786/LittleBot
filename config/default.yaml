@@ -177,6 +177,14 @@ nanit:
   max_minutes: 30          # the view closes by itself after this long; 0 = never
   start_timeout_seconds: 20  # the picture must start by then, else it closes and says why
 
+homecams:
+  # Home cameras on LittleBot's screen when asked (docs/HOME_CAMERAS.md): cameras that stream on the home network
+  # (RTSP), like the garage's Eufy. Add one on the robot: cd ~/LittleBot && .venv/bin/python scripts/setup_camera.py
+  enabled: true
+  sound: false             # the camera's sound through the system's sound
+  max_minutes: 10          # the view closes by itself after this long; 0 = never
+  start_timeout_seconds: 15  # the picture must start by then, else it closes and says why
+
 android:
   # Android (Waydroid, with Google Play) on LittleBot's screen when asked (docs/ANDROID_ON_PI.md), and only while it
   # is on the screen: as soon as it isn't, it is shut down and its 1 to 1.5 GB of memory comes back.

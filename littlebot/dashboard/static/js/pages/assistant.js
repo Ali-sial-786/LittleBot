@@ -13,6 +13,7 @@ import { doorbellPanel } from './doorbell_panel.js';
 import { doorcamPanel } from './doorcam_panel.js';
 import { mirrorPanel } from './mirror_panel.js';
 import { nanitPanel } from './nanit_panel.js';
+import { homecamsPanel } from './homecams_panel.js';
 import { voiceSetupPanel } from './voice_setup_panel.js';
 import { wakeClipsPanel } from './wake_clips_panel.js';
 
@@ -210,6 +211,7 @@ export default {
     const calendars = calendarPanel(app); // each person's calendar and phone (calendar_panel.js)
     const mirror = mirrorPanel(app); // a phone's screen on LittleBot's screen (mirror_panel.js)
     const nanit = nanitPanel(app); // the Nanit baby camera on LittleBot's screen (nanit_panel.js)
+    const homecams = homecamsPanel(app); // home cameras (RTSP: the garage) on LittleBot's screen (homecams_panel.js)
     const android = androidPanel(app); // Android on LittleBot's screen, only while it's on it (android_panel.js)
     const calls = callsPanel(app); // WhatsApp video calls on LittleBot's screen (calls_panel.js)
     const wakeClips = wakeClipsPanel(app); // the family's own "hey little bot" clips (wake_clips_panel.js)
@@ -281,6 +283,7 @@ export default {
         doorcam.el,
         mirror.el,
         nanit.el,
+        homecams.el,
         android.el,
         calls.el,
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('star'), 'Lists')), listsBody),
@@ -322,6 +325,6 @@ export default {
     }
     refresh();
     timer = setInterval(refresh, 4000);
-    return { destroy() { clearInterval(timer); setup.destroy(); ai.destroy(); doorbell.destroy(); doorcam.destroy(); calendars.destroy(); mirror.destroy(); nanit.destroy(); android.destroy(); calls.destroy(); wakeClips.destroy(); } };
+    return { destroy() { clearInterval(timer); setup.destroy(); ai.destroy(); doorbell.destroy(); doorcam.destroy(); calendars.destroy(); mirror.destroy(); nanit.destroy(); homecams.destroy(); android.destroy(); calls.destroy(); wakeClips.destroy(); } };
   },
 };

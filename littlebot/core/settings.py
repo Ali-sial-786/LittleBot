@@ -159,6 +159,9 @@ def build_defaults(cfg: LittleBotConfig) -> dict[str, Any]:
         # the Nanit baby camera on the screen when asked (littlebot/nanit), and whether its sound plays
         "nanit.enabled": True,
         "nanit.sound": cfg.nanit.sound,
+        # home cameras (RTSP, littlebot/homecams) on the screen when asked, and whether their sound plays
+        "homecams.enabled": True,
+        "homecams.sound": cfg.homecams.sound,
         # photos and videos by voice (littlebot/capture): the parent's switch, and the room's sound in videos
         "capture.enabled": True,
         "capture.video_sound": cfg.capture.video_sound,

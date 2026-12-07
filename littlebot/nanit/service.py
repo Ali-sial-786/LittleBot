@@ -137,7 +137,17 @@ class _View:
 
 
 class NanitService(Service):
+    """Also the base of the home cameras' view (littlebot/homecams): the class attributes below name what differs."""
+
     name = "nanit"
+    TAG = "nanit"  # the log lines' prefix, the screen lease's owner, the bus source and screen.keep_awake's kind
+    SETTING = "nanit"  # the parent's switches: <SETTING>.enabled, <SETTING>.sound
+    TOPICS = (STARTED, SHOWING, STOPPED)
+    OPENED = "the baby camera opened"  # why a running activity stops for it
+    ERRORS = ERRORS
+    PICTURE = STREAM_OPEN  # a line of ffplay's that means the picture is coming
+    SKIP_WORDS = frozenset({"the", "a", "my", "our", "camera", "cam", "nanit", "monitor", "baby", "s"})
+    _log = log
 
     def __init__(self, ctx: Any, *, launcher: Launcher | None = None, runner: A.Runner | None = None,
                  which: Callable[[str], str | None] = shutil.which, clock: Callable[[], float] = time.monotonic,
@@ -150,7 +160,7 @@ class NanitService(Service):
         ``~/.config/systemd/user``). ``screen``: whether there is a screen to show on (default: not headless)."""
         super().__init__()
         self.ctx = ctx
-        self.cfg = ctx.config.nanit
+        self.cfg = self._config(ctx)
         self._launcher = launcher or default_launcher
         self._runner = runner or A.default_runner
         self._which = which
@@ -176,6 +186,10 @@ class NanitService(Service):
         self._list_cache: tuple[float, list[dict[str, str]]] | None = None
         self.last_error: str | None = None
         self._subs: list[Subscription] = []
+
+    @staticmethod
+    def _config(ctx: Any) -> Any:
+        return ctx.config.nanit
 
     # ================================================================ lifecycle
     async def start(self) -> None:  # type: ignore[override]
@@ -264,20 +278,23 @@ class NanitService(Service):
         cams = self.cameras()
         if not cams:
             return None
-        want = _words(camera)
+        want = self._words(camera)
         if not want:
             return cams[0]
         for cam in cams:
-            if _words(cam["name"]) == want:
+            if self._words(cam["name"]) == want:
                 return cam
         for cam in cams:
-            have = _words(cam["name"])
+            have = self._words(cam["name"])
             if have and (set(want) <= set(have) or set(have) <= set(want)):
                 return cam
         for cam in cams:
-            if set(want) & set(_words(cam["name"])):
+            if set(want) & set(self._words(cam["name"])):
                 return cam
         return cams[0] if len(cams) == 1 else None
+
+    def _words(self, text: Any) -> list[str]:
+        return _words(text, self.SKIP_WORDS)
 
     # ================================================================ the bridge's state
     async def refresh(self, force: bool = False) -> str:
@@ -318,11 +335,11 @@ class NanitService(Service):
 
     @property
     def switched_on(self) -> bool:
-        return bool(self.ctx.settings.get("nanit.enabled", True))
+        return bool(self.ctx.settings.get(f"{self.SETTING}.enabled", True))
 
     @property
     def sound(self) -> bool:
-        return bool(self.ctx.settings.get("nanit.sound", self.cfg.sound))
+        return bool(self.ctx.settings.get(f"{self.SETTING}.sound", self.cfg.sound))
 
     def offered(self) -> bool:
         """The voice may offer the camera: it exists, it's set up and the parent's switch is on."""
@@ -355,7 +372,7 @@ class NanitService(Service):
         why = self.check()
         if why is not None:
             return self._fail(why)
-        if await self.refresh(force=True) != "active":
+        if not await self._ready():
             return self._fail("not_running")
         if not self.cameras():
             return self._fail("no_cameras")
@@ -368,7 +385,7 @@ class NanitService(Service):
                 if v.camera["uid"] == cam["uid"]:
                     return self._ok(v, already=True)
                 await self.close("switching cameras")
-            await make_room(self.ctx, "nanit", "the baby camera opened")
+            await make_room(self.ctx, self.TAG, self.OPENED)
             v = self._new_view(cam, source)
             if not self._take_screen(v):
                 self._drop(v)
@@ -376,7 +393,7 @@ class NanitService(Service):
             try:
                 v.handle = await self._launch(v)
             except (OSError, ValueError) as e:
-                log.warning("nanit: ffplay didn't start (%s)", str(e)[:120])
+                self._log.warning("%s: ffplay didn't start (%s)", self.TAG, str(e)[:120])
                 self._drop(v)
                 return self._fail("failed")
             if v.ended:  # closed while starting
@@ -387,8 +404,8 @@ class NanitService(Service):
             self._spawn(v, self._start_deadline(v))
             if self._max_s > 0:
                 self._spawn(v, self._time_limit(v))
-            log.info("nanit: opening the camera %r (from %s)", cam["name"], source)
-            self._publish(STARTED, {"camera": cam["name"], "source": source})
+            self._log.info("%s: opening the camera %r (from %s)", self.TAG, cam["name"], source)
+            self._publish(self.TOPICS[0], {"camera": cam["name"], "source": source})
             return self._ok(v)
 
     def _new_view(self, cam: dict[str, str], source: str) -> _View:
@@ -410,6 +427,10 @@ class NanitService(Service):
         argv += [str(a) for a in self.cfg.extra_ffplay_args]
         return [*argv, self.stream_url(uid)]
 
+    async def _ready(self) -> bool:
+        """Can a picture come at all (here: the bridge runs)?"""
+        return await self.refresh(force=True) == "active"
+
     async def _launch(self, v: _View) -> Any:
         v.tries += 1
         return await self._launcher(self.ffplay_command(v.camera["uid"]), None)
@@ -417,10 +438,11 @@ class NanitService(Service):
     # ================================================================ the screen
     def _take_screen(self, v: _View) -> bool:
         # Taken like a video (a card on the screen goes), then held lower so a game or a video wins later.
-        lease = self.ctx.arbiter.acquire(OWNER, [Resource.SCREEN], Priority.MEDIA, on_preempt=self._preempted(v))
+        lease = self.ctx.arbiter.acquire(self.TAG, [Resource.SCREEN], Priority.MEDIA, on_preempt=self._preempted(v))
         if lease is None:
             return False
-        v.lease = self.ctx.arbiter.acquire(OWNER, [Resource.SCREEN], PRIORITY, on_preempt=self._preempted(v)) or lease
+        v.lease = self.ctx.arbiter.acquire(self.TAG, [Resource.SCREEN], PRIORITY,
+                                           on_preempt=self._preempted(v)) or lease
         return True
 
     def _preempted(self, v: _View) -> Callable[[Lease, str], None]:
@@ -431,16 +453,16 @@ class NanitService(Service):
 
     def _showing(self, v: _View) -> None:
         v.state, v.shown_at = "showing", self._clock()
-        log.info("nanit: the camera %r is on the screen", v.camera["name"])
-        self._publish(SHOWING, {"camera": v.camera["name"]})
-        self._publish(KEEP_AWAKE, {"kind": "nanit"})
+        self._log.info("%s: the camera %r is on the screen", self.TAG, v.camera["name"])
+        self._publish(self.TOPICS[1], {"camera": v.camera["name"]})
+        self._publish(KEEP_AWAKE, {"kind": self.TAG})
         self._spawn(v, self._keep_awake(v))
 
     async def _keep_awake(self, v: _View) -> None:
         while not v.ended:
             await asyncio.sleep(self._awake_every)
             if not v.ended:
-                self._publish(KEEP_AWAKE, {"kind": "nanit"})
+                self._publish(KEEP_AWAKE, {"kind": self.TAG})
 
     # ================================================================ watching ffplay
     async def _watch(self, v: _View) -> None:
@@ -456,14 +478,14 @@ class NanitService(Service):
             if v.state == "showing":
                 self.close_view("the stream ended")
                 return
-            log.debug("nanit: no picture yet (ffplay exited %s); trying again", code)
+            self._log.debug("%s: no picture yet (ffplay exited %s); trying again", self.TAG, code)
             await asyncio.sleep(self._retry_s)
             if v.ended:
                 return
             try:
                 v.handle = await self._launch(v)
             except (OSError, ValueError) as e:
-                log.warning("nanit: ffplay didn't start again (%s)", str(e)[:120])
+                self._log.warning("%s: ffplay didn't start again (%s)", self.TAG, str(e)[:120])
                 self.close_view("ffplay didn't start")
                 return
 
@@ -472,22 +494,29 @@ class NanitService(Service):
             async for line in handle.lines():
                 if v.ended:
                     return
-                line = line[:MAX_LINE]
-                log.debug("nanit ffplay: %s", line)
-                if v.state == "starting" and STREAM_OPEN.search(line):
+                line = self._scrub(line[:MAX_LINE])
+                self._log.debug("%s ffplay: %s", self.TAG, line)
+                if v.state == "starting" and self.PICTURE.search(line):
                     self._showing(v)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            log.debug("nanit: reading ffplay's output failed", exc_info=True)
+            self._log.debug("%s: reading ffplay's output failed", self.TAG, exc_info=True)
+
+    @staticmethod
+    def _scrub(line: str) -> str:
+        """ffplay's line as it may be logged (the home cameras take out a password)."""
+        return line
 
     async def _start_deadline(self, v: _View) -> None:
         await asyncio.sleep(self._start_s)
         if v.ended or v.state == "showing":
             return
+        self.close_view(await self._no_picture_reason(), code=NO_STREAM)
+
+    async def _no_picture_reason(self) -> str:
         bridge = await self.refresh(force=True)
-        reason = "the bridge isn't running" if bridge != "active" else "the camera isn't sending its picture"
-        self.close_view(reason, code=NO_STREAM)
+        return "the bridge isn't running" if bridge != "active" else "the camera isn't sending its picture"
 
     async def _time_limit(self, v: _View) -> None:
         await asyncio.sleep(self._max_s)
@@ -511,8 +540,8 @@ class NanitService(Service):
         seconds = max(0.0, self._clock() - v.started)
         self._last = {"camera": v.camera["name"], "reason": v.reason, "code": v.code or None,
                       "seconds": round(seconds, 1), "showed": v.shown_at is not None, "at": time.time()}
-        log.info("nanit: the camera %r closed (%s) after %.0f s", v.camera["name"], v.reason, seconds)
-        self._publish(STOPPED, {"camera": v.camera["name"], "reason": v.reason, "code": v.code or None})
+        self._log.info("%s: the camera %r closed (%s) after %.0f s", self.TAG, v.camera["name"], v.reason, seconds)
+        self._publish(self.TOPICS[2], {"camera": v.camera["name"], "reason": v.reason, "code": v.code or None})
         self._schedule_teardown(v)
         return True
 
@@ -569,12 +598,12 @@ class NanitService(Service):
             h.terminate()
             await asyncio.wait_for(h.wait(), TERMINATE_S)
         except asyncio.TimeoutError:
-            log.warning("nanit: ffplay didn't exit after SIGTERM; killing it")
+            self._log.warning("%s: ffplay didn't exit after SIGTERM; killing it", self.TAG)
             h.kill()
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(h.wait(), 1.0)
         except Exception:  # noqa: BLE001
-            log.exception("nanit: stopping ffplay failed")
+            self._log.exception("%s: stopping ffplay failed", self.TAG)
 
     def _teardown_now(self, v: _View) -> None:
         if v.handle is not None and v.handle.returncode is None:
@@ -614,7 +643,7 @@ class NanitService(Service):
                                                                                              f"state {new}"))
 
     def _on_setting(self, event: Event) -> None:
-        if event.get("key") == "nanit.enabled" and not event.get("value"):
+        if event.get("key") == f"{self.SETTING}.enabled" and not event.get("value"):
             self.close_view("switched off")
 
     # ================================================================ plumbing
@@ -631,9 +660,9 @@ class NanitService(Service):
 
     def _publish(self, topic: str, data: dict[str, Any]) -> None:
         try:
-            self.ctx.bus.publish(topic, data, source="nanit")
+            self.ctx.bus.publish(topic, data, source=self.TAG)
         except Exception:  # noqa: BLE001
-            log.debug("publish %s failed", topic, exc_info=True)
+            self._log.debug("publish %s failed", topic, exc_info=True)
 
     def _ok(self, v: _View, *, already: bool = False) -> dict[str, Any]:
         self.last_error = None
@@ -641,20 +670,19 @@ class NanitService(Service):
                 "already": already}
 
     def _fail(self, code: str, *, log_it: bool = True) -> dict[str, Any]:
-        detail = ERRORS.get(code, "")
+        detail = self.ERRORS.get(code, "")
         if code == "no_such_camera":
             names = ", ".join(c["name"] for c in self.cameras())
             detail = f"{detail} The cameras are: {names}." if names else detail
         if log_it:
             self.last_error = code
-            log.info("nanit: the camera view didn't open (%s)", code)
+            self._log.info("%s: the camera view didn't open (%s)", self.TAG, code)
         return {"ok": False, "camera": None, "state": None, "error": code, "detail": detail, "already": False}
 
 
-def _words(text: Any) -> list[str]:
+def _words(text: Any, skip: frozenset[str] = NanitService.SKIP_WORDS) -> list[str]:
     """A camera's name as plain words, for matching ("Nursery cam" ~ "the nursery camera")."""
     words = re.findall(r"[a-z0-9]+", str(text or "").lower().replace("'s", ""))
-    skip = {"the", "a", "my", "our", "camera", "cam", "nanit", "monitor", "baby", "s"}
     return [w for w in words if w not in skip]
 
 
