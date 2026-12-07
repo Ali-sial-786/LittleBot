@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS voice_game_votes (
 """
 
 NAMES = {"trivia": "trivia", "hangman": "hangman", "twenty_questions": "twenty questions", "riddles": "riddles",
-         "would_you_rather": "would you rather"}
+         "would_you_rather": "would you rather", "categories": "categories", "two_truths": "two truths and a lie",
+         "higher_lower": "higher or lower", "closest_wins": "closest wins"}
 
 
 class ScoreStore:
@@ -204,6 +205,9 @@ def score_words(game: str, row: dict[str, Any]) -> str:
     score, out_of = int(row.get("score") or 0), int(row.get("out_of") or 0)
     detail = row.get("detail") if isinstance(row.get("detail"), dict) else {}
     right = detail.get("right")
+    winner = detail.get("winner")
+    if isinstance(winner, str) and winner and isinstance(detail.get("players"), dict):  # a party game: the winner
+        return f"{score} points, by {'you' if winner == 'You' else winner[:20]}"
     if game == "trivia":
         extra = f", {right} of {out_of} right" if isinstance(right, int) and out_of else ""
         return f"{score} points{extra}"
@@ -214,6 +218,8 @@ def score_words(game: str, row: dict[str, Any]) -> str:
     if game == "twenty_questions":
         q = detail.get("questions")
         return f"guessed it in {q} questions" if isinstance(q, int) and score else f"{score} points"
+    if game in ("categories", "two_truths", "higher_lower", "closest_wins"):
+        return f"{score} points"
     return f"{score} of {out_of}" if out_of else str(score)
 
 

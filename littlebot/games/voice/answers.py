@@ -11,7 +11,8 @@ pure and quick:
   2 up to 10, else 3);
 * :func:`match_choice` - which of a few options was picked (letters, ordinals, numbers, the option's words);
 * :func:`matches` - whether an answer is one of the accepted ones (riddles, guesses);
-* :func:`spoken_letter` - the letter in "is there an S", "the letter tee", "T as in Tom" (hangman).
+* :func:`spoken_letter` - the letter in "is there an S", "the letter tee", "T as in Tom" (hangman);
+* :func:`spoken_number` - the number in a guess ("about two hundred", "1.5 million", "nineteen sixty nine").
 
 None of these ever raise on odd input (None, numbers, very long strings): they return "no match".
 """
@@ -442,6 +443,47 @@ def is_letter_name(word: str) -> bool:
     return len(word) == 1 or word in _LETTER_NAMES
 
 
+# ---------------------------------------------------------------- spoken numbers (closest wins)
+_DIGIT_WORDS = {w: str(i) for i, w in enumerate("zero one two three four five six seven eight nine".split())}
+_POINT_WORDS = re.compile(r"\b(?P<a>\d+|" + "|".join(_DIGIT_WORDS) + r")\s+point\s+(?P<b>(?:(?:\d|"
+                          + "|".join(_DIGIT_WORDS) + r")\b\s*)+)")
+_SCALED = re.compile(r"(?P<n>\d+(?:\.\d+)?)(?:\s+(?P<s>1000|1000000|1000000000|thousand|million|billion|k))?\b")
+_SCALE_VALUE = {"1000": 1e3, "thousand": 1e3, "k": 1e3, "1000000": 1e6, "million": 1e6, "1000000000": 1e9,
+                "billion": 1e9}
+MAX_NUMBER_WORDS = 9  # a guess, not a story
+
+
+def spoken_number(text: Any) -> float | None:
+    """The first number in a guess ("about 200", "two hundred and fifty", "1.5 million", "one point five
+    million", "nineteen sixty nine"), or None. A sentence longer than :data:`MAX_NUMBER_WORDS` words is chat."""
+    s = normalize(text)
+    if not s:
+        return None
+    s = strip_filler(s)
+    if len(s.split()) > MAX_NUMBER_WORDS:
+        return None
+    s = re.sub(r"\b(\d+)\s*k\b", r"\1 k", s)
+
+    def point(m: re.Match[str]) -> str:
+        a = _DIGIT_WORDS.get(m.group("a"), m.group("a"))
+        b = "".join(_DIGIT_WORDS.get(w, w) for w in m.group("b").split())
+        return f"{a}.{b} "
+
+    s = _POINT_WORDS.sub(point, s)
+    s = words_to_digits(s)
+    m = _SCALED.search(s)
+    if not m:
+        return None
+    try:
+        value = float(m.group("n"))
+    except ValueError:
+        return None
+    scale = m.group("s")
+    if scale:
+        value *= _SCALE_VALUE[scale]
+    return value
+
+
 __all__ = ["allowed_edits", "close", "compact", "content_tokens", "core", "edit_distance", "is_letter_name",
-           "match_choice", "matches", "normalize", "spoken_letter", "strip_article", "strip_filler",
+           "match_choice", "matches", "normalize", "spoken_letter", "spoken_number", "strip_article", "strip_filler",
            "words_to_digits"]

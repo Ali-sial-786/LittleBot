@@ -13,7 +13,7 @@ log = logging.getLogger("littlebot.screens")
 _MODULES = ("weather", "clock", "timer", "maths", "definition", "explain", "recipe", "facts", "games",
             # the rethink's cards (a module not written yet is skipped)
             "lists", "reminders", "calendar", "briefing", "home", "glance", "note", "music", "quiz", "word_game",
-            "game_board",
+            "game_board", "party",
             # LittleBot's own photos and videos (littlebot/capture): never offered to the director
             "gallery",
             # LittleBot's own settings panel (a 5 s hold on the screen): never offered to the director

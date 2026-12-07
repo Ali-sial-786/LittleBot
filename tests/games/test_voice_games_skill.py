@@ -208,7 +208,7 @@ def test_the_notes(sk):
     assert "start_voice_game" in note and "game_answer" in note and "let's play trivia" in note
     assert sk.context_note() == ""
     st = sk.status()
-    assert st["name"] == "voice_games" and st["active"] is None and len(st["games"]) == 5
+    assert st["name"] == "voice_games" and st["active"] is None and len(st["games"]) == 9
 
 
 async def test_lifecycle(sk):

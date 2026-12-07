@@ -604,10 +604,13 @@ class SkillsConfig(_Section):
 
 class VoiceGamesConfig(_Section):
     """Voice + screen games for grown-ups and the family (littlebot/games/voice): trivia, hangman, 20 questions,
-    riddles, would you rather. Scores are kept on the robot."""
+    riddles, would you rather, and the party games for named players (categories, two truths and a lie, higher or
+    lower, closest wins). Scores are kept on the robot."""
 
     enabled: bool = True
-    trivia_questions: int = Field(default=10, ge=3, le=30)  # per round
+    trivia_questions: int = Field(default=10, ge=3, le=30)  # per round, for one person
+    party_rounds: int = Field(default=3, ge=1, le=10)  # with named players: rounds (everyone has a turn each)
+    trivia_steals: bool = True  # with players: a missed question goes to the next player for a steal
     use_model_questions: bool = True  # fresh trivia from the text model; off (or no model): the built-in bank
     hangman_words: int = Field(default=5, ge=1, le=20)  # per round
     riddles_per_round: int = Field(default=5, ge=1, le=20)
