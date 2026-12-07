@@ -12,7 +12,12 @@ Two ways in, one engine (littlebot/games/voice/base.py):
   ``game_hint``, ``game_skip``, ``stop_voice_game``, ``game_scores``. Their results carry the exact words
   ("ok: say exactly: ..."). On this path the skill plays the reply's sound itself.
 
-The card (quiz / word_game / game_board, littlebot/screens/cards) is put up by the skill and follows the game by
+Trivia and the party games (categories, two truths and a lie, higher or lower, closest wins) take named players:
+said with the start ("let's play trivia with Ali, Sara and Dad, give Sara movies"), in a lobby first ("trivia night":
+who's playing, then "start"), or as start_voice_game's ``players`` / ``rounds`` / ``player_settings``. The setup is
+read on the robot (littlebot/games/voice/party.py). "Play again" keeps the players and their settings.
+
+The card (quiz / word_game / game_board / party, littlebot/screens/cards) is put up by the skill and follows the game by
 itself (it reads the game's live view); a tap on an option answers, and the reply is spoken with
 :meth:`Skill.announce` (kind "game"). Showing ``reply.card`` again is harmless: the card already up is kept.
 
@@ -29,10 +34,12 @@ import logging
 import random
 import re
 import time
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from littlebot.games.voice import answers
 from littlebot.games.voice.base import Reply, VoiceGame
+from littlebot.games.voice.party import Setup, parse_setup, split_names
 from littlebot.games.voice.scores import NAMES, ScoreStore
 from littlebot.skills.base import STR, Skill, ToolSpec, err, ok, tool
 
@@ -44,6 +51,16 @@ GAMES: dict[str, tuple[str, str]] = {
     "twenty_questions": ("littlebot.games.voice.twenty_questions", "TwentyQuestions"),
     "riddles": ("littlebot.games.voice.riddles", "Riddles"),
     "would_you_rather": ("littlebot.games.voice.would_you_rather", "WouldYouRather"),
+    "categories": ("littlebot.games.voice.categories", "Categories"),
+    "two_truths": ("littlebot.games.voice.two_truths", "TwoTruths"),
+    "higher_lower": ("littlebot.games.voice.higher_lower", "HigherLower"),
+    "closest_wins": ("littlebot.games.voice.closest", "ClosestWins"),
+}
+# The party games (littlebot/games/voice/party.py): named players, turns, rounds and a lobby. The value: does the
+# setup know topics, and difficulties?
+PARTY_GAMES: dict[str, tuple[bool, bool]] = {
+    "trivia": (True, True), "categories": (False, True), "two_truths": (False, False),
+    "higher_lower": (False, False), "closest_wins": (False, False),
 }
 # Ways to name a game (normalized words), longest first when searching.
 GAME_ALIASES: dict[str, str] = {
@@ -56,7 +73,21 @@ GAME_ALIASES: dict[str, str] = {
     "riddles": "riddles", "riddle": "riddles", "riddle game": "riddles",
     "trivia": "trivia", "quiz": "trivia", "pub quiz": "trivia", "quiz show": "trivia", "trivia game": "trivia",
     "quiz game": "trivia",
+    "trivia night": "trivia", "quiz night": "trivia", "party trivia": "trivia", "family trivia": "trivia",
+    "team trivia": "trivia", "multiplayer trivia": "trivia", "group trivia": "trivia", "pub trivia": "trivia",
+    "categories": "categories", "category game": "categories", "scattergories": "categories",
+    "scatter categories": "categories", "name five": "categories",
+    "two truths and a lie": "two_truths", "two truths": "two_truths", "2 truths and a lie": "two_truths",
+    "two_truths": "two_truths", "truth or lie": "two_truths",
+    "higher or lower": "higher_lower", "higher lower": "higher_lower", "higher_lower": "higher_lower",
+    "high or low": "higher_lower",
+    "closest wins": "closest_wins", "closest_wins": "closest_wins", "closest guess": "closest_wins",
+    "guess the number": "closest_wins", "estimation game": "closest_wins", "estimate game": "closest_wins",
+    "guesstimate": "closest_wins",
 }
+# Names that mean "set it up for a group first" (the lobby: who's playing, then "start").
+LOBBY_ALIASES = frozenset(("trivia night", "quiz night", "party trivia", "family trivia", "team trivia",
+                           "multiplayer trivia", "group trivia", "pub trivia"))
 _ALIAS_RE = re.compile(r"\b(" + "|".join(sorted((re.escape(a) for a in GAME_ALIASES), key=len, reverse=True)) + r")\b")
 LEVELS = {"easy": "easy", "simple": "easy", "medium": "medium", "normal": "medium", "hard": "hard",
           "difficult": "hard", "tough": "hard", "tricky": "hard", "expert": "hard", "challenging": "hard"}
@@ -86,6 +117,11 @@ _AGAIN = re.compile(_LEAD + r"(?:(?:lets\s+)?play (?:it )?again|again|one more(?
                             r"(?:\s+please)?$")
 _YES = re.compile(_LEAD + r"(?:yes|yeah|yep|yup|sure|ok|okay|of course|definitely|lets do it|lets go|why not|"
                           r"absolutely|yes please|you bet|go on then|sure thing)(?:\s+please)?$")
+_WHO_PLAYS = re.compile(_LEAD + r"(?P<who>[a-z ]{2,60}?)\s+(?P<verb>want to|wants to|wanna|would like to|"
+                                 r"are going to|are gonna|are about to)\s+play\s+(?P<rest>.+)$")
+_LOBBY_CUE = re.compile(r"\b(?:with|for)\s+(?:my\s+|the\s+|some\s+|a\s+|our\s+)?(?:friends|family|kids|"
+                        r"whole family|everyone|everybody|guests|group|gang|crew|people|party|bunch of us|all of us|"
+                        r"us all)\b|\b(?:as a (?:family|group|team)|multiplayer|multi player|in teams|together)\b")
 AGAIN_SECONDS = 120.0  # "play again" works this long after a game
 OFFER_SECONDS = 45.0  # "yes" to "Want another round?" works this long
 ENDED_NOTE_SECONDS = 90.0  # the brain hears how the last game ended for this long
@@ -105,42 +141,95 @@ def game_id(name: Any) -> str | None:
     return GAME_ALIASES[m.group(1)] if m else None
 
 
+@dataclass
+class StartRequest:
+    """A start the fast path understood: the game, a topic and difficulty, and for a party game the setup said
+    with it ("with Ali, Sara and Dad, give Sara movies, three rounds") or ``lobby`` ("trivia night", "with the
+    family": ask who's playing first)."""
+
+    game: str
+    topic: str = ""
+    level: str = ""
+    setup: Setup | None = None
+    lobby: bool = False
+
+
 def parse_start(text: Any) -> tuple[str, str, str] | None:
-    """(game, topic, difficulty) when ``text`` clearly asks to start a voice game, else None.
+    """(game, topic, difficulty) when ``text`` clearly asks to start a voice game, else None (see
+    :func:`start_request`, which also has the players)."""
+    req = start_request(text)
+    return (req.game, req.topic, req.level) if req is not None else None
+
+
+def start_request(text: Any) -> StartRequest | None:
+    """What ``text`` asks to start, or None when it doesn't clearly ask for a voice game.
 
     "let's play trivia", "play hard science trivia", "start a quiz about dinosaurs", "quiz me on history",
-    "give me a riddle", "how about twenty questions", "trivia time". Not "play baby shark" or "play a trivia song"."""
+    "give me a riddle", "how about twenty questions", "trivia time", "let's play trivia with Ali, Sara and Dad,
+    give Sara movies", "Ali and Sara want to play two truths and a lie", "trivia night", "let's play categories
+    with the family". Not "play baby shark" or "play a trivia song"."""
     s = answers.normalize(text)
-    if not s or len(s) > 120:
+    if not s or len(s) > 200:
         return None
     m = _QUIZ_ME.match(s)
     if m:
         topic, level = _topic_level(m.group("topic") or "")
-        return "trivia", topic, level
+        return StartRequest("trivia", topic, level)
     if _RIDDLE_ME.match(s):
-        return "riddles", "", ""
-    rest = None
+        return StartRequest("riddles")
+    rest: str | None = None
+    who: list[str] | None = None
     for pattern in (_START, _HOW_ABOUT):
         m = pattern.match(s)
         if m:
             rest = m.group("rest")
             break
     if rest is None:
+        m = _WHO_PLAYS.match(s)  # "Ali and Sara want to play trivia"
+        if m:
+            light = _light(text)
+            cut = light.find(" " + m.group("verb") + " ")
+            who = split_names(light[:cut] if cut > 0 else m.group("who"))
+            rest = m.group("rest") if who else None
+    if rest is None:
         bare = re.sub(r"\s+(?:time|please|now)$", "", re.sub(_LEAD, "", s))
         if bare in GAME_ALIASES:
-            return GAME_ALIASES[bare], "", ""
+            return StartRequest(GAME_ALIASES[bare], lobby=bare in LOBBY_ALIASES)
         return None
     if _NOT_A_GAME.search(rest):
         return None
     m = _ALIAS_RE.search(rest)
     if not m:
         return None
-    game = GAME_ALIASES[m.group(1)]
+    alias = m.group(1)
+    game = GAME_ALIASES[alias]
     before, after = rest[: m.start()].strip(), rest[m.end():].strip()
+    lobby = alias in LOBBY_ALIASES
+    setup: Setup | None = None
+    if game in PARTY_GAMES:
+        before, counted = _counts(before)
+        raw_after = _raw_after(text, alias)
+        cue = _LOBBY_CUE.search(raw_after)
+        if cue:  # "with the family": who's playing comes next
+            lobby = True
+            raw_after = (raw_after[: cue.start()] + " " + raw_after[cue.end():]).strip(" ,")
+            after = answers.normalize(raw_after)
+        if after and not re.match(r"^(?:game\s+)?(?:about|on|in|of)\s+", after):
+            has_topics, has_levels = PARTY_GAMES[game]
+            setup = parse_setup(raw_after, topics=_trivia_topics() if has_topics else None, levels=has_levels)
+            if setup is not None:
+                after = ""
+        if who or counted:
+            setup = setup or Setup()
+            setup.add = [*(who or []), *setup.add]
+            setup.rounds = setup.rounds or counted.get("rounds")
+            setup.total = setup.total or counted.get("total")
     topic_text = ""
     mm = re.match(r"^(?:game\s+)?(?:about|on|with|in|of|for)\s+(?P<t>.+)$", after)
     if mm:
         topic_text = mm.group("t")
+        if game in PARTY_GAMES and len(topic_text.split()) > 4:
+            return None  # a setup it couldn't read: the brain can call start_voice_game with the players
     elif after and not set(after.split()) <= _FILLER_WORDS | set(LEVELS):
         return None  # "play trivia pursuit with dad's friends"... too unsure: let the brain decide
     else:
@@ -149,7 +238,44 @@ def parse_start(text: Any) -> tuple[str, str, str] | None:
     if len(pre) > 2 or any(w in _NOT_TOPIC for w in pre):
         return None  # "do you like trivia?", "have you ever played hangman"
     topic, level = _topic_level(" ".join(pre + topic_text.split()))
-    return game, topic, level
+    if setup is not None:
+        if setup.topics and not topic:
+            topic = " and ".join(setup.topics)[:60]
+        if setup.level and not level:
+            level = {"easier": "easy", "harder": "hard"}.get(setup.level, setup.level)
+        if setup.add:
+            lobby = False  # names said: straight into the game
+    return StartRequest(game, topic, level, setup, lobby)
+
+
+def _light(text: Any) -> str:
+    """Lower case, apostrophes gone, but commas kept: the setup reads them between names."""
+    s = re.sub(r"['\u2019`]", "", str(text or "").lower())
+    return " ".join(re.sub(r"[^a-z0-9,&+\s]", " ", s).split())
+
+
+def _raw_after(text: Any, alias: str) -> str:
+    """The words after the game's name, commas kept ("with Ali, Sara and Dad, give Sara movies")."""
+    light = _light(text)
+    m = re.search(r"\b" + re.escape(alias) + r"\b", light)
+    return light[m.end():].strip(" ,") if m else ""
+
+
+def _counts(before: str) -> tuple[str, dict[str, int]]:
+    """ "3 rounds of" / "ten questions of" before the game's name, taken out of ``before``."""
+    s = answers.words_to_digits(before)
+    m = re.search(r"\b(?P<n>\d{1,2})\s+(?P<w>rounds?|questions?|turns?)(?:\s+of)?\b", s)
+    if not m:
+        return before, {}
+    n = int(m.group("n"))
+    key = "rounds" if m.group("w").startswith(("round", "turn")) else "total"
+    return (s[: m.start()] + s[m.end():]).strip(), ({key: n} if n > 0 else {})
+
+
+def _trivia_topics() -> Any:
+    from littlebot.games.voice.trivia import known_topic  # noqa: PLC0415
+
+    return known_topic
 
 
 def _topic_level(text: str) -> tuple[str, str]:
@@ -164,7 +290,8 @@ def _topic_level(text: str) -> tuple[str, str]:
 
 
 class VoiceGames(Skill):
-    """Trivia, hangman, twenty questions, riddles and would you rather, by voice, with a card on the screen."""
+    """Trivia, the party games, hangman, twenty questions, riddles and would you rather, by voice, with a card on
+    the screen."""
 
     name = "voice_games"
 
@@ -258,7 +385,8 @@ class VoiceGames(Skill):
                 return g
         return None
 
-    def _make(self, gid: str, topic: str, difficulty: str) -> VoiceGame:
+    def _make(self, gid: str, topic: str, difficulty: str, *, setup: Setup | None = None,
+              lobby: bool = False) -> VoiceGame:
         module, cls = GAMES[gid]
         kind = getattr(importlib.import_module(module), cls)
         cfg = self._cfg()
@@ -274,14 +402,26 @@ class VoiceGames(Skill):
             kw["questions"] = getattr(cfg, "would_you_rather_per_round", 5)
         elif gid == "twenty_questions":
             kw["clock"] = self.clock
-        return kind(**kw)
+        if gid in PARTY_GAMES:
+            kw.update(lobby=lobby, default_rounds=getattr(cfg, "party_rounds", 3))
+            if gid == "trivia":
+                kw["steals"] = getattr(cfg, "trivia_steals", True)
+        g = kind(**kw)
+        if setup is not None and gid in PARTY_GAMES:
+            g.apply_setup(setup)  # players, rounds, topics, everyone's own topic and level (its words unsaid)
+        return g
 
-    async def start_game(self, game: str, *, topic: str = "", difficulty: str = "") -> Reply:
-        """Start ``game`` (any name :func:`game_id` knows), ending one already running. Never raises."""
+    async def start_game(self, game: str, *, topic: str = "", difficulty: str = "", setup: Setup | None = None,
+                         lobby: bool = False) -> Reply:
+        """Start ``game`` (any name :func:`game_id` knows), ending one already running. Never raises.
+
+        Party games (:data:`PARTY_GAMES`) take ``setup`` (players, rounds, topics, each player's own) and ``lobby``
+        (ask who's playing first, then "start")."""
         self._remember_loop()
         gid = game_id(game)
         if gid is None:
-            return Reply("I know trivia, hangman, twenty questions, riddles and would you rather. Which one?")
+            return Reply("I know trivia, categories, two truths and a lie, higher or lower, closest wins, hangman, "
+                         "twenty questions, riddles and would you rather. Which one?")
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
@@ -290,7 +430,8 @@ class VoiceGames(Skill):
                 old.finish("stopped")
                 self._ended(old)
             try:
-                g = self._make(gid, str(topic or "")[:60], str(difficulty or "")[:20])
+                g = self._make(gid, str(topic or "")[:60], str(difficulty or "")[:20], setup=setup,
+                               lobby=lobby)
             except Exception:  # noqa: BLE001
                 log.exception("voice games: could not make %s", gid)
                 return Reply("Hmm, that game isn't working right now.")
@@ -317,24 +458,57 @@ class VoiceGames(Skill):
             return None
         self._remember_loop()
         g = self.active
-        want = parse_start(text)
+        want = start_request(text)
         if g is not None:
-            if want is not None and want[0] != g.id:  # "let's play hangman instead"
-                return await self.start_game(want[0], topic=want[1], difficulty=want[2])
-            reply = g.handle(str(text or "")[:300])
+            if want is not None and want.game != g.id:  # "let's play hangman instead"
+                return await self._start(want)
+            if want is not None and getattr(g, "phase", "") == "setup":  # the lobby: "let's play trivia" = go
+                said = g.apply_setup(want.setup) if want.setup is not None else []  # type: ignore[attr-defined]
+                g.starting = True  # type: ignore[attr-defined]
+                reply = Reply(" ".join(said))
+            else:
+                reply = g.handle(str(text or "")[:300])
             if reply is not None:
+                reply = await self._play_if_starting(g, reply)
                 await self._after(g, reply)
             return reply
         if want is not None:
-            game, topic, level = want
-            return await self.start_game(game, topic=topic, difficulty=level)
+            return await self._start(want)
         last, now = self._last, self.now()
         offer, self._offer_until = self._offer_until, -1e9  # only the very next words can answer the offer
         if last is not None and now - self._last_end <= AGAIN_SECONDS:
             s = answers.normalize(text)
             if _AGAIN.match(s) or (now <= offer and _YES.match(s)):
-                return await self.start_game(last.id, topic=last.topic, difficulty=last.difficulty)
+                return await self.play_again(last)
         return None
+
+    async def _start(self, want: StartRequest) -> Reply:
+        return await self.start_game(want.game, topic=want.topic, difficulty=want.level, setup=want.setup,
+                                     lobby=want.lobby)
+
+    async def play_again(self, last: VoiceGame) -> Reply:
+        """The same game again: the same players, rounds, topics and everyone's own topic and level."""
+        level = getattr(last, "level", "") if getattr(last, "level", "") in ("easy", "medium", "hard") else ""
+        players = list(getattr(last, "players", None) or [])
+        if not players:
+            return await self.start_game(last.id, topic=last.topic, difficulty=level or last.difficulty)
+        setup = Setup(add=[p.name for p in players],
+                      rounds=last.rounds if getattr(last, "rounds_said", False) else None)  # type: ignore[attr-defined]
+        if last.id == "trivia":
+            setup.topics = list(getattr(last, "topics", []) or [])
+        for p in players:
+            opts = {k: v for k, v in (("topics", list(p.topics)), ("level", p.level)) if v}
+            if opts:
+                setup.per_player[p.name] = opts
+        return await self.start_game(last.id, topic=last.topic, difficulty=level or last.difficulty, setup=setup)
+
+    async def _play_if_starting(self, g: VoiceGame, reply: Reply) -> Reply:
+        """The lobby heard "start": the game proper begins (trivia may wait a moment for fresh questions)."""
+        if not getattr(g, "starting", False):
+            return reply
+        first = await g.play()  # type: ignore[attr-defined]
+        say = f"{reply.say} {first.say}".strip()
+        return Reply(say, done=first.done, card=first.card, sound=first.sound or reply.sound)
 
     async def _after(self, g: VoiceGame, reply: Reply) -> None:
         if g.over:
@@ -356,11 +530,13 @@ class VoiceGames(Skill):
         if screens is None:
             return
         cur = getattr(screens, "current", None)
-        if cur is not None and getattr(cur, "session", None) == g.session and not getattr(cur, "done", False):
+        spec = dict(g.view or g.card_spec())
+        if cur is not None and getattr(cur, "session", None) == g.session and not getattr(cur, "done", False) \
+                and getattr(cur, "kind", spec.get("card")) == spec.get("card"):
             return
         if g.over and cur is None:
             return  # the game ended with its card already gone: don't bring it back just to say goodbye
-        await self.show(dict(g.view or g.card_spec()))
+        await self.show(spec)
 
     # ------------------------------------------------------------ taps (display thread -> the loop)
     def _tap_soon(self, session: str, index: int) -> None:
@@ -385,6 +561,7 @@ class VoiceGames(Skill):
             return
         if reply is None:
             return
+        reply = await self._play_if_starting(g, reply)
         await self._after(g, reply)
         self._sound(reply.sound)
         self.announce(reply.say, kind="game", card=reply.card)
@@ -407,19 +584,44 @@ class VoiceGames(Skill):
         games = list(GAMES)
         return [
             tool("start_voice_game",
-                 "Start a voice game with a card on the screen: trivia (a quiz with options A-D; topic: general, "
-                 "science, history, geography, sports, movies, music, food, Canada, tech, or any topic; difficulty "
-                 "easy, medium or hard), hangman (guess the word), twenty_questions (you think of something, they "
-                 "ask yes/no questions), riddles, or would_you_rather. The result has the exact words to say.",
+                 "Start a voice game with a card on the screen: trivia (a quiz with options A-D; topics like "
+                 "general, history, geography, science, space, nature, movies, tv, music, sports, food, "
+                 "literature, art, tech, pop culture, nostalgia, mythology, words, brands, cars, holidays, Canada, "
+                 "or any topic; difficulty easy, medium or hard), categories (name something in a category "
+                 "starting with a letter), two_truths (two truths and a lie: spot the lie), higher_lower (higher "
+                 "or lower), closest_wins (guess a number, closest wins), hangman, twenty_questions, riddles, or "
+                 "would_you_rather. Trivia, categories, two_truths, higher_lower and closest_wins are party games: "
+                 "pass the players' names to take turns with scores, rounds, and for trivia each player's own "
+                 "topics and difficulty; setup=true asks who's playing first. The result has the exact words to "
+                 "say.",
                  {"game": {"type": "string", "enum": games},
                   "topic": {**STR, "description": "Trivia topic or hangman category, optional ('science', "
                                                   "'dinosaurs', 'animals')."},
-                  "difficulty": {"type": "string", "enum": ["easy", "medium", "hard"]}},
+                  "difficulty": {"type": "string", "enum": ["easy", "medium", "hard"]},
+                  "players": {"type": "array", "items": STR, "maxItems": 8,
+                              "description": "Party games: the players' names, in turn order ('me' is whoever "
+                                             "is talking)."},
+                  "rounds": {"type": "integer", "minimum": 1, "maximum": 10,
+                             "description": "Party games: rounds (each player has one turn a round)."},
+                  "topics": {"type": "array", "items": STR, "maxItems": 6,
+                             "description": "Trivia: several topics for the whole game."},
+                  "player_settings": {"type": "array", "maxItems": 8,
+                                      "description": "Trivia: a player's own topics and difficulty.",
+                                      "items": {"type": "object", "additionalProperties": False,
+                                                "properties": {"name": STR, "topics": {"type": "array",
+                                                                                       "items": STR},
+                                                               "difficulty": {"type": "string",
+                                                                              "enum": ["easy", "medium", "hard"]}},
+                                                "required": ["name"]}},
+                  "setup": {"type": "boolean", "description": "Party games: ask who's playing (and topics, "
+                                                              "rounds) before starting."}},
                  ("game",)),
             tool("game_answer",
                  "Pass what the user said as their move in the running voice game: an answer (a letter A-D or the "
-                 "option in trivia), a letter or word in hangman, a riddle answer, a would-you-rather pick, or a "
-                 "twenty-questions question or guess. The result says exactly what to say.",
+                 "option in trivia), a letter or word in hangman, a riddle answer, a would-you-rather pick, a "
+                 "twenty-questions question or guess, a word for categories, a guess (higher, lower, a number, "
+                 "the lie), or a setup change (\"add Mom\", \"give Sara movies\", \"start\"). The result says "
+                 "exactly what to say.",
                  {"answer": {**STR, "description": "The user's words, as they said them."}}, ("answer",)),
             tool("game_hint", "A hint in the running voice game (trivia: fifty-fifty; hangman: a letter)."),
             tool("game_skip", "Skip the current question, word or riddle in the running voice game (it reveals the "
@@ -435,12 +637,14 @@ class VoiceGames(Skill):
         if tool_name == "start_voice_game":
             gid = game_id(args.get("game"))
             if gid is None:
-                return err("unknown game: use trivia, hangman, twenty_questions, riddles or would_you_rather")
+                return err("unknown game: use " + ", ".join(GAMES))
             topic = _text_arg(args.get("topic"), 60)
             level = _text_arg(args.get("difficulty"), 12).lower()
             if level and level not in ("easy", "medium", "hard"):
                 level = LEVELS.get(level, "")
-            reply = await self.start_game(gid, topic=topic, difficulty=level)
+            setup = _tool_setup(args) if gid in PARTY_GAMES else None
+            lobby = gid in PARTY_GAMES and args.get("setup") is True
+            reply = await self.start_game(gid, topic=topic, difficulty=level, setup=setup, lobby=lobby)
             return self._said(reply)
         if tool_name == "game_scores":
             raw = args.get("game")
@@ -468,10 +672,16 @@ class VoiceGames(Skill):
                 return result
             reply = g.handle(text)
             if reply is None:
+                if getattr(g, "phase", "") == "setup":
+                    return err(f"{g.title} is being set up: ask who's playing, or say start")
                 return err(f"that isn't a move in {g.title}: {_nudge(g.id)}")
+            reply = await self._play_if_starting(g, reply)
             await self._after(g, reply)
             return self._said(reply)
-        if tool_name == "game_hint":
+        if getattr(g, "phase", "") == "setup" and tool_name in ("game_hint", "game_skip"):
+            reply = g.handle("hint" if tool_name == "game_hint" else "skip") or Reply(g.repeat())
+            reply = await self._play_if_starting(g, reply)
+        elif tool_name == "game_hint":
             reply = g.hint()
         elif tool_name == "game_skip":
             reply = g.skip()
@@ -489,13 +699,18 @@ class VoiceGames(Skill):
     # ------------------------------------------------------------ for the brain
     def prompt_note(self) -> str:
         return (
-            "Voice games: trivia (topics: general, science, history, geography, sports, movies, music, food, Canada, "
-            "tech, or any topic; easy, medium or hard), hangman, twenty questions, riddles and would you rather. "
+            "Voice games: trivia (22 topics like history, science, movies, music, sports, pop culture, "
+            "nostalgia, or any topic; easy, medium or hard), the party games categories, two truths and a lie, "
+            "higher or lower and closest wins, plus hangman, twenty questions, riddles and would you rather. "
+            "Trivia and the party games take named players in turns with scores and rounds (\"trivia with Ali, "
+            "Sara and Dad, give Sara movies\", \"trivia night\" asks who's playing first). "
             "When the user wants to play (\"let's play trivia\", \"quiz me on history\", \"give me a riddle\"), "
             "call start_voice_game and say exactly the words it returns. While a game is on, its answers are usually "
             "judged before you hear them; if one reaches you, pass it to game_answer and say exactly what it returns. "
             "Use game_hint, game_skip or stop_voice_game when they ask for a hint, to skip or to stop, and "
-            "game_scores for \"what's my high score\". Keep game chat short and upbeat.")
+            "game_scores for \"what's my high score\". During a game you are the game show host: warm, quick and a "
+            "little theatrical, calling players by name, cheering right answers, teasing gently on wrong ones, "
+            "building suspense for the winner. Keep game chat to a line or two.")
 
     def context_note(self) -> str:
         g = self.active
@@ -518,6 +733,41 @@ def _text_arg(value: Any, limit: int) -> str:
     return " ".join(str(value).split())[:limit]
 
 
+def _tool_setup(args: dict[str, Any]) -> Setup | None:
+    """A party game's setup from start_voice_game's arguments (players, rounds, topics, player_settings)."""
+    setup = Setup()
+    players = args.get("players")
+    if isinstance(players, list):
+        setup.add = [n for n in (_text_arg(p, 20) for p in players[:8]) if n]
+    rounds = args.get("rounds")
+    if isinstance(rounds, int) and not isinstance(rounds, bool) and rounds > 0:
+        setup.rounds = min(rounds, 10)
+    topics = args.get("topics")
+    if isinstance(topics, list):
+        setup.topics = [t for t in (_text_arg(x, 40) for x in topics[:6]) if t]
+    per = args.get("player_settings")
+    for item in per[:8] if isinstance(per, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = _text_arg(item.get("name"), 20)
+        if not name:
+            continue
+        opts: dict[str, Any] = {}
+        its = item.get("topics")
+        if isinstance(its, list):
+            opts["topics"] = [t for t in (_text_arg(x, 40) for x in its[:4]) if t]
+        elif isinstance(its, str) and its.strip():
+            opts["topics"] = [_text_arg(its, 40)]
+        lvl = _text_arg(item.get("difficulty"), 12).lower()
+        if lvl in ("easy", "medium", "hard"):
+            opts["level"] = lvl
+        if opts.get("topics") or opts.get("level"):
+            setup.per_player[name] = opts
+            if name.lower() not in {a.lower() for a in setup.add}:
+                setup.add.append(name)
+    return None if setup.empty() else setup
+
+
 def _is_20q_move(g: VoiceGame, text: str) -> bool:
     """Twenty questions' tool path takes questions and guesses; commands (hint, stop) go through handle()."""
     from littlebot.games.voice.base import command  # noqa: PLC0415
@@ -532,7 +782,12 @@ def _nudge(gid: str) -> str:
         "riddles": "ask them for their answer, or offer a hint",
         "would_you_rather": "ask which of the two they'd pick",
         "twenty_questions": "answer it yourself if it's a yes/no question",
+        "categories": "ask for something in the category starting with the letter (or say hint, skip or stop)",
+        "two_truths": "ask which statement is the lie: one, two or three",
+        "higher_lower": "ask them to say higher or lower",
+        "closest_wins": "ask for their number guess",
     }.get(gid, "steer them back to the game")
 
 
-__all__ = ["GAMES", "GAME_ALIASES", "VoiceGames", "game_id", "parse_start"]
+__all__ = ["GAMES", "GAME_ALIASES", "PARTY_GAMES", "StartRequest", "VoiceGames", "game_id", "parse_start",
+           "start_request"]

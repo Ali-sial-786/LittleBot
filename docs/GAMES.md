@@ -171,46 +171,109 @@ well inside the 33 ms of a 30 fps frame. Colour Burst spends a few ms generating
 
 # Voice games (for grown-ups and the family)
 
-Played by talking, with a card on the screen: **Trivia**, **Hangman**, **Twenty Questions**, **Riddles** and
-**Would You Rather** (`littlebot/games/voice`). Say "let's play trivia", "quiz me on history", "play hard
-science trivia", "let's play hangman with animals", "give me a riddle", "how about twenty questions" or "let's
-play would you rather". "Hint", "skip" / "I give up", "repeat", "what's my score" and "stop the game" work in
-every game; "play again" (or "yes" to "Want another round?") starts another. "What's my high score in
+Played by talking, with a card on the screen (`littlebot/games/voice`):
+
+* **Trivia**, alone or as **Trivia Night** with named players;
+* four party games for a room of people: **Categories**, **Two Truths and a Lie**, **Higher or Lower** and
+  **Closest Wins**;
+* **Hangman**, **Twenty Questions**, **Riddles** and **Would You Rather**.
+
+"Hint", "skip" / "I give up", "repeat", "what's my score" and "stop the game" work in every game. "Play again" (or
+"yes" to "Want another round?") starts another, with the same players and settings. "What's my high score in
 trivia?" reads the scores. The toddler touch games above are separate and unchanged.
 
 | Game | id | How it plays |
 |---|---|---|
-| Trivia | `trivia` | `voice_games.trivia_questions` (10) questions, A to D, read out briefly; instant right/wrong with the answer and a one-line fun fact. 10 points a right answer, +5 from the third in a row, half after a fifty-fifty hint. Topics: general, science, history, geography, sports, movies, music, food, Canada, tech, or any topic when the text model writes the questions; easy / medium / hard. |
+| Trivia | `trivia` | Alone: `voice_games.trivia_questions` (10) questions, A to D. With players: everyone takes turns for `voice_games.party_rounds` (3) rounds. Instant right/wrong with the answer and a one-line fun fact. 10 points a right answer, +5 from the third in a row, half after a fifty-fifty hint. A missed question can be **stolen** by the next player for 5 points. 22 topics (below) or any topic when the text model writes the questions; easy / medium / hard, for the game or per player. |
+| Categories | `categories` | "A fruit beginning with P!" Name something that fits: 10 points for one on LittleBot's list, 5 for a word it doesn't know that starts with the letter ("I'll allow it!"). Two tries; a wrong letter, a word from another category ("potato is a vegetable, not a fruit") or one already said is caught. Easy, medium or hard letters. |
+| Two Truths and a Lie | `two_truths` | Three statements, two true: say "one", "B" or "the second one" (or tap). 10 points for spotting the lie; a hint crosses out one truth (half points). |
+| Higher or Lower | `higher_lower` | A chain from one deck (planets' sizes, years, heights, speeds...): "Earth is 12,700 km across. Saturn: bigger or smaller?" Say higher / lower (or the deck's words: "older", "taller") or tap. 10 points a right call. |
+| Closest Wins | `closest_wins` | "How many keys are on a piano?" With players everyone guesses in turn, then the reveal: the closest gets 10, spot on 20, ties share. Alone: 20 for spot on, 10 within 5%, 5 within 20%. Numbers are read forgivingly ("1.5 million", "nineteen sixty nine", "5k"). |
 | Hangman | `hangman` | Five words a round, six lives each; the card shows the blanks, the letters tried and the hearts. "E", "is there an S", "T as in Tom", or the whole word. |
 | Twenty Questions | `twenty_questions` | LittleBot thinks of an animal, food, thing, vehicle or something in nature; you ask yes/no questions (the AI answers them honestly, it knows the secret), guesses are judged on the robot. Fewer questions, higher score. |
 | Riddles | `riddles` | Five riddles; any short answer is a guess; a hint comes by itself after two misses, the answer after three. |
 | Would You Rather | `would_you_rather` | Five pairs; LittleBot reacts with its own pick and the household tally ("most people here pick flying, 3 to 1"). Tap a side or say it. No score. |
 
+## Party play: players, rounds, topics
+
+Trivia and the four party games take named players. A **round** is everyone having one turn. The host calls the
+next player by name, reads the scores at the end of each round ("End of round 1! Sara 20, Ali 10. Final round!")
+and crowns the winner ("And the winner is... Sara, with 40 points!", or a tie). With one player or none the game
+plays as before. The setup is read on the robot (`littlebot/games/voice/party.py`, no model wait). Three ways in:
+
+1. **With the start**:
+   * "let's play trivia with Ali, Sara and Dad";
+   * "Ali and Sara want to play two truths and a lie";
+   * "let's play trivia with Ali and Sara, give Sara movies, Ali gets easy questions, 2 rounds";
+   * "can we play trivia with Ali, Sara and Dad, categories are science and history";
+   * "let's play 3 rounds of trivia", "let's play trivia, hard".
+2. **In a lobby** first: "trivia night" (also "quiz night", "family trivia"), or "let's play categories with the
+   family / with friends". LittleBot asks who's playing; then say any of:
+   * players: "Ali, Sara and Mom", "add Grandpa", "me and my dad", "Dad's out";
+   * length: "three rounds", "ten questions", "a short game";
+   * difficulty: "hard", "make it easier";
+   * topics for everyone: "categories are science and history", "let's do movies, music and sports";
+   * per player: "give Sara movies and Dad sports", "Sara gets easy movies", "hard questions for Ali",
+     "Sara wants dinosaurs";
+   * then "start" (or "let's go", "that's everyone"). "Just start" with nobody named plays alone.
+3. **During the game**: "give Sara history", "Mom wants to play", "remove Ali", "make it harder".
+
+**Trivia topics** (22): general, history, geography, science, space, nature, movies, TV, music, sports, food,
+literature, art, tech, pop culture, nostalgia (80s, 90s & 2000s), mythology, words, brands, cars, holidays,
+Canada. Many other names map onto them ("films", "planets", "animals", "the 90s", "books"). Any other topic
+("dinosaurs", "Taylor Swift") is written by the text model. Offline it falls back to the nearest category or a
+mix and says so ("I don't have dinosaur questions handy, so let's do a mix!").
+
+**The host.** In a game LittleBot sounds like a game show host: the tool results and the fast-path replies carry
+the host's lines, and the AI's prompt note tells it to stay warm, quick and a little theatrical, call players by
+name, cheer right answers and keep it to a line or two. Its usual persona isn't changed.
+
+### Phrases to try
+
+* "Let's play trivia" (alone, ten questions) / "quiz me on space" / "play hard history trivia"
+* "Trivia night" → "Ali, Sara and Dad" → "give Sara movies, Dad gets easy questions" → "two rounds" → "start"
+* "Let's play trivia with Mom and Dad, categories are music and food, 3 rounds, hard"
+* "Let's play categories with Ali and Sara" → "parrot" → "hint" → "skip"
+* "Me and Dad want to play two truths and a lie" → "the second one"
+* "Let's play higher or lower" → "higher" / "smaller"
+* "Let's play closest wins with Ali and Sara" → "about 300" → "1.5 million"
+* "What's the score", "play again", "stop the game"
+
 **Fast.** The new voice pipeline gives the person's words to the running game first
 (`VoiceGames.handle_utterance`): "B", "Paris" or "is there an E" are judged on the robot and the reply is spoken
 straight away, with no model call. Only words that aren't a move ("this one's hard!") go to the AI, which sees the
 game in its context. GPT-Live plays through the tools instead (`start_voice_game`, `game_answer`, `game_hint`,
-`game_skip`, `stop_voice_game`, `game_scores`), whose results carry the exact words to say. Answers are matched
-forgivingly (`answers.py`): "bee", "option b", "the second one", "two", "jupitor", "da vinci", "nineteen
-sixty nine".
+`game_skip`, `stop_voice_game`, `game_scores`), whose results carry the exact words to say. `start_voice_game`
+also takes `players`, `rounds`, `topics`, `player_settings` (a name with topics and a difficulty) and `setup`
+(the lobby first). Answers are matched forgivingly (`answers.py`): "bee", "option b", "the second one", "two",
+"jupitor", "da vinci", "nineteen sixty nine".
 
 **Questions.** With `voice_games.use_model_questions` on, Claude set up and the cloud allowed, Trivia asks the text
-model for the whole round in one structured call (6 s at most; a built-in topic starts with a bank question and
-switches to the model's as they arrive). Otherwise, and whenever the model fails, the offline bank
-(`assets/games/trivia.json`, 113 checked questions) is used. Recently asked questions, words, riddles and
-pairs are remembered so a new round doesn't repeat them.
+model for questions in one structured call per topic and level (6 s at most; a built-in topic starts with a bank
+question and switches to the model's as they arrive). Otherwise, and whenever the model fails, the offline banks
+are used: `assets/games/trivia.json` (212 questions, at least 8 per category), `categories.json`,
+`two_truths.json`, `higher_lower.json` and `closest.json`. Recently asked items are remembered so a new round
+doesn't repeat them. All content is clean, family-friendly.
 
-**Scores** live in the robot's database (`voice_game_scores`: game, score, out_of, best_streak, played_at;
-`voice_game_seen`; `voice_game_votes`). Nothing said is stored.
+**Scores** live in the robot's database (`voice_game_scores`: game, score, out_of, best_streak, detail,
+played_at; `voice_game_seen`; `voice_game_votes`). A party game records the top score with the players' scores and
+the winner ("Your best trivia: 40 points, by Sara"). Nothing said is stored.
 
 **Settings** (`voice_games:` in config): `enabled`, `trivia_questions`, `use_model_questions`, `hangman_words`,
-`riddles_per_round`, `would_you_rather_per_round`, `sounds`.
+`riddles_per_round`, `would_you_rather_per_round`, `party_rounds` (3), `trivia_steals` (true), `sounds`.
 
-**Cards** (internal, never offered to the AI): `quiz` (the question and four tappable tiles, green / red on an
-answer), `word_game` (blanks, letters tried, hearts) and `game_board` (riddles, would you rather, twenty questions),
-in a night-time game-show look (navy, cyan, white). They follow the live game; a tap answers and the reply is
-spoken through `assistant.announce`.
+**Cards** (internal, never offered to the AI), in a night-time game-show look (navy, cyan, white):
+
+* `quiz`: the question and four tappable tiles, green / red on an answer. With players it adds a scores strip
+  and "Sara's turn" / "Ali steals!" in the title.
+* `party`: the lobby (players, with their own topic and level, and the settings), the party games' play view (a
+  big letter or the options to tap), and the final ranking.
+* `word_game`: blanks, letters tried, hearts.
+* `game_board`: riddles, would you rather, twenty questions.
+
+They follow the live game; a tap answers and the reply is spoken through `assistant.announce`.
 
 Adding a voice game: subclass `littlebot.games.voice.base.VoiceGame` (`_begin`, `move`, `hint`, `skip`,
-`describe`, `card_spec`), add it to `GAMES` in `littlebot/games/voice/skill.py`, and test it with
-`tests/games/voice_game_helpers.py`.
+`describe`, `card_spec`), or `littlebot.games.voice.party.PartyGame` for named players (`_begin_play`, and
+`player_for` / `round_banner` / `final_words` for the host). Add it to `GAMES` (and `PARTY_GAMES`) in
+`littlebot/games/voice/skill.py`, and test it with `tests/games/voice_game_helpers.py`.

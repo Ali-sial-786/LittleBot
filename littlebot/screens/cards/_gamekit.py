@@ -1,4 +1,4 @@
-"""Shared look and plumbing for the voice games' cards (quiz, word_game, game_board).
+"""Shared look and plumbing for the voice games' cards (quiz, word_game, game_board, party).
 
 The look is a game show at night: a deep navy background with a few faint stars, LittleBot's cyan as the accent,
 white text, and four candy colours for the option letters. Laid out for the 1024x600 canvas like the other cards:
@@ -327,6 +327,40 @@ def scoreboard(surf: pygame.Surface, t: float, start: float, big: str, label: st
         y += img.get_height() + gap
 
 
+def player_pills(surf: pygame.Surface, rect: pygame.Rect, players: Sequence[dict[str, Any]], *,
+                 size: int = SMALL_PX + 2) -> None:
+    """The players' scores as pills centred in ``rect`` ("Sara  30", a note after it), the one whose turn it is in
+    gold. When they don't all fit, the current player and the first ones that do."""
+    rows = [p for p in players if isinstance(p, dict)][:8]
+    if not rows:
+        return
+    pills = []
+    for p in rows:
+        label = f"{p.get('name', '')}  {kit.as_int(p.get('score'))}"
+        if p.get("note"):
+            label += f"  ·  {p['note']}"
+        cur = bool(p.get("current"))
+        pills.append(art.pill(label, size, OUTLINE if cur else INK, GOLD if cur else PANEL, pad=(18, 8),
+                              border=art.lighten(GOLD, 0.3) if cur else BORDER))
+    gap = 12
+    total = sum(p.get_width() for p in pills) + gap * (len(pills) - 1)
+    if total > rect.w:
+        keep = [i for i, p in enumerate(rows) if p.get("current")]
+        chosen: list[int] = []
+        width = 0
+        for i in keep + [i for i in range(len(pills)) if i not in keep]:
+            w = pills[i].get_width() + (gap if chosen else 0)
+            if width + w <= rect.w:
+                chosen.append(i)
+                width += w
+        pills = [pills[i] for i in sorted(chosen)]
+        total = width
+    x = rect.centerx - total // 2
+    for img in pills:
+        surf.blit(img, img.get_rect(midleft=(x, rect.centery)))
+        x += img.get_width() + gap
+
+
 class GameCard(Card):
     """A card that follows a live voice game (see the module docstring)."""
 
@@ -393,7 +427,8 @@ class GameCard(Card):
             if v != self._version:
                 self._version = v
                 view = getattr(g, "view", None)
-                if isinstance(view, dict) and view:
+                # a view for another card (a game's lobby or final ranking on the party card) waits for that card
+                if isinstance(view, dict) and view and view.get("card", self.kind) == self.kind:
                     self._set_view(dict(view))
         if self.over_at is not None and not self.flashing and self.t - self.over_at > OVER_LINGER_S:
             self.done = True
@@ -460,4 +495,4 @@ __all__ = ["AREA", "BAD", "BAD_BOX", "BG_BOTTOM", "BG_TOP", "BIG_PX", "BODY_PX",
            "GAP", "GOLD", "GOOD", "GOOD_BOX", "GameCard", "HEADER", "HEART_PX", "INK", "INK_SOFT", "LETTER_COLORS",
            "OUTLINE", "PANEL", "PANEL_HI", "PLAY_AGAIN", "REVEAL_S", "TOP", "background", "block_h", "blit_text_in",
            "box", "build_for", "chip", "chips_right", "common_sizes", "find_game", "fitted", "heart", "letter_badge",
-           "mark", "progress", "pulse", "scoreboard", "stars", "stat_tile", "text", "tile_row", "title"]
+           "mark", "player_pills", "progress", "pulse", "scoreboard", "stars", "stat_tile", "text", "tile_row", "title"]

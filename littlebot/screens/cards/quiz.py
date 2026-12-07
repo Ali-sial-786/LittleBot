@@ -10,9 +10,14 @@ progress, a pip per question, under it; the answers as a 2 x 2 grid of big tiles
 one text size), a tick on the right one and a cross on a wrong pick; the streak, the question number and the points
 as chips beside the title; at the end stars, the score big, the points and the best streak.
 
+With named players (Trivia Night) the title says whose turn it is ("Sara's turn · Movies", or "Ali steals!" when a
+missed question passes to the next player), the chip shows the round, and the players' scores run along a strip
+between the question and the tiles, the current player in gold (the tiles are then about 94 px tall). The lobby and
+the final ranking are the party card's (littlebot/screens/cards/party.py).
+
 Spec (JSON): question, options [4], number, total, score, right, streak, category, removed [indexes],
 reveal {id, question, options, chosen, answer, right} | null, over, final {right, total, points, streak},
-session (the game's), title.
+session (the game's), title; with players: players [{name, score, current}], turn, steal, round [n, of].
 """
 
 from __future__ import annotations
@@ -48,10 +53,26 @@ SAMPLES = [
     {"card": "quiz", "title": "Trivia", "category": "History", "number": 10, "total": 10, "score": 85, "right": 7,
      "streak": 0, "question": "", "options": [], "over": True,
      "final": {"right": 7, "total": 10, "points": 85, "streak": 4}},
+    {"card": "quiz", "title": "Trivia Night", "category": "Movies", "number": 4, "total": 9, "score": 20,
+     "question": "In Finding Nemo, what kind of fish is Nemo?",
+     "options": ["A goldfish", "A clownfish", "A pufferfish", "An angelfish"], "removed": [], "reveal": None,
+     "over": False, "players": [{"name": "Ali", "score": 20}, {"name": "Sara", "score": 10},
+                                {"name": "Dad", "score": 5}],
+     "turn": "Sara", "round": [2, 3]},
 ]
 
 
-def tile_rect(i: int) -> pygame.Rect:
+# With players: a shorter question box, the scores' strip under it, shorter tiles.
+Q_RECT_PARTY = pygame.Rect(gk.AREA.x, gk.AREA.y, gk.AREA.w, 170)
+STRIP_H = 48
+STRIP_RECT = pygame.Rect(gk.AREA.x, Q_RECT_PARTY.bottom + gk.GAP // 2, gk.AREA.w, STRIP_H)
+TILE_H_PARTY = (gk.AREA.bottom - STRIP_RECT.bottom - 2 * gk.GAP) // 2
+ROWS_PARTY = (STRIP_RECT.bottom + gk.GAP, STRIP_RECT.bottom + 2 * gk.GAP + TILE_H_PARTY)
+
+
+def tile_rect(i: int, party: bool = False) -> pygame.Rect:
+    if party:
+        return pygame.Rect(COLS[i % 2], ROWS_PARTY[i // 2], TILE_W, TILE_H_PARTY)
     return pygame.Rect(COLS[i % 2], ROWS[i // 2], TILE_W, TILE_H)
 
 
@@ -75,8 +96,9 @@ class QuizCard(gk.GameCard):
     def tap(self, x: float, y: float) -> bool:
         options = self.view.get("options") or []
         removed = set(self.view.get("removed") or [])
+        party = bool(self.view.get("players"))
         for i in range(min(4, len(options))):
-            if i not in removed and tile_rect(i).inflate(gk.GAP, gk.GAP).collidepoint(x, y):
+            if i not in removed and tile_rect(i, party).inflate(gk.GAP, gk.GAP).collidepoint(x, y):
                 return self.press(i)
         return False
 
@@ -96,14 +118,20 @@ class QuizCard(gk.GameCard):
             f = v.get("final") or {}
             return f"Trivia over: {f.get('right', 0)} of {f.get('total', 0)} right, {f.get('points', 0)} points"
         opts = "; ".join(f"{LETTERS[i]}) {o}" for i, o in enumerate(v.get("options") or []))
-        return f"Trivia question {v.get('number')} of {v.get('total')}: {v.get('question', '')} {opts}".strip()
+        turn = f" ({v['turn']}'s turn)" if v.get("turn") else ""
+        return f"Trivia question {v.get('number')} of {v.get('total')}{turn}: {v.get('question', '')} {opts}".strip()
 
     # ------------------------------------------------------------ frames
     def draw(self, surf: pygame.Surface) -> None:
         gk.background(surf)
         v = self.view
         chips = []
-        if not v.get("over") or self.flashing:
+        party = bool(v.get("players"))
+        rnd = v.get("round") if isinstance(v.get("round"), list) and len(v["round"]) == 2 else None
+        if party and not v.get("over"):
+            chips.append(gk.chip(f"Round {kit.as_int(rnd[0])} / {kit.as_int(rnd[1])}" if rnd else
+                                 f"{v.get('number', 0)} / {v.get('total', 0)}"))
+        elif not v.get("over") or self.flashing:
             number = (self.flash or {}).get("id") if self.flashing else v.get("number", 0)  # the answered one
             if int(v.get("streak") or 0) >= 2 and not v.get("over"):
                 chips.append(gk.chip(f"x{int(v['streak'])}", fg=gk.GOOD))
@@ -111,7 +139,15 @@ class QuizCard(gk.GameCard):
             chips.append(gk.chip(f"{v.get('score', 0)} pts", fg=gk.GOLD))
         left = gk.chips_right(surf, chips) if chips else None
         cat = str(v.get("category") or "")
-        gk.title(surf, [f"Trivia · {cat}", cat] if cat and cat != "Mixed" else "Trivia", right=left)
+        who = str(v.get("steal") or v.get("turn") or "")
+        if party and who and not self.flashing:
+            if v.get("steal"):
+                head = "You steal!" if who == "You" else f"{who} steals!"
+            else:
+                head = "Your turn" if who == "You" else f"{who}'s turn"
+            gk.title(surf, [f"{head} · {cat}", head] if cat else head, right=left)
+        else:
+            gk.title(surf, [f"Trivia · {cat}", cat] if cat and cat != "Mixed" else "Trivia", right=left)
         if self.flashing and self.flash:
             f = self.flash
             self._question(surf, str(f.get("question") or ""), list(f.get("options") or []), reveal=f)
@@ -123,9 +159,10 @@ class QuizCard(gk.GameCard):
 
     def _question(self, surf: pygame.Surface, question: str, options: list[str], reveal: dict[str, Any] | None) -> None:
         v = self.view
+        party = bool(v.get("players"))
         intro = kit.appear(self.t, self.changed_at, 0.35) if reveal is None else 1.0
         dy = int((1 - art.ease_out_cubic(intro)) * 18)
-        q = Q_RECT.move(0, dy)
+        q = (Q_RECT_PARTY if party else Q_RECT).move(0, dy)
         border: Any = gk.BORDER
         if reveal is not None:
             border = art.lighten(gk.GOOD if reveal.get("right") else gk.BAD, 0.25)
@@ -135,6 +172,8 @@ class QuizCard(gk.GameCard):
         inner.h -= PROGRESS_H + 12
         gk.blit_text_in(surf, question, inner, Q_SIZES, Q_LINES)
         total = kit.as_int(v.get("total"))
+        if party:
+            gk.player_pills(surf, STRIP_RECT, v.get("players") or [])
         if total > 1:  # the round so far: a pip per question, the one being played gold
             number = kit.as_int(reveal.get("id") if reveal is not None else v.get("number"), 1)
             done = number if reveal is not None else number - 1
@@ -142,9 +181,10 @@ class QuizCard(gk.GameCard):
             surf.blit(strip, (inner.x, bar_y))
         removed = set(v.get("removed") or []) if reveal is None else set()
         tick_w = gk.mark(True).get_width() + 12 if reveal is not None else 0  # room for a tick or a cross
-        sizes = gk.common_sizes(options[:4], OPT_SIZES, [text_area(tile_rect(i), tick_w) for i in range(4)], OPT_LINES)
+        sizes = gk.common_sizes(options[:4], OPT_SIZES, [text_area(tile_rect(i, party), tick_w) for i in range(4)],
+                                OPT_LINES)
         for i, opt in enumerate(options[:4]):
-            r = tile_rect(i).move(0, dy)
+            r = tile_rect(i, party).move(0, dy)
             fill, edge, alpha, width = gk.PANEL, gk.BORDER, 1.0, 3
             tick: pygame.Surface | None = None
             if reveal is not None:

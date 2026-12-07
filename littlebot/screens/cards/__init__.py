@@ -13,7 +13,7 @@ log = logging.getLogger("littlebot.screens")
 _MODULES = ("weather", "clock", "timer", "maths", "definition", "explain", "recipe", "facts", "games",
             # the rethink's cards (a module not written yet is skipped)
             "lists", "reminders", "calendar", "briefing", "home", "glance", "note", "music", "quiz", "word_game",
-            "game_board",
+            "game_board", "party",
             # the traffic skill's own card (littlebot/skills/traffic.py): never offered to the director
             "traffic",
             # LittleBot's own photos and videos (littlebot/capture): never offered to the director

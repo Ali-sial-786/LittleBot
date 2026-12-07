@@ -58,7 +58,8 @@ _POLITE = r"(?:(?:please|ok|okay|um+|uh+|hmm+|so|well|hey|littlebot|little bot|c
           r"just|actually|now)\s+)*"
 _TAIL = r"(?:\s+(?:please|now|then|thanks|thank you|littlebot|little bot|for now|for today|i think))*"
 _GAME_NOUN = r"(?:game|games|playing|trivia|quiz|hangman|riddles?|round|questions|twenty questions|20 questions|" \
-             r"would you rather|this|it|that)"
+             r"would you rather|categories|two truths(?: and a lie)?|higher or lower|closest wins|trivia night|" \
+             r"this|it|that)"
 COMMANDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("stop", re.compile(
         rf"^{_POLITE}(?:(?:stop|end|quit|finish|exit|cancel|leave|close)\s+(?:the\s+|this\s+|our\s+|my\s+)?{_GAME_NOUN}"
