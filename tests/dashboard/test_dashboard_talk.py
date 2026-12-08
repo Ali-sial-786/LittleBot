@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import wave
 
@@ -75,7 +76,7 @@ async def test_a_spoken_message_is_heard_and_answered(dctx, authed):
     assert r.status_code == 200, r.text
     assert r.json()["heard"] == "what time is it" and r.json()["reply"] == "It's 3 o'clock."
     assert asked == [("what time is it", True)]
-    assert stt.streams[0].fed >= 16000 + 16000  # the recording and a second of quiet after it
+    assert stt.streams[0].fed >= 16000 + 8000  # the recording and half a second of quiet after it
 
     stt.text = ""
     r = await authed.post("/api/assistant/talk", content=wav(), headers={"Content-Type": "audio/wav"})
@@ -139,3 +140,27 @@ async def test_talk_streams_the_answer_sentence_by_sentence_with_its_sound(dctx,
     assert [e["sentence"] for e in events if "sentence" in e] == ["One.", "Two."]
     assert len([e for e in events if "audio" in e]) == 2
     assert events[-1]["done"] is True and events[-1]["reply"] == "One. Two."
+
+
+async def test_a_dashboard_answer_without_a_card_gets_the_backup_card(dctx):
+    from types import SimpleNamespace
+
+    from test_dashboard_assistant import _install
+
+    svc = _install(dctx)
+    screens = SimpleNamespace(current=None, describe=lambda: "")
+    box = SimpleNamespace(failed=[])
+    asked = []
+
+    async def card_after(question, answer, toolbox, *, showing="", still=lambda: True):
+        asked.append((question, answer, still()))
+        return "showing: facts"
+
+    svc.brain.card_after = card_after
+    plain = {"reply": "Genghis Khan...", "tools": [], "error": None, "provider": "claude"}
+    assert svc._wants_backup_card(plain, box, screens, None)
+    assert not svc._wants_backup_card({**plain, "tools": ["show_on_screen"]}, box, screens, None)  # it made its own
+    assert not svc._wants_backup_card({**plain, "provider": "intent"}, box, screens, None)  # "volume 40"
+    assert not svc._wants_backup_card(plain, box, SimpleNamespace(current=object()), None)  # a card came up meanwhile
+    await svc._backup_card("compare Genghis Khan and Alexander the Great", "Genghis Khan...", box, screens, None)
+    assert asked == [("compare Genghis Khan and Alexander the Great", "Genghis Khan...", True)]

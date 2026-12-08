@@ -130,6 +130,9 @@ async def talk(request: Request, speak: bool = Query(False), stream: bool = Quer
     samples = pcm[: TALK_MAX_SECONDS * wake_clips.RATE].astype("float32") / 32768.0
     if len(samples) < wake_clips.RATE // 4:
         raise HTTPException(status_code=422, detail="That was too short: talk a little longer.")
+    import time  # noqa: PLC0415
+
+    t_stt = time.monotonic()
     try:
         heard = await svc.transcribe_clip(samples)
     except SpeechError as e:
@@ -138,16 +141,17 @@ async def talk(request: Request, speak: bool = Query(False), stream: bool = Quer
                             "(its speech-to-text isn't working). Type it instead.") from None
     if not heard.strip():
         return {"heard": "", "reply": "", "tools": [], "error": "nothing_heard"}
-    log.info("dashboard: talked through the phone (%.1f s, %d words)", len(samples) / wake_clips.RATE,
-             len(heard.split()))
+    heard_ms = int((time.monotonic() - t_stt) * 1000)
+    log.info("dashboard: talked through the phone (%.1f s, %d words; into words in %d ms)",
+             len(samples) / wake_clips.RATE, len(heard.split()), heard_ms)
     if not stream:
         res = await svc.handle_text(heard, speak=speak, source="dashboard")
         return scrub({**res, "heard": heard})
-    return StreamingResponse(_talk_events(svc, heard, speak=speak, voice=voice), media_type="application/x-ndjson",
+    return StreamingResponse(_talk_events(svc, heard, speak=speak, voice=voice, heard_ms=heard_ms), media_type="application/x-ndjson",
                              headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
 
 
-async def _talk_events(svc: Any, heard: str, *, speak: bool, voice: bool) -> Any:
+async def _talk_events(svc: Any, heard: str, *, speak: bool, voice: bool, heard_ms: int = 0) -> Any:
     """One JSON object a line, as things are ready: ``{"heard"}``, then ``{"sentence"}`` for each sentence of the
     answer, ``{"audio"}`` (that sentence in LittleBot's voice, when ``voice``: a base64 WAV) and at last
     ``{"done": true, reply, tools, ...}``. The phone shows and plays the first sentence while the rest is written."""
@@ -156,7 +160,11 @@ async def _talk_events(svc: Any, heard: str, *, speak: bool, voice: bool) -> Any
     def line(obj: dict[str, Any]) -> bytes:
         return (json.dumps(scrub(obj)) + "\n").encode()
 
+    import time  # noqa: PLC0415
+
     yield line({"heard": heard})
+    t0 = time.monotonic()
+    first: dict[str, int] = {}  # ms from the words being known to the first sentence and its sound
     out: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
     to_say: asyncio.Queue[str | None] = asyncio.Queue()
 
@@ -189,8 +197,12 @@ async def _talk_events(svc: Any, heard: str, *, speak: bool, voice: bool) -> Any
         while True:
             kind, value = await out.get()
             if kind == "done":
-                yield line({**value, "done": True, "heard": heard})
+                log.info("dashboard: talk answered (into words %d ms, first sentence +%s ms, its sound +%s ms)",
+                         heard_ms, first.get("sentence", "-"), first.get("audio", "-"))
+                yield line({**value, "done": True, "heard": heard, "heard_ms": heard_ms,
+                            "first_ms": first.get("sentence"), "sound_ms": first.get("audio")})
                 return
+            first.setdefault(kind, int((time.monotonic() - t0) * 1000))
             yield line({kind: value})
     finally:
         for t in (brain, voices):

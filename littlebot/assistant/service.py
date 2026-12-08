@@ -574,14 +574,21 @@ class AssistantService(Service):
         problems: list[str] = []
         ended = asyncio.Event()
 
+        state = {"open": False, "last": 0.0}  # a turn the recogniser is in the middle of; its last sign of life
+
         def on_event(event: Any) -> None:
+            state["last"] = time.monotonic()
             if event.kind == "end_of_turn":
                 if event.text.strip():
                     heard.append(event.text.strip())
+                state["open"] = False
                 ended.set()
             elif event.kind == "error":
                 problems.append(event.detail or "server_error")
+                state["open"] = False
                 ended.set()
+            elif event.kind in ("start_of_turn", "partial", "turn_resumed"):
+                state["open"] = True
 
         audio = np.asarray(samples, dtype=np.float32).reshape(-1)
         stream = await stt.open(on_event)
@@ -589,14 +596,22 @@ class AssistantService(Service):
             step = 1600  # 100 ms
             for i in range(0, len(audio), step):
                 await stream.feed(audio[i:i + step])
-            for _ in range(10):  # a second of quiet: the end of the turn
+            for _ in range(5):  # half a second of quiet: the end of the turn
                 await stream.feed(np.zeros(step, dtype=np.float32))
-            ended.clear()
             await stream.finish()
-            with contextlib.suppress(asyncio.TimeoutError):
-                # words already in (a provider that ends turns itself): only a short wait for any more
-                await asyncio.wait_for(ended.wait(), timeout=2.0 if heard else wait_s)
-            await asyncio.sleep(0.2)
+            # Done when the words are in and the recogniser has been quiet for a moment (it may end a turn at a
+            # pause and still be on the rest); nothing at all after a while: nothing was said.
+            t_end = time.monotonic()
+            state["last"] = max(state["last"], t_end)
+            while time.monotonic() - t_end < wait_s:
+                quiet = time.monotonic() - state["last"]
+                if problems and not state["open"]:
+                    break
+                if heard and not state["open"] and quiet >= 0.3:
+                    break
+                if not heard and not state["open"] and time.monotonic() - t_end >= 2.5:
+                    break
+                await asyncio.sleep(0.03)
         finally:
             with contextlib.suppress(Exception):
                 await stream.aclose()
@@ -612,9 +627,17 @@ class AssistantService(Service):
         ready (the dashboard's talk shows and plays the first one while the rest is written)."""
 
         def tell(sentence: str) -> None:
-            if on_sentence is not None and sentence:
+            if not sentence:
+                return
+            if on_sentence is not None:
                 with contextlib.suppress(Exception):
                     on_sentence(sentence)
+            told.append(sentence)
+            if to_say is not None:
+                to_say.put_nowait(sentence)
+
+        told: list[str] = []
+        to_say: asyncio.Queue[str | None] | None = None
 
         text = " ".join(str(text or "").split())[:2000]
         if not text:
@@ -627,6 +650,16 @@ class AssistantService(Service):
         from littlebot.chatgpt.tools import RobotToolbox  # noqa: PLC0415
 
         box = RobotToolbox(self.ctx, mode="chat", defer=False)
+        screens = getattr(self.ctx, "screens", None)
+        card_before = getattr(screens, "current", None)
+        aloud = speak and self._session is None
+        to_say = asyncio.Queue() if aloud else None
+        if to_say is not None:  # LittleBot says each sentence as it is ready, one after another
+            async def say_all(q: asyncio.Queue[str | None] = to_say) -> None:
+                while (sentence := await q.get()) is not None:
+                    await self.speak(sentence)
+
+            self._background(say_all())
         t0 = self.now()
         hit = intents.match(text)
         done: list[str] = []
@@ -651,9 +684,44 @@ class AssistantService(Service):
                    "model": res.model, "ms": int((self.now() - t0) * 1000), "silent": res.silent}
         if reply:
             self.history.add(text, reply, done)
-        if speak and reply and self._session is None:
-            self._background(self.speak(reply))
+        if to_say is not None:
+            if reply and not told:
+                to_say.put_nowait(reply)
+            to_say.put_nowait(None)
+        if reply and self._wants_backup_card(out, box, screens, card_before):
+            self._background(self._backup_card(text, reply, box, screens, card_before))
         return out
+
+    def _wants_backup_card(self, out: dict[str, Any], box: Any, screens: Any, card_before: Any) -> bool:
+        """An answer given from the dashboard while no card went up: the voice sessions' backup card (session.py's
+        ``_card_missing``), so the screen shows the comparison / the facts here too."""
+        if screens is None or not getattr(self.cfg, "card_backup", False) or not hasattr(self.brain, "card_after"):
+            return False
+        if out.get("error") or out.get("silent") or out.get("provider") == "intent":
+            return False
+        from littlebot.assistant.agent import QUIET_TOOLS  # noqa: PLC0415
+
+        tools = set(out.get("tools") or [])
+        if "change_card" in tools and "change_card" in (getattr(box, "failed", None) or ()):
+            tools.discard("change_card")
+        return (not tools & (QUIET_TOOLS | {"change_card", "show_on_screen", "end_conversation"})
+                and getattr(screens, "current", None) is card_before)
+
+    async def _backup_card(self, question: str, answer: str, box: Any, screens: Any, card_before: Any) -> None:
+        showing = ""
+        if card_before is not None:
+            with contextlib.suppress(Exception):
+                showing = str(screens.describe() or "")
+        try:
+            shown = await self.brain.card_after(question, answer, box, showing=showing,
+                                                still=lambda: getattr(screens, "current", None) is card_before)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the answer was given all the same
+            log.warning("assistant: the backup card for a dashboard answer failed", exc_info=True)
+            return
+        if shown:
+            log.info("assistant: a backup card for a dashboard answer: %s", shown.split(":")[0])
 
     # ------------------------------------------------------------ speaking outside a session
     async def speak(self, text: str) -> bool:

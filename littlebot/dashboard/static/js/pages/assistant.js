@@ -234,7 +234,7 @@ export default {
     // back to listening when the answer is over. Stop (or two minutes of quiet) ends it. Browsers only give a
     // page the microphone on a secure address (https or this computer itself); on plain http the phone's own
     // recorder opens instead (a file picker that records).
-    const QUIET_MS = 900; // this long quiet after speech: the turn is over
+    const QUIET_MS = 700; // this long quiet after speech: the turn is over
     const RESTART_MS = 6000; // nothing said for this long: the recording starts afresh (no long silences sent)
     const GIVE_UP_MS = 120000; // nothing said for this long: the conversation ends
     const micLive = !!(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
@@ -370,7 +370,8 @@ export default {
         if (ev.no_audio) { spokenHere = true; builtInSay(ev.no_audio); }
         if (ev.done) {
           reply = ev.silent ? '' : (ev.reply || said);
-          const meta = [ev.model || ev.provider, ev.ms != null ? `${(ev.ms / 1000).toFixed(1)} s` : '', (ev.tools || []).length ? `tools: ${ev.tools.join(', ')}` : ''].filter(Boolean).join(' · ');
+          const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
+          const meta = [ev.model || ev.provider, ev.heard_ms != null ? `heard in ${secs(ev.heard_ms)}` : '', ev.first_ms != null ? `first words +${secs(ev.first_ms)}` : '', ev.sound_ms != null ? `sound +${secs(ev.sound_ms)}` : '', ev.ms != null ? `all ${secs(ev.ms)}` : '', (ev.tools || []).length ? `tools: ${ev.tools.join(', ')}` : ''].filter(Boolean).join(' · ');
           if (answer) { answer.remove(); answer = null; }
           bubble('robot', reply || '(no answer)', meta);
           if (phoneSpeaks() && reply && !spokenHere) phoneSay(reply);
