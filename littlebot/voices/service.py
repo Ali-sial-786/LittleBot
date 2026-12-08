@@ -248,7 +248,13 @@ class VoiceRecognition(Service):
             self._package = (sherpa_installed(), now)
         if not self._package[0]:
             return "no_package"
-        if not self.model_path().is_file():
+        # Looked at every 10 s, not at every call: the voice chat asks 50 times a second (session._pump), and with
+        # the disk busy (Chromium starting for a call) each look at the file took so long that the microphone ran
+        # ahead of it and the whole main loop stood still for over a minute (the robot, 2026-12-08).
+        seen = getattr(self, "_model_seen", None)
+        if seen is None or now - seen[1] > 10.0:
+            seen = self._model_seen = (self.model_path().is_file(), now)
+        if not seen[0]:
             return "no_model"
         return None
 

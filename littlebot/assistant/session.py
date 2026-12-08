@@ -517,6 +517,9 @@ class VoiceSession:
                 self._floor_turn_end()
             if len(y):
                 await self._to_stt(y)
+            # Always a turn for everything else: with frames already waiting (the Pi busy, this loop behind) nothing
+            # above waits, and the main loop stood still for as long as the microphone stayed ahead.
+            await asyncio.sleep(0)
 
     async def _to_stt(self, y: np.ndarray) -> None:
         """The microphone (16 kHz) into speech-to-text. While it can't take it (still opening, what was said with

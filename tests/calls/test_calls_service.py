@@ -4,6 +4,8 @@ fails, the camera lent and given back, and every reason it shuts down."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -635,3 +637,19 @@ async def test_leftover_chromium_is_found_and_killed(make_env: Any, tmp_path: An
     assert env.calls._leftovers() == [111]
     assert env.calls._kill_leftovers("in a test") == 1
     assert killed == [111] and env.calls._leftovers() == []
+
+
+async def test_the_start_finishes_when_the_one_who_asked_is_cancelled(env: Any) -> None:
+    """The voice's turn that asked for the call is cancelled (they talked over it): the start used to stop halfway,
+    with Chromium on "Opening WhatsApp…" and nothing watching it (the robot, 2026-12-08)."""
+    asker = asyncio.ensure_future(env.open())
+    await asyncio.sleep(0)
+    asker.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await asker
+    for _ in range(200):
+        if _navigations(env):
+            break
+        await asyncio.sleep(0.01)
+    assert _navigations(env) == ["https://web.whatsapp.com/"]
+    assert env.calls.active and env.last(OPENED) is not None

@@ -254,6 +254,7 @@ class CallsService(Service):
         self._profile_dir = Path(profile_dir)
         self._lock = threading.RLock()
         self._open_lock = asyncio.Lock()
+        self._starts: set[asyncio.Task[Any]] = set()  # the starts under way (each survives its asker)
         self._session: _Session | None = None
         self._ids = 0
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -404,11 +405,26 @@ class CallsService(Service):
         why = self.check(source, kind=kind if who is not None else None)
         if why is not None:
             return self._fail(why, log_it=why != "child")
+        # In a task of its own: the voice's turn that asked for the call is cancelled when they talk over it or it
+        # ends, and that used to stop the start halfway: Chromium up on "Opening WhatsApp…", nothing watching it,
+        # nothing in the log, for good (the robot, 2026-12-08). Now the start finishes whatever happens to the asker.
+        task = asyncio.get_running_loop().create_task(self._open_locked(source, who, kind, answer))
+        self._starts.add(task)
+        task.add_done_callback(self._starts.discard)
+        return await asyncio.shield(task)
+
+    async def _open_locked(self, source: str, who: tuple[str, str] | None, kind: str, answer: bool
+                           ) -> dict[str, Any]:
         async with self._open_lock:
             s = self._session
             if s is not None and not s.ended:
                 return self._ask_again(s, who, kind, answer, source)
-            return await self._launch(source, who, kind, answer)
+            try:
+                return await self._launch(source, who, kind, answer)
+            except Exception:  # noqa: BLE001 - never a window left on the screen with nobody watching it
+                log.exception("calls: opening WhatsApp failed")
+                self.close_soon("failed to start")
+                return self._fail("failed")
 
     def _ask_again(self, s: _Session, who: tuple[str, str] | None, kind: str, answer: bool, source: str
                    ) -> dict[str, Any]:
