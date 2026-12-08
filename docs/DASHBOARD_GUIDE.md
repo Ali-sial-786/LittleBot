@@ -149,9 +149,10 @@ The **Audio & devices** page also has a **Watch live** button.
 
 ## Talk to LittleBot from your phone
 
-On the **Assistant** page, "Ask LittleBot" has a **Talk** button beside Send: tap it, say what you want, tap
-**Stop**. The recording goes to LittleBot (it is never kept), which turns it into words with its usual
-speech-to-text and answers like a typed message; what it understood shows as your message.
+On the **Assistant** page, "Ask LittleBot" has a **Talk** button beside Send: tap it once and just talk. Each
+time you stop talking (0.9 s of quiet), what you said goes to LittleBot (never kept), which turns it into words
+with its usual speech-to-text and answers sentence by sentence; the phone listens again when the answer is over.
+**Stop**, or two minutes with nobody speaking, ends it.
 
 **Spoken answer** (under the box) chooses who says the answer: LittleBot, this phone, both, or nobody (text only).
 The phone uses its own built-in voice, so it sounds different from LittleBot.

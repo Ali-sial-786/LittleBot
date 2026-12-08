@@ -605,9 +605,17 @@ class AssistantService(Service):
         return " ".join(heard)
 
     # ------------------------------------------------------------ typed chat
-    async def handle_text(self, text: str, *, speak: bool = False, source: str = "dashboard") -> dict[str, Any]:
+    async def handle_text(self, text: str, *, speak: bool = False, source: str = "dashboard",
+                          on_sentence: Callable[[str], Any] | None = None) -> dict[str, Any]:
         """The brain for typed words (the dashboard): ``{reply, tools, error, provider, model, ms}``. ``speak``: also
-        said aloud (when no voice session is on)."""
+        said aloud (when no voice session is on). ``on_sentence``: each sentence of the answer as soon as it is
+        ready (the dashboard's talk shows and plays the first one while the rest is written)."""
+
+        def tell(sentence: str) -> None:
+            if on_sentence is not None and sentence:
+                with contextlib.suppress(Exception):
+                    on_sentence(sentence)
+
         text = " ".join(str(text or "").split())[:2000]
         if not text:
             return {"reply": "", "tools": [], "error": "empty"}
@@ -624,12 +632,13 @@ class AssistantService(Service):
         done: list[str] = []
         if hit is not None and hit.name in ("volume", "time"):
             reply = await intents.run(hit, box, self.ctx)
+            tell(reply)
             out = {"reply": reply, "tools": list(box.calls), "error": None, "provider": "intent", "model": "",
                    "ms": int((self.now() - t0) * 1000)}
         else:
             said: list[str] = []
             res = await self.brain.respond(text, history=self.history.messages(), toolbox=box,
-                                           on_sentence=lambda s: said.append(s.text),
+                                           on_sentence=lambda s: (said.append(s.text), tell(s.text)),
                                            extra=[self.history.done_note()])
             reply = " ".join(said)
             done = list(getattr(res, "done", None) or [])
@@ -637,6 +646,7 @@ class AssistantService(Service):
                 from littlebot.assistant.session import SORRY, SORRY_DEFAULT  # noqa: PLC0415
 
                 reply = SORRY.get(res.error, SORRY_DEFAULT)
+                tell(reply)
             out = {"reply": reply, "tools": list(res.tools), "error": res.error, "provider": res.provider,
                    "model": res.model, "ms": int((self.now() - t0) * 1000), "silent": res.silent}
         if reply:

@@ -106,3 +106,36 @@ async def test_an_answer_in_littlebots_voice_for_the_phone(dctx, authed):
         assert w.getframerate() == 24000 and w.getnframes() == 2400 and w.getnchannels() == 1
     dctx.privacy.set(cloud_enabled=False)
     assert (await authed.post("/api/assistant/voice", json={"text": "hi"})).status_code == 403
+
+
+async def test_talk_streams_the_answer_sentence_by_sentence_with_its_sound(dctx, authed):
+    import json
+
+    from test_dashboard_assistant import _install
+
+    svc = _install(dctx)
+    dctx.privacy.set(cloud_enabled=True)
+    svc._stt_factory = lambda: STT("tell me two things")
+
+    class TTS:
+        sample_rate = 24000
+
+        async def stream(self, text):
+            yield np.full(240, 0.25, dtype=np.float32)
+
+    svc._tts = TTS()
+
+    async def handle_text(text, *, speak=False, source="dashboard", on_sentence=None):
+        on_sentence("One.")
+        on_sentence("Two.")
+        return {"reply": "One. Two.", "tools": [], "error": None}
+
+    svc.handle_text = handle_text
+    r = await authed.post("/api/assistant/talk?stream=true&voice=true", content=wav(),
+                          headers={"Content-Type": "audio/wav"})
+    assert r.status_code == 200, r.text
+    events = [json.loads(x) for x in r.text.splitlines()]
+    assert events[0] == {"heard": "tell me two things"}
+    assert [e["sentence"] for e in events if "sentence" in e] == ["One.", "Two."]
+    assert len([e for e in events if "audio" in e]) == 2
+    assert events[-1]["done"] is True and events[-1]["reply"] == "One. Two."

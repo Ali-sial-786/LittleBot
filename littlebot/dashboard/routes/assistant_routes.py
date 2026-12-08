@@ -11,6 +11,7 @@ import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import Field, field_validator
 
 from littlebot.dashboard.deps import DashState, get_dash, log
@@ -102,7 +103,8 @@ async def chat(body: ChatBody, dash: DashState = Depends(get_dash)) -> dict[str,
 
 
 @router.post("/talk")
-async def talk(request: Request, speak: bool = Query(False), dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+async def talk(request: Request, speak: bool = Query(False), stream: bool = Query(False),
+               voice: bool = Query(False), dash: DashState = Depends(get_dash)) -> Any:
     """Talk to LittleBot through the phone: the request body is one recording from the dashboard's microphone
     button (webm, m4a, wav ...). It is turned into words on the robot's usual speech-to-text and answered like a
     typed message: ``heard`` is what LittleBot understood. ``speak``: LittleBot also says the answer. The recording
@@ -138,8 +140,72 @@ async def talk(request: Request, speak: bool = Query(False), dash: DashState = D
         return {"heard": "", "reply": "", "tools": [], "error": "nothing_heard"}
     log.info("dashboard: talked through the phone (%.1f s, %d words)", len(samples) / wake_clips.RATE,
              len(heard.split()))
-    res = await svc.handle_text(heard, speak=speak, source="dashboard")
-    return scrub({**res, "heard": heard})
+    if not stream:
+        res = await svc.handle_text(heard, speak=speak, source="dashboard")
+        return scrub({**res, "heard": heard})
+    return StreamingResponse(_talk_events(svc, heard, speak=speak, voice=voice), media_type="application/x-ndjson",
+                             headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
+
+
+async def _talk_events(svc: Any, heard: str, *, speak: bool, voice: bool) -> Any:
+    """One JSON object a line, as things are ready: ``{"heard"}``, then ``{"sentence"}`` for each sentence of the
+    answer, ``{"audio"}`` (that sentence in LittleBot's voice, when ``voice``: a base64 WAV) and at last
+    ``{"done": true, reply, tools, ...}``. The phone shows and plays the first sentence while the rest is written."""
+    import json  # noqa: PLC0415
+
+    def line(obj: dict[str, Any]) -> bytes:
+        return (json.dumps(scrub(obj)) + "\n").encode()
+
+    yield line({"heard": heard})
+    out: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+    to_say: asyncio.Queue[str | None] = asyncio.Queue()
+
+    def on_sentence(text: str) -> None:
+        out.put_nowait(("sentence", text))
+        if voice:
+            to_say.put_nowait(text)
+
+    async def speaker() -> None:  # one sentence after another, in order
+        while (text := await to_say.get()) is not None:
+            try:
+                out.put_nowait(("audio", await _voice_wav(svc, text)))
+            except Exception as e:  # noqa: BLE001 - the phone uses its own voice for that sentence
+                log.info("dashboard: talk: voice for the phone failed (%s)", getattr(e, "kind", type(e).__name__))
+                out.put_nowait(("no_audio", text))
+
+    async def think() -> None:
+        try:
+            res = await svc.handle_text(heard, speak=speak, source="dashboard", on_sentence=on_sentence)
+        except Exception:  # noqa: BLE001
+            log.exception("dashboard: talk failed")
+            res = {"reply": "", "tools": [], "error": "failed"}
+        to_say.put_nowait(None)
+        await voices
+        out.put_nowait(("done", res))
+
+    voices = asyncio.ensure_future(speaker())
+    brain = asyncio.ensure_future(think())
+    try:
+        while True:
+            kind, value = await out.get()
+            if kind == "done":
+                yield line({**value, "done": True, "heard": heard})
+                return
+            yield line({kind: value})
+    finally:
+        for t in (brain, voices):
+            if not t.done():
+                t.cancel()
+
+
+async def _voice_wav(svc: Any, text: str) -> str:
+    import numpy as np  # noqa: PLC0415
+
+    tts = svc.tts()
+    chunks = [np.asarray(c, dtype=np.float32) async for c in tts.stream(text)]
+    if not chunks:
+        raise RuntimeError("no sound")
+    return _wav_base64(np.concatenate(chunks), int(getattr(tts, "sample_rate", 48000)))
 
 
 class VoiceBody(Body):

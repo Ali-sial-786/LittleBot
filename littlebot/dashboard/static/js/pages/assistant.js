@@ -3,7 +3,7 @@
 // from), and what its skills hold right now (lists, reminders, memories, games ...). The AI cards (what the AI may
 // know, the ChatGPT account, GPT-Live and the wake word, camera looks, the decider) come from ai_panel.js.
 
-import { get, post, upload } from '../api.js';
+import { get, post, upload, uploadStream } from '../api.js';
 import { append, banner, button, clear, h, icon, pageHead, setText, switchRow, toast } from '../ui.js';
 import { aiPanel } from './ai_panel.js';
 import { androidPanel } from './android_panel.js';
@@ -171,13 +171,38 @@ function builtInSay(text) {
     setTimeout(() => { try { synth.resume(); synth.speak(new SpeechSynthesisUtterance(text)); } catch { /* no voice */ } }, 150);
   } catch { /* no voice */ }
 }
+// Sounds for this phone, one after another (an answer comes sentence by sentence). `onIdle` runs when the last
+// one has finished.
+const sounds = [];
+let sounding = false;
+let onSoundsIdle = null;
+function playNext() {
+  const src = sounds.shift();
+  if (!src) { sounding = false; if (onSoundsIdle) onSoundsIdle(); return; }
+  sounding = true;
+  try {
+    if (!player) player = new Audio();
+    player.onended = playNext;
+    player.onerror = playNext;
+    player.src = src;
+    const p = player.play();
+    if (p && p.catch) p.catch(() => playNext());
+  } catch { playNext(); }
+}
+function queueSound(base64, type) {
+  sounds.push(`data:${type || 'audio/wav'};base64,${base64}`);
+  if (!sounding) playNext();
+}
+function stopSounds() {
+  sounds.length = 0;
+  sounding = false;
+  try { if (player) { player.onended = null; player.onerror = null; player.pause(); } } catch { /* nothing playing */ }
+}
 async function phoneSay(text) {
   if (!text) return;
   try {
     const res = await post('/assistant/voice', { text: text.slice(0, 1500) }, { timeout: 30000 });
-    if (!player) player = new Audio();
-    player.src = `data:${res.type || 'audio/wav'};base64,${res.audio}`;
-    await player.play();
+    queueSound(res.audio, res.type);
   } catch {
     builtInSay(text);
   }
@@ -204,107 +229,165 @@ export default {
     const robotSpeaks = () => answer === 'robot' || answer === 'both';
     const phoneSpeaks = () => answer === 'phone' || answer === 'both';
 
-    // The microphone button: tap, talk, tap again. The recording goes to LittleBot, which turns it into words
-    // and answers like a typed message. Browsers only give a page the microphone on a secure address (https or
-    // this computer itself); on plain http the phone's own recorder opens instead (a file picker that records).
+    // Talk: one tap starts a conversation through this phone's microphone. Each time you stop talking, what you
+    // said goes to LittleBot (which turns it into words and answers, sentence by sentence), and the phone goes
+    // back to listening when the answer is over. Stop (or two minutes of quiet) ends it. Browsers only give a
+    // page the microphone on a secure address (https or this computer itself); on plain http the phone's own
+    // recorder opens instead (a file picker that records).
+    const QUIET_MS = 900; // this long quiet after speech: the turn is over
+    const RESTART_MS = 6000; // nothing said for this long: the recording starts afresh (no long silences sent)
+    const GIVE_UP_MS = 120000; // nothing said for this long: the conversation ends
     const micLive = !!(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
     const fileIn = h('input', { type: 'file', accept: 'audio/*', capture: 'microphone', hidden: true });
     fileIn.addEventListener('change', () => { const f = fileIn.files && fileIn.files[0]; fileIn.value = ''; if (f) talk(f); });
     const micBtn = button('Talk', { iconName: 'mic', ariaLabel: 'Talk to LittleBot', onClick: () => toggleMic() });
-    const micHelp = h('p', { class: 'muted small', text: micLive ? 'Talk: tap and speak. It sends by itself when you stop talking (or tap Stop).' : 'Talk: your phone’s recorder opens; record what you want to say and pick it. (Or use the microphone key on your phone’s keyboard to dictate into the box.)' });
+    const micHelp = h('p', { class: 'muted small', text: micLive ? 'Talk: tap once and just talk. It answers each time you stop, and keeps listening until you tap Stop.' : 'Talk: your phone’s recorder opens; record what you want to say and pick it. (Or use the microphone key on your phone’s keyboard to dictate into the box.)' });
+    let convo = null; // the open conversation: { stream, actx, watch, rec, state: 'listening' | 'answering' }
 
-    function showMic(on) {
+    function showMic(on, note) {
       micBtn.classList.toggle('danger', on);
       const label = micBtn.querySelector('span:last-child');
       if (label) setText(label, on ? 'Stop' : 'Talk');
       micBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      micBtn.dataset.state = on ? (note || 'listening') : 'off';
+    }
+
+    function endConvo() {
+      const c = convo;
+      convo = null;
+      recorder = null;
+      if (c) {
+        if (c.watch) clearInterval(c.watch);
+        try { if (c.rec && c.rec.state !== 'inactive') { c.rec.ondataavailable = null; c.rec.onstop = null; c.rec.stop(); } } catch { /* already stopped */ }
+        if (c.actx) c.actx.close().catch(() => {});
+        c.stream.getTracks().forEach((t) => t.stop());
+      }
+      onSoundsIdle = null;
+      stopSounds();
+      showMic(false);
     }
 
     async function toggleMic() {
+      if (!micLive) { if (!busy) { if (phoneSpeaks()) unlockPhoneVoice(); fileIn.click(); } return; }
+      if (convo) { endConvo(); return; }
       if (busy) return;
       if (phoneSpeaks()) unlockPhoneVoice(); // phones only let a page play sound after a tap: this is the tap
-      if (!micLive) { fileIn.click(); return; }
-      if (recorder) { recorder.stop(); return; }
       let stream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       } catch {
         toast('The microphone isn’t allowed for this page: allow it in your browser, or type instead.', 'error');
         return;
       }
-      const chunks = [];
-      const rec = new MediaRecorder(stream);
-      recorder = rec;
-      const limit = setTimeout(() => { if (recorder === rec) rec.stop(); }, 55000);
-      // It sends by itself once you stop talking: the loudness is watched ten times a second. After speech, 1.5 s
-      // of quiet ends the recording; no speech at all for 8 s ends it too, and then nothing is sent.
-      let spoke = false;
-      let discard = false;
-      let watch = null;
-      let actx = null;
+      const c = { stream, actx: null, watch: null, rec: null, state: 'listening', spoke: false, quietSince: Date.now(), startedAt: Date.now(), lastHeard: Date.now() };
+      convo = c;
+      let an = null;
+      let buf = null;
       try {
-        actx = new (window.AudioContext || window.webkitAudioContext)();
-        const an = actx.createAnalyser();
+        c.actx = new (window.AudioContext || window.webkitAudioContext)();
+        an = c.actx.createAnalyser();
         an.fftSize = 1024;
-        actx.createMediaStreamSource(stream).connect(an);
-        const buf = new Float32Array(an.fftSize);
-        const t0 = Date.now();
-        let floor = null; // the room's own noise, from the quietest moments
-        let quietSince = Date.now();
-        watch = setInterval(() => {
+        c.actx.createMediaStreamSource(stream).connect(an);
+        buf = new Float32Array(an.fftSize);
+      } catch { an = null; }
+      let floor = null; // the room's own noise, from the quietest moments
+      if (an) {
+        c.watch = setInterval(() => {
+          if (convo !== c || c.state !== 'listening' || !c.rec) return;
           an.getFloatTimeDomainData(buf);
           let sum = 0;
           for (let i = 0; i < buf.length; i += 1) sum += buf[i] * buf[i];
           const rms = Math.sqrt(sum / buf.length);
           floor = floor === null ? rms : Math.min(floor * 1.05 + 0.0002, Math.max(rms, 0.0005));
           const now = Date.now();
-          if (rms > Math.max(0.015, floor * 3)) { spoke = true; quietSince = now; }
-          if (recorder !== rec) return;
-          if (spoke && now - quietSince > 1500) rec.stop();
-          else if (!spoke && now - t0 > 8000) { discard = true; rec.stop(); }
-        }, 100);
-      } catch { /* no loudness meter on this browser: Stop ends it */ }
-      rec.addEventListener('dataavailable', (e) => { if (e.data && e.data.size) chunks.push(e.data); });
-      rec.addEventListener('stop', () => {
-        clearTimeout(limit);
-        if (watch) clearInterval(watch);
-        if (actx) actx.close().catch(() => {});
-        stream.getTracks().forEach((t) => t.stop());
-        recorder = null;
-        showMic(false);
-        if (discard) toast('I didn’t hear you. Tap Talk and try again, a little closer to the phone.', 'error');
-        else if (chunks.length) talk(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }));
-      });
-      rec.start();
-      showMic(true);
+          if (rms > Math.max(0.015, floor * 3)) { c.spoke = true; c.quietSince = now; c.lastHeard = now; }
+          if (c.spoke && now - c.quietSince > QUIET_MS) sendTurn(c);
+          else if (!c.spoke && now - c.lastHeard > GIVE_UP_MS) { endConvo(); toast('Talk stopped: nobody spoke for a while.'); }
+          else if (!c.spoke && now - c.startedAt > RESTART_MS) listen(c);
+        }, 80);
+      }
+      listen(c);
     }
 
+    // A fresh recording for the next thing said.
+    function listen(c) {
+      if (convo !== c) return;
+      try { if (c.rec && c.rec.state !== 'inactive') { c.rec.ondataavailable = null; c.rec.onstop = null; c.rec.stop(); } } catch { /* already stopped */ }
+      const rec = new MediaRecorder(c.stream);
+      c.rec = rec;
+      recorder = rec;
+      c.chunks = [];
+      c.spoke = false;
+      c.startedAt = Date.now();
+      c.quietSince = Date.now();
+      c.state = 'listening';
+      const chunks = c.chunks;
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      rec.start();
+      showMic(true, 'listening');
+    }
+
+    // The turn is over: send it, and listen again once the answer has been given.
+    function sendTurn(c) {
+      if (convo !== c || c.state !== 'listening') return;
+      c.state = 'answering';
+      showMic(true, 'answering');
+      const rec = c.rec;
+      const chunks = c.chunks;
+      rec.onstop = async () => {
+        if (convo !== c) return;
+        const reply = chunks.length ? await talk(new Blob(chunks, { type: rec.mimeType || 'audio/webm' })) : null;
+        if (convo !== c) return;
+        const again = () => { onSoundsIdle = null; if (convo === c) { c.lastHeard = Date.now(); listen(c); } };
+        if (phoneSpeaks() && (sounding || sounds.length)) onSoundsIdle = again; // after the phone has said it
+        else if (robotSpeaks() && reply) setTimeout(again, Math.min(20000, 600 + reply.split(/\s+/).length * 330)); // about as long as LittleBot takes to say it
+        else again();
+      };
+      try { rec.stop(); } catch { endConvo(); }
+    }
+
+    // One recording to LittleBot. The words it heard, then its answer sentence by sentence (and, for the phone's
+    // voice, each sentence's sound) arrive as they are ready. Returns the whole answer ('' for none).
     async function talk(file) {
-      if (busy) return;
+      if (busy) return '';
       busy = true;
       sendBtn.disabled = true;
-      micBtn.disabled = true;
       const mine = bubble('user', '🎤 …');
-      const pending = bubble('robot', '…');
-      try {
-        const res = await upload(`/assistant/talk?speak=${robotSpeaks() ? 'true' : 'false'}`, file, { timeout: 90000 });
-        pending.remove();
-        if (!res.heard) {
-          mine.remove();
-          toast('LittleBot didn’t hear any words in that. Try again a little closer to the phone.', 'error');
-        } else {
-          setText(mine.querySelector('.chat-text'), res.heard);
-          shown(res);
+      let pending = bubble('robot', '…');
+      let answer = null;
+      let said = '';
+      let reply = '';
+      let spokenHere = false;
+      const onEvent = (ev) => {
+        if (ev.heard !== undefined && !ev.done) setText(mine.querySelector('.chat-text'), ev.heard);
+        if (ev.sentence) {
+          said = said ? `${said} ${ev.sentence}` : ev.sentence;
+          if (pending) { pending.remove(); pending = null; }
+          if (!answer) answer = bubble('robot', said); else setText(answer.querySelector('.chat-text'), said);
+          log.scrollTop = log.scrollHeight;
         }
+        if (ev.audio) { spokenHere = true; queueSound(ev.audio, 'audio/wav'); }
+        if (ev.no_audio) { spokenHere = true; builtInSay(ev.no_audio); }
+        if (ev.done) {
+          reply = ev.silent ? '' : (ev.reply || said);
+          const meta = [ev.model || ev.provider, ev.ms != null ? `${(ev.ms / 1000).toFixed(1)} s` : '', (ev.tools || []).length ? `tools: ${ev.tools.join(', ')}` : ''].filter(Boolean).join(' · ');
+          if (answer) { answer.remove(); answer = null; }
+          bubble('robot', reply || '(no answer)', meta);
+          if (phoneSpeaks() && reply && !spokenHere) phoneSay(reply);
+        }
+        if (ev.error === 'nothing_heard') mine.remove();
+      };
+      try {
+        await uploadStream(`/assistant/talk?stream=true&speak=${robotSpeaks() ? 'true' : 'false'}&voice=${phoneSpeaks() ? 'true' : 'false'}`, file, onEvent);
       } catch (e) {
-        mine.remove();
-        pending.remove();
-        toast(e.message || 'LittleBot could not answer.', 'error');
+        if (mine.isConnected && mine.querySelector('.chat-text').textContent === '🎤 …') mine.remove();
+        if (!(convo && e && e.status === 422)) toast(e.message || 'LittleBot could not answer.', 'error'); // a cough mid-conversation: no fuss
       } finally {
+        if (pending) pending.remove();
         busy = false;
         sendBtn.disabled = false;
-        micBtn.disabled = false;
       }
+      return reply;
     }
 
     function shown(res) {
@@ -485,6 +568,6 @@ export default {
     }
     refresh();
     timer = setInterval(refresh, 4000);
-    return { destroy() { clearInterval(timer); setup.destroy(); ai.destroy(); doorbell.destroy(); doorcam.destroy(); calendars.destroy(); mirror.destroy(); nanit.destroy(); homecams.destroy(); android.destroy(); calls.destroy(); wakeClips.destroy(); } };
+    return { destroy() { endConvo(); clearInterval(timer); setup.destroy(); ai.destroy(); doorbell.destroy(); doorcam.destroy(); calendars.destroy(); mirror.destroy(); nanit.destroy(); homecams.destroy(); android.destroy(); calls.destroy(); wakeClips.destroy(); } };
   },
 };
