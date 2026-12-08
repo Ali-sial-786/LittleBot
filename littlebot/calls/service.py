@@ -757,8 +757,14 @@ class CallsService(Service):
                 return
             try:
                 await self._look(s, now)
-            except CDPError:
+            except CDPError as e:
                 log.debug("calls: asking the page failed", exc_info=True)
+                # A page that never answers never reached the "didn't load" check in _look: it sat on "Opening
+                # WhatsApp…" with nothing said and nothing in the log (the robot, 2026-12-08).
+                if s.state == "loading" and not s.problem and \
+                        now - s.started >= float(self.cfg.load_timeout_seconds):
+                    log.info("calls: WhatsApp's page doesn't answer (%s)", str(e)[:120])
+                    self._problem(s, "load")
             if s.ended:
                 return
             if self._idle(s, now):
