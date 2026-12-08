@@ -1086,6 +1086,8 @@ async def test_the_log_says_in_numbers_why_a_sound_over_the_voice_did_not_cut_in
     try:
         await c.warm_up()
         await short_word(c, None)  # 0.16 s: too short, and no stop word in it
+        for _ in range(15):
+            await c.tick()  # a pause (longer than GAP_S): the next sound is another one
         await c.talk_over(1.0, f0=450.0)  # a child's pitch
         for _ in range(90):
             await c.tick()

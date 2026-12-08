@@ -77,7 +77,10 @@ VOICED_R = 0.5  # normalised autocorrelation at the pitch: a voiced (pitched) so
 # echo canceller has far fewer clearly pitched frames than the synthetic voices in the tests: on the robot
 # (2026-10-29) a parent talking over the voice gave 30-56 %, so 0.4 let only one of three through.
 ADULT_SHARE = 0.25
-GAP_S = 0.12  # under the threshold this long: their speech (the run) ended; shorter gaps are consonants
+# Under the threshold this long: their speech (the run) ended; shorter gaps are consonants. It was 0.12: over the
+# voice, the echo canceller dips a talker for longer than that between syllables, so a sentence came in pieces of
+# 0.1-0.26 s, each "too short" (the robot, 2026-12-08: a follow-up question never got through).
+GAP_S = 0.2
 WARMUP_S = 0.3  # the voice's echo is measured this long in a call before anything can interrupt
 STUCK_S = 2.0  # the voice played this long and its echo still isn't measured (every frame "loud"): measure it anyway
 INITIAL_COUPLING = 1.0  # what is left of the voice at the microphone, relative to the speaker, before measuring
@@ -105,6 +108,10 @@ ID_TIMEOUT_S = 1.0
 RAISED_FRAMES = 5  # loud frames (0.1 s)
 RAISED_FRAMES_LOUDEST = 3  # enough when it reaches RAISED_LOUDEST (a clipped "STOP!" was 62 ms at 0.87)
 RAISED_LOUDEST = 0.5
+# ... and this much louder than the speaker itself was playing: when echo cancelling lets go for a moment the voice
+# comes back about as loud as it was played (0.15-0.34 for 0.19-0.33 played; it interrupted itself), a person's
+# "stop" was 2.9 to 5.9 times it.
+RAISED_OVER_SPEAKER = 2.0
 RAISED_OVER = 4.0  # its loudest frame over the threshold when it began
 RAISED_MIN_LEVEL = 0.3  # and at least this loud (RMS; talking at arm's length is about 0.05)
 RAISED_VOICED = 3  # frames with a pitch (a bang has none)
@@ -229,6 +236,7 @@ class _Run:
     voice: str | None = None  # their name, from voice recognition
     asked: bool = False
     raised: bool = False  # it interrupted as a raised voice (RAISED_*), not by its length and pitch
+    loudest_played: float = 0.0  # the loudest the speaker played while it went on (echo_ref)
     peak: float = 0.0  # its loudest frame (RMS), and what a frame had to reach when it began: for the log only
     threshold: float = 0.0
     echo_ref: float = 0.0
@@ -324,6 +332,7 @@ class BargeInDetector:
             if run is None:
                 run = self.run = _Run(onset=now - FRAME_S, last_loud=now, threshold=threshold, echo_ref=echo_ref)
             run.last_loud, run.loud, run.peak = now, run.loud + 1, max(run.peak, level)
+            run.loudest_played = max(run.loudest_played, echo_ref)
             self._quiet_after = now + 1.0
             f0, voicing = estimate_pitch(window, PITCH_RATE)
             band = self.floor_band
@@ -351,7 +360,10 @@ class BargeInDetector:
         frames = max(1.0, (now - run.onset) / FRAME_S)
         need = FAST_SPEECH_S if run.grown_up else self.s.speech_s
         # only while they are still loud: a short "mm" ends, and the gap after it doesn't count as speech
-        if loud and now - run.onset + 1e-6 >= need and run.adult >= ADULT_SHARE * frames and run.adult > run.child:
+        # With a floor holder, frames at other pitches don't count against them: over the voice the pitch estimate
+        # often lands on what is left of the voice itself (8 frames theirs, 5 not, in the owner's own sentence).
+        theirs = run.adult > run.child or (self.floor_band is not None and not run.other_voice)
+        if loud and now - run.onset + 1e-6 >= need and run.adult >= ADULT_SHARE * frames and theirs:
             self.fired, self.run = run, None
             return True
         if loud and self._raised(run):
@@ -366,7 +378,7 @@ class BargeInDetector:
         need = RAISED_FRAMES_LOUDEST if run.peak >= RAISED_LOUDEST else RAISED_FRAMES
         if run.loud < need or run.adult + run.child < RAISED_VOICED:
             return False
-        if run.peak < max(RAISED_MIN_LEVEL, RAISED_OVER * run.threshold):
+        if run.peak < max(RAISED_MIN_LEVEL, RAISED_OVER * run.threshold, RAISED_OVER_SPEAKER * run.loudest_played):
             return False
         return float(np.median(run.pitches + run.high)) <= RAISED_MAX_HZ
 
