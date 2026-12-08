@@ -211,7 +211,7 @@ export default {
     const fileIn = h('input', { type: 'file', accept: 'audio/*', capture: 'microphone', hidden: true });
     fileIn.addEventListener('change', () => { const f = fileIn.files && fileIn.files[0]; fileIn.value = ''; if (f) talk(f); });
     const micBtn = button('Talk', { iconName: 'mic', ariaLabel: 'Talk to LittleBot', onClick: () => toggleMic() });
-    const micHelp = h('p', { class: 'muted small', text: micLive ? 'Talk: tap, say it, tap again.' : 'Talk: your phone’s recorder opens; record what you want to say and pick it. (Or use the microphone key on your phone’s keyboard to dictate into the box.)' });
+    const micHelp = h('p', { class: 'muted small', text: micLive ? 'Talk: tap and speak. It sends by itself when you stop talking (or tap Stop).' : 'Talk: your phone’s recorder opens; record what you want to say and pick it. (Or use the microphone key on your phone’s keyboard to dictate into the box.)' });
 
     function showMic(on) {
       micBtn.classList.toggle('danger', on);
@@ -236,13 +236,44 @@ export default {
       const rec = new MediaRecorder(stream);
       recorder = rec;
       const limit = setTimeout(() => { if (recorder === rec) rec.stop(); }, 55000);
+      // It sends by itself once you stop talking: the loudness is watched ten times a second. After speech, 1.5 s
+      // of quiet ends the recording; no speech at all for 8 s ends it too, and then nothing is sent.
+      let spoke = false;
+      let discard = false;
+      let watch = null;
+      let actx = null;
+      try {
+        actx = new (window.AudioContext || window.webkitAudioContext)();
+        const an = actx.createAnalyser();
+        an.fftSize = 1024;
+        actx.createMediaStreamSource(stream).connect(an);
+        const buf = new Float32Array(an.fftSize);
+        const t0 = Date.now();
+        let floor = null; // the room's own noise, from the quietest moments
+        let quietSince = Date.now();
+        watch = setInterval(() => {
+          an.getFloatTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i += 1) sum += buf[i] * buf[i];
+          const rms = Math.sqrt(sum / buf.length);
+          floor = floor === null ? rms : Math.min(floor * 1.05 + 0.0002, Math.max(rms, 0.0005));
+          const now = Date.now();
+          if (rms > Math.max(0.015, floor * 3)) { spoke = true; quietSince = now; }
+          if (recorder !== rec) return;
+          if (spoke && now - quietSince > 1500) rec.stop();
+          else if (!spoke && now - t0 > 8000) { discard = true; rec.stop(); }
+        }, 100);
+      } catch { /* no loudness meter on this browser: Stop ends it */ }
       rec.addEventListener('dataavailable', (e) => { if (e.data && e.data.size) chunks.push(e.data); });
       rec.addEventListener('stop', () => {
         clearTimeout(limit);
+        if (watch) clearInterval(watch);
+        if (actx) actx.close().catch(() => {});
         stream.getTracks().forEach((t) => t.stop());
         recorder = null;
         showMic(false);
-        if (chunks.length) talk(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }));
+        if (discard) toast('I didn’t hear you. Tap Talk and try again, a little closer to the phone.', 'error');
+        else if (chunks.length) talk(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }));
       });
       rec.start();
       showMic(true);
