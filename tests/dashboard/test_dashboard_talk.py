@@ -122,7 +122,7 @@ async def test_talk_streams_the_answer_sentence_by_sentence_with_its_sound(dctx,
         sample_rate = 24000
 
         async def stream(self, text):
-            yield np.full(240, 0.25, dtype=np.float32)
+            yield np.full(24000, 0.25, dtype=np.float32)
 
     svc._tts = TTS()
 
@@ -139,6 +139,10 @@ async def test_talk_streams_the_answer_sentence_by_sentence_with_its_sound(dctx,
     assert events[0] == {"heard": "tell me two things"}
     assert [e["sentence"] for e in events if "sentence" in e] == ["One.", "Two."]
     assert len([e for e in events if "audio" in e]) == 2
+    import base64
+
+    with wave.open(io.BytesIO(base64.b64decode(next(e["audio"] for e in events if "audio" in e)))) as w:
+        assert w.getnframes() == 24000  # the whole sound arrives (a long base64 is not scrubbed away as a secret)
     assert events[-1]["done"] is True and events[-1]["reply"] == "One. Two."
 
 

@@ -203,7 +203,10 @@ async def _talk_events(svc: Any, heard: str, *, speak: bool, voice: bool, heard_
                             "first_ms": first.get("sentence"), "sound_ms": first.get("audio")})
                 return
             first.setdefault(kind, int((time.monotonic() - t0) * 1000))
-            yield line({kind: value})
+            if kind == "audio":  # sound, not words: scrubbing would take the long base64 for a secret
+                yield (json.dumps({"audio": value}) + "\n").encode()
+            else:
+                yield line({kind: value})
     finally:
         for t in (brain, voices):
             if not t.done():
@@ -218,6 +221,12 @@ async def _voice_wav(svc: Any, text: str) -> str:
     if not chunks:
         raise RuntimeError("no sound")
     return _wav_base64(np.concatenate(chunks), int(getattr(tts, "sample_rate", 48000)))
+
+
+@router.post("/hush")
+async def hush(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    """Stop LittleBot saying the answer to a dashboard question (the phone's Talk: they talked over it)."""
+    return {"ok": True, "stopped": bool(_assistant(dash).hush())}
 
 
 class VoiceBody(Body):

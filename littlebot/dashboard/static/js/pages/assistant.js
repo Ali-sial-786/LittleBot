@@ -237,6 +237,8 @@ export default {
     const QUIET_MS = 700; // this long quiet after speech: the turn is over
     const RESTART_MS = 6000; // nothing said for this long: the recording starts afresh (no long silences sent)
     const GIVE_UP_MS = 120000; // nothing said for this long: the conversation ends
+    const BARGE_TICKS = 4; // this many loud moments in a row (about 0.3 s) while it answers: you are talking over it
+    let talkAbort = null; // stops waiting for the answer being given
     const micLive = !!(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
     const fileIn = h('input', { type: 'file', accept: 'audio/*', capture: 'microphone', hidden: true });
     fileIn.addEventListener('change', () => { const f = fileIn.files && fileIn.files[0]; fileIn.value = ''; if (f) talk(f); });
@@ -264,6 +266,7 @@ export default {
       }
       onSoundsIdle = null;
       stopSounds();
+      if (talkAbort) talkAbort.abort();
       showMic(false);
     }
 
@@ -293,13 +296,21 @@ export default {
       let floor = null; // the room's own noise, from the quietest moments
       if (an) {
         c.watch = setInterval(() => {
-          if (convo !== c || c.state !== 'listening' || !c.rec) return;
+          if (convo !== c || !c.rec) return;
           an.getFloatTimeDomainData(buf);
           let sum = 0;
           for (let i = 0; i < buf.length; i += 1) sum += buf[i] * buf[i];
           const rms = Math.sqrt(sum / buf.length);
-          floor = floor === null ? rms : Math.min(floor * 1.05 + 0.0002, Math.max(rms, 0.0005));
           const now = Date.now();
+          if (c.state === 'answering') {
+            // Talking over the answer: it stops (here and on LittleBot) and what you are saying is the next turn.
+            // The bar is higher than when listening: the phone's own voice leaks into its microphone a little.
+            c.loud = rms > Math.max(0.05, (floor || 0) * 5) ? (c.loud || 0) + 1 : 0;
+            if (c.loud >= BARGE_TICKS) bargeIn(c);
+            else if (!c.loud && now - c.startedAt > 3000) record(c); // no long stretch of the answer's quiet in the next turn
+            return;
+          }
+          floor = floor === null ? rms : Math.min(floor * 1.05 + 0.0002, Math.max(rms, 0.0005));
           if (rms > Math.max(0.015, floor * 3)) { c.spoke = true; c.quietSince = now; c.lastHeard = now; }
           if (c.spoke && now - c.quietSince > QUIET_MS) sendTurn(c);
           else if (!c.spoke && now - c.lastHeard > GIVE_UP_MS) { endConvo(); toast('Talk stopped: nobody spoke for a while.'); }
@@ -309,21 +320,44 @@ export default {
       listen(c);
     }
 
-    // A fresh recording for the next thing said.
-    function listen(c) {
-      if (convo !== c) return;
+    // A fresh recording (the one before is dropped).
+    function record(c) {
       try { if (c.rec && c.rec.state !== 'inactive') { c.rec.ondataavailable = null; c.rec.onstop = null; c.rec.stop(); } } catch { /* already stopped */ }
       const rec = new MediaRecorder(c.stream);
       c.rec = rec;
       recorder = rec;
       c.chunks = [];
-      c.spoke = false;
       c.startedAt = Date.now();
-      c.quietSince = Date.now();
-      c.state = 'listening';
       const chunks = c.chunks;
       rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
       rec.start();
+    }
+
+    // Listening for the next thing said.
+    function listen(c) {
+      if (convo !== c) return;
+      record(c);
+      c.spoke = false;
+      c.loud = 0;
+      c.quietSince = Date.now();
+      c.state = 'listening';
+      showMic(true, 'listening');
+    }
+
+    // They talked over the answer: quiet at once, and the recording already running (it has their first words)
+    // becomes their turn.
+    function bargeIn(c) {
+      if (convo !== c || c.state !== 'answering') return;
+      c.turn = (c.turn || 0) + 1;
+      onSoundsIdle = null;
+      stopSounds();
+      if (talkAbort) talkAbort.abort();
+      if (robotSpeaks()) post('/assistant/hush').catch(() => {});
+      c.loud = 0;
+      c.spoke = true;
+      c.quietSince = Date.now();
+      c.lastHeard = Date.now();
+      c.state = 'listening';
       showMic(true, 'listening');
     }
 
@@ -331,18 +365,23 @@ export default {
     function sendTurn(c) {
       if (convo !== c || c.state !== 'listening') return;
       c.state = 'answering';
+      c.loud = 0;
+      c.turn = (c.turn || 0) + 1;
+      const turn = c.turn;
       showMic(true, 'answering');
       const rec = c.rec;
       const chunks = c.chunks;
       rec.onstop = async () => {
         if (convo !== c) return;
+        record(c); // listening on while it answers: talking over it interrupts (bargeIn)
         const reply = chunks.length ? await talk(new Blob(chunks, { type: rec.mimeType || 'audio/webm' })) : null;
-        if (convo !== c) return;
+        if (convo !== c || c.turn !== turn) return; // they talked over it: that turn is already under way
         const again = () => { onSoundsIdle = null; if (convo === c) { c.lastHeard = Date.now(); listen(c); } };
         if (phoneSpeaks() && (sounding || sounds.length)) onSoundsIdle = again; // after the phone has said it
         else if (robotSpeaks() && reply) setTimeout(again, Math.min(20000, 600 + reply.split(/\s+/).length * 330)); // about as long as LittleBot takes to say it
         else again();
       };
+      c.rec = null; // nothing is watched until the next recording has started
       try { rec.stop(); } catch { endConvo(); }
     }
 
@@ -351,6 +390,8 @@ export default {
     async function talk(file) {
       if (busy) return '';
       busy = true;
+      const abort = new AbortController();
+      talkAbort = abort;
       sendBtn.disabled = true;
       const mine = bubble('user', '🎤 …');
       let pending = bubble('robot', '…');
@@ -379,12 +420,14 @@ export default {
         if (ev.error === 'nothing_heard') mine.remove();
       };
       try {
-        await uploadStream(`/assistant/talk?stream=true&speak=${robotSpeaks() ? 'true' : 'false'}&voice=${phoneSpeaks() ? 'true' : 'false'}`, file, onEvent);
+        await uploadStream(`/assistant/talk?stream=true&speak=${robotSpeaks() ? 'true' : 'false'}&voice=${phoneSpeaks() ? 'true' : 'false'}`, file, (ev) => { if (!abort.signal.aborted) onEvent(ev); }, { signal: abort.signal });
       } catch (e) {
         if (mine.isConnected && mine.querySelector('.chat-text').textContent === '🎤 …') mine.remove();
-        if (!(convo && e && e.status === 422)) toast(e.message || 'LittleBot could not answer.', 'error'); // a cough mid-conversation: no fuss
+        if (abort.signal.aborted) { if (answer) { const t = answer.querySelector('.chat-text'); setText(t, `${t.textContent} …`); answer = null; } } // talked over: what was said so far stays
+        else if (!(convo && e && e.status === 422)) toast(e.message || 'LittleBot could not answer.', 'error'); // a cough mid-conversation: no fuss
       } finally {
         if (pending) pending.remove();
+        if (talkAbort === abort) talkAbort = null;
         busy = false;
         sendBtn.disabled = false;
       }

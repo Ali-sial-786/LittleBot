@@ -659,7 +659,8 @@ class AssistantService(Service):
                 while (sentence := await q.get()) is not None:
                     await self.speak(sentence)
 
-            self._background(say_all())
+            self.hush()  # a newer answer: the one still being said stops
+            self._saying = self._background(say_all())
         t0 = self.now()
         hit = intents.match(text)
         done: list[str] = []
@@ -691,6 +692,17 @@ class AssistantService(Service):
         if reply and self._wants_backup_card(out, box, screens, card_before):
             self._background(self._backup_card(text, reply, box, screens, card_before))
         return out
+
+    def hush(self) -> bool:
+        """Stop saying a dashboard answer (they talked over it, or asked something new). True when one was on."""
+        task = getattr(self, "_saying", None)
+        self._saying = None
+        if task is None or task.done():
+            return False
+        task.cancel()
+        with contextlib.suppress(Exception):
+            self.ctx.audio.stop_output()
+        return True
 
     def _wants_backup_card(self, out: dict[str, Any], box: Any, screens: Any, card_before: Any) -> bool:
         """An answer given from the dashboard while no card went up: the voice sessions' backup card (session.py's

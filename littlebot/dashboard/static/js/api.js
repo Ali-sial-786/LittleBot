@@ -87,11 +87,12 @@ export const patch = (p, body, o) => api(p, { ...o, method: 'PATCH', body });
 export const del = (p, o) => api(p, { ...o, method: 'DELETE' });
 
 // A file sent as it is, answered as lines of JSON that come one at a time (each goes to onEvent as it arrives).
-export async function uploadStream(path, file, onEvent, { timeout = 120000 } = {}) {
+export async function uploadStream(path, file, onEvent, { timeout = 120000, signal } = {}) {
   const headers = { Accept: 'application/x-ndjson', 'Content-Type': file.type || 'application/octet-stream' };
   if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
+  if (signal) signal.addEventListener('abort', () => ctl.abort(), { once: true }); // the caller gave up (talked over it)
   try {
     let res;
     try {
