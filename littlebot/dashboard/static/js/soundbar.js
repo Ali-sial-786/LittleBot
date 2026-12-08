@@ -134,6 +134,8 @@ export function soundBar(app) {
   const micBtn = button('Turn microphone off', { kind: 'soft small', iconName: 'mic', onClick: () => setMic(!snd?.mic_enabled) });
   const micPanel = panel(micPanelId, 'Microphone', micValue,
     micOffNote, gain.el, meterBox, h('div', { class: 'sound-row' }, micBtn),
+    h('p', { class: 'muted small', text: 'This is the microphone on LittleBot itself. To talk through this phone instead, use Talk on the Assistant page.' }),
+    h('a', { class: 'sound-more', href: '#/assistant', text: 'Talk through this phone' }),
     h('a', { class: 'sound-more', href: '#/privacy', text: 'Microphone privacy' }));
 
   function panel(id, title, value, ...content) {
