@@ -99,12 +99,16 @@ ID_TIMEOUT_S = 1.0
 # than the same person's talking voice (a parent at 115-130 Hz read 250-360 Hz), so it was turned down as too short
 # and as not the voice being answered: eleven times in three answers, none taken (the robot, 2026-12-08). A sound
 # this much louder than what it had to reach, voiced, and under a baby's squeal interrupts whoever makes it.
+# Pitch can't tell it from LittleBot's own voice coming back (the owner's raised voice read 260-300 Hz, the voice it
+# played 200-270 Hz: a guard on that turned five real "stop"s down, 2026-12-08). Level can: its own voice came back
+# at up to about 0.24 and interrupted itself at 0.15-0.24; the owner's "stop"s reached 0.31-0.87.
 RAISED_FRAMES = 5  # loud frames (0.1 s)
+RAISED_FRAMES_LOUDEST = 3  # enough when it reaches RAISED_LOUDEST (a clipped "STOP!" was 62 ms at 0.87)
+RAISED_LOUDEST = 0.5
 RAISED_OVER = 4.0  # its loudest frame over the threshold when it began
-RAISED_MIN_LEVEL = 0.2  # and at least this loud (RMS; talking at arm's length is about 0.05)
+RAISED_MIN_LEVEL = 0.3  # and at least this loud (RMS; talking at arm's length is about 0.05)
 RAISED_VOICED = 3  # frames with a pitch (a bang has none)
 RAISED_MAX_HZ = 420.0
-RAISED_OWN_NEAR = 0.2  # within this share of the pitch the speaker is playing: its own voice, not a person
 FAST_SPEECH_S = 0.2  # voice recognition says a grown-up: this much speech is enough
 # A stop word ("stop", "wait" ... littlebot/chatgpt/stop_words.py) quiets the voice however short it was, when the
 # detector heard this many frames louder than the voice's echo in a run that was still going at most STOP_RUN_S
@@ -359,7 +363,8 @@ class BargeInDetector:
     @staticmethod
     def _raised(run: _Run) -> bool:
         """A raised voice (RAISED_*): short and high, but far louder than anything the voice leaves behind."""
-        if run.loud < RAISED_FRAMES or run.adult + run.child < RAISED_VOICED:
+        need = RAISED_FRAMES_LOUDEST if run.peak >= RAISED_LOUDEST else RAISED_FRAMES
+        if run.loud < need or run.adult + run.child < RAISED_VOICED:
             return False
         if run.peak < max(RAISED_MIN_LEVEL, RAISED_OVER * run.threshold):
             return False
@@ -971,8 +976,6 @@ class LiveAudio:
                 det.floor_band = self._floor_band_now()
                 fired = det.step(out, self._echo_ref(now), now, voice_on=True, guard=guard)
                 self._watched(out, det, guard)
-                if fired and self._raised_is_own_voice(det):
-                    fired = False
                 if fired or self._stop_word(out, now):
                     self._interrupt(now)
                     return self._send(None)
@@ -1130,23 +1133,6 @@ class LiveAudio:
         log.info("live voice: they said '%s' %d ms after cutting in (recognised in %d ms, %.2f sure): quiet now",
                  stop[0], int((now - self._barge_at) * 1000), stop[1], stop[2])
         self._notify("stop_word", {"said": stop[0]})
-
-    def _raised_is_own_voice(self, det: BargeInDetector) -> bool:
-        """A "raised voice" (RAISED_*) at the pitch the speaker is playing right now is LittleBot's own voice coming
-        back loud (a clipped microphone, the canceller letting go), not a person: "it keeps getting interrupted by
-        its own voice" (the owner, 2026-12-08). An octave up counts too (the pitch estimate can jump one; an octave down is a grown-up's own range)."""
-        run = det.fired
-        if run is None or not run.raised:
-            return False
-        pitch = float(np.median(run.pitches + run.high))
-        own = self._own_pitch(run.onset - ECHO_REF_S, run.last_loud)
-        mine = own > 0 and any(abs(pitch - own * k) <= RAISED_OWN_NEAR * own * k for k in (1.0, 2.0))
-        log.info("live voice: a raised voice over it: pitch_hz=%d own_hz=%d peak=%.3f threshold=%.3f loud=%d: %s",
-                 round(pitch), round(own), run.peak, run.threshold, run.loud,
-                 "its own voice, it carried on" if mine else "taken")
-        if mine:
-            det.fired = None
-        return mine
 
     def _own_pitch(self, start: float, end: float) -> float:
         """The voice's median pitch in what the speaker played between ``start`` and ``end`` (0: nothing voiced)."""

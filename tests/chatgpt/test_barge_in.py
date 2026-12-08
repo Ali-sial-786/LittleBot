@@ -1230,18 +1230,17 @@ def test_no_stop_words_without_the_speech_model(tmp_path):
     assert StopWords.from_model(tmp_path / "no-model") is None
 
 
-async def test_a_raised_voice_stops_it_but_its_own_voice_coming_back_loud_does_not(call, caplog):
+async def test_a_raised_voice_stops_it_but_its_own_voice_coming_back_does_not(call, caplog):
     caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
     audio, c = call()
     try:
         await c.warm_up()
-        for u in frames_of(voiced(210, 0.2, 0.5, seed=17, syll=0.5)):  # at the pitch the speaker plays: its echo
+        for u in frames_of(voiced(210, 0.2, 0.2, seed=17, syll=0.5)):  # its own voice back, as loud as it got (0.24)
             await c.tick(user=u)
         assert not audio.interrupted and c.events == []
-        assert "its own voice, it carried on" in caplog.text
         for _ in range(20):
             await c.tick()
-        for u in frames_of(voiced(300, 0.2, 0.5, seed=18, syll=0.5)):  # "STOP!": someone else's pitch
+        for u in frames_of(voiced(270, 0.2, 0.5, seed=18, syll=0.5)):  # "STOP!", at about the voice's own pitch
             await c.tick(user=u)
         assert audio.interrupted and c.events[:2] == ["interrupted", "stop_word"]
         assert "barge-in taken: by=raised_voice" in caplog.text
