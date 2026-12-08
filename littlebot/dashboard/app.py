@@ -38,6 +38,7 @@ from littlebot.core.context import RobotContext
 from littlebot.dashboard.auth import CSRF_HEADER, SESSION_COOKIE, AuthManager, current_client
 from littlebot.dashboard.deps import DashState
 from littlebot.dashboard.remote import FUNNEL_HEADER
+from littlebot.dashboard.routes.assistant_routes import TALK_MAX_BYTES, TALK_PATH
 from littlebot.dashboard.routes.wake_clip_routes import MAX_UPLOAD_BYTES, UPLOAD_PATH
 
 log = logging.getLogger("littlebot.dashboard")
@@ -123,7 +124,7 @@ PAGE_HEADERS = {
     "X-Frame-Options": "DENY",
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Resource-Policy": "same-origin",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Permissions-Policy": "camera=(), microphone=(self), geolocation=(), payment=(), usb=()",
 }
 
 
@@ -299,6 +300,8 @@ class RequestGuard:
         limit = self.player_max_body if path == "/player" or path.startswith("/player/") else self.max_body
         if path == UPLOAD_PATH:  # a wake word recording (only there, and only once logged in: the app checks that)
             limit = MAX_UPLOAD_BYTES
+        elif path == TALK_PATH:  # one spoken message from the dashboard's microphone button (logged in only)
+            limit = TALK_MAX_BYTES
         if length is not None:
             try:
                 declared = int(length)

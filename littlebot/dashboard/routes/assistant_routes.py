@@ -7,9 +7,10 @@ Keys are never returned: only whether each one is set (Spotify: only whether it 
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field, field_validator
 
 from littlebot.dashboard.deps import DashState, get_dash, log
@@ -29,6 +30,11 @@ class ChatBody(Body):
     @classmethod
     def _text(cls, v: str) -> str:
         return clean_text(v, max_len=2000)
+
+
+TALK_MAX_BYTES = 8_000_000  # a recording from the phone: well over a minute in any format
+TALK_MAX_SECONDS = 60
+TALK_PATH = "/api/assistant/talk"
 
 
 class SayBody(Body):
@@ -93,6 +99,47 @@ async def chat(body: ChatBody, dash: DashState = Depends(get_dash)) -> dict[str,
         raise HTTPException(status_code=403, detail="Cloud communication is off (Privacy page)."
                             if res["error"] == "cloud_off" else "LittleBot is in offline mode.")
     return scrub(res)
+
+
+@router.post("/talk")
+async def talk(request: Request, speak: bool = Query(False), dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    """Talk to LittleBot through the phone: the request body is one recording from the dashboard's microphone
+    button (webm, m4a, wav ...). It is turned into words on the robot's usual speech-to-text and answered like a
+    typed message: ``heard`` is what LittleBot understood. ``speak``: LittleBot also says the answer. The recording
+    is never kept."""
+    from littlebot.assistant.speech import SpeechError  # noqa: PLC0415
+    from littlebot.audio import wake_clips  # noqa: PLC0415
+
+    svc = _assistant(dash)
+    if dash.ctx.config.is_offline or not dash.ctx.privacy.cloud_enabled:
+        raise HTTPException(status_code=403, detail="LittleBot is in offline mode." if dash.ctx.config.is_offline
+                            else "Cloud communication is off (Privacy page).")
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=422, detail="No recording came.")
+    if len(data) > TALK_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="That recording is too long: keep it under a minute.")
+    try:
+        pcm = await asyncio.to_thread(wake_clips.decode, data)
+    except wake_clips.ClipError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    finally:
+        del data
+    samples = pcm[: TALK_MAX_SECONDS * wake_clips.RATE].astype("float32") / 32768.0
+    if len(samples) < wake_clips.RATE // 4:
+        raise HTTPException(status_code=422, detail="That was too short: talk a little longer.")
+    try:
+        heard = await svc.transcribe_clip(samples)
+    except SpeechError as e:
+        log.warning("dashboard: talk: speech-to-text failed (%s)", e.kind)
+        raise HTTPException(status_code=503, detail="LittleBot couldn't turn that into words right now "
+                            "(its speech-to-text isn't working). Type it instead.") from None
+    if not heard.strip():
+        return {"heard": "", "reply": "", "tools": [], "error": "nothing_heard"}
+    log.info("dashboard: talked through the phone (%.1f s, %d words)", len(samples) / wake_clips.RATE,
+             len(heard.split()))
+    res = await svc.handle_text(heard, speak=speak, source="dashboard")
+    return scrub({**res, "heard": heard})
 
 
 @router.post("/say")

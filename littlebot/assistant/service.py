@@ -561,6 +561,48 @@ class AssistantService(Service):
         await play(np.concatenate(chunks), int(tts.sample_rate), text)
         return {"ok": True, "error": None}
 
+    # ------------------------------------------------------------ a recording from the dashboard (a phone's mic)
+    async def transcribe_clip(self, samples: Any, *, wait_s: float = 10.0) -> str:
+        """The words in one recording (16 kHz float32 mono), by the same speech-to-text the voice uses. ``""`` when
+        nothing was said. Raises SpeechError when no speech-to-text can be used."""
+        from littlebot.assistant.speech import SpeechError  # noqa: PLC0415
+
+        stt = self.stt_provider()
+        if stt is None:
+            raise SpeechError("not_installed")
+        heard: list[str] = []
+        problems: list[str] = []
+        ended = asyncio.Event()
+
+        def on_event(event: Any) -> None:
+            if event.kind == "end_of_turn":
+                if event.text.strip():
+                    heard.append(event.text.strip())
+                ended.set()
+            elif event.kind == "error":
+                problems.append(event.detail or "server_error")
+                ended.set()
+
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+        stream = await stt.open(on_event)
+        try:
+            step = 1600  # 100 ms
+            for i in range(0, len(audio), step):
+                await stream.feed(audio[i:i + step])
+            for _ in range(10):  # a second of quiet: the end of the turn
+                await stream.feed(np.zeros(step, dtype=np.float32))
+            ended.clear()
+            await stream.finish()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(ended.wait(), timeout=wait_s)
+            await asyncio.sleep(0.2)
+        finally:
+            with contextlib.suppress(Exception):
+                await stream.aclose()
+        if not heard and problems:
+            raise SpeechError(problems[0])
+        return " ".join(heard)
+
     # ------------------------------------------------------------ typed chat
     async def handle_text(self, text: str, *, speak: bool = False, source: str = "dashboard") -> dict[str, Any]:
         """The brain for typed words (the dashboard): ``{reply, tools, error, provider, model, ms}``. ``speak``: also

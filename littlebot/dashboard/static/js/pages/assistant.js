@@ -3,7 +3,7 @@
 // from), and what its skills hold right now (lists, reminders, memories, games ...). The AI cards (what the AI may
 // know, the ChatGPT account, GPT-Live and the wake word, camera looks, the decider) come from ai_panel.js.
 
-import { get, post } from '../api.js';
+import { get, post, upload } from '../api.js';
 import { append, banner, button, clear, h, icon, pageHead, setText, switchRow, toast } from '../ui.js';
 import { aiPanel } from './ai_panel.js';
 import { androidPanel } from './android_panel.js';
@@ -18,6 +18,9 @@ import { voiceSetupPanel } from './voice_setup_panel.js';
 import { wakeClipsPanel } from './wake_clips_panel.js';
 
 const SPEAK_KEY = 'littlebot.assistant.speak';
+const ANSWER_KEY = 'littlebot.assistant.answer';
+// where an answer is spoken: [value, label]
+const ANSWER_FROM = [['robot', 'LittleBot speaks the answer'], ['phone', 'This phone speaks the answer'], ['both', 'Both speak the answer'], ['none', 'No voice: text only']];
 const KEY_HELP = {
   deepgram: 'DEEPGRAM_API_KEY: fast speech-to-text that knows when you have finished talking',
   cartesia: 'CARTESIA_API_KEY: the fastest natural voice',
@@ -134,13 +137,30 @@ function spotifySection(app) {
 function loadSpeak() {
   try { return localStorage.getItem(SPEAK_KEY) === '1'; } catch { return false; }
 }
-function saveSpeak(v) {
-  try { localStorage.setItem(SPEAK_KEY, v ? '1' : '0'); } catch { /* private mode */ }
+function loadAnswer() {
+  try {
+    const v = localStorage.getItem(ANSWER_KEY);
+    if (ANSWER_FROM.some(([k]) => k === v)) return v;
+  } catch { /* private mode */ }
+  return loadSpeak() ? 'robot' : 'none';
+}
+function saveAnswer(v) {
+  try { localStorage.setItem(ANSWER_KEY, v); } catch { /* private mode */ }
+}
+// This phone (or computer) reads a reply aloud with its own voice. Nothing is sent anywhere for it.
+function phoneSay(text) {
+  try {
+    if (!('speechSynthesis' in window) || !text) return false;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+    return true;
+  } catch { return false; }
 }
 
 export default {
   mount(view, app) {
-    let speak = loadSpeak();
+    let answer = loadAnswer(); // robot | phone | both | none
+    let recorder = null; // the microphone while a spoken message is being recorded
     let busy = false;
     let timer = null;
 
@@ -151,7 +171,90 @@ export default {
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
     });
-    const speakRow = switchRow({ title: 'Say the answers out loud', text: 'LittleBot also speaks each answer.', checked: speak, onChange: (v) => { speak = v; saveSpeak(v); } });
+    const answerSel = h('select', { class: 'input', 'aria-label': 'Where the answer is spoken' }, ANSWER_FROM.map(([v, label]) => h('option', { value: v, text: label })));
+    answerSel.value = answer;
+    answerSel.addEventListener('change', () => { answer = answerSel.value; saveAnswer(answer); });
+    const speakRow = h('div', { class: 'field mt-2' }, h('label', { text: 'Spoken answer' }), answerSel);
+    const robotSpeaks = () => answer === 'robot' || answer === 'both';
+    const phoneSpeaks = () => answer === 'phone' || answer === 'both';
+
+    // The microphone button: tap, talk, tap again. The recording goes to LittleBot, which turns it into words
+    // and answers like a typed message. Browsers only give a page the microphone on a secure address (https or
+    // this computer itself); on plain http the phone's own recorder opens instead (a file picker that records).
+    const micLive = !!(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+    const fileIn = h('input', { type: 'file', accept: 'audio/*', capture: 'microphone', hidden: true });
+    fileIn.addEventListener('change', () => { const f = fileIn.files && fileIn.files[0]; fileIn.value = ''; if (f) talk(f); });
+    const micBtn = button('Talk', { iconName: 'mic', ariaLabel: 'Talk to LittleBot', onClick: () => toggleMic() });
+    const micHelp = h('p', { class: 'muted small', text: micLive ? 'Talk: tap, say it, tap again.' : 'Talk: your phone’s recorder opens; record what you want to say and pick it. (Or use the microphone key on your phone’s keyboard to dictate into the box.)' });
+
+    function showMic(on) {
+      micBtn.classList.toggle('danger', on);
+      const label = micBtn.querySelector('span:last-child');
+      if (label) setText(label, on ? 'Stop' : 'Talk');
+      micBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+
+    async function toggleMic() {
+      if (busy) return;
+      if (phoneSpeaks()) phoneSay(' '); // phones only let a page speak after a tap: this is the tap
+      if (!micLive) { fileIn.click(); return; }
+      if (recorder) { recorder.stop(); return; }
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      } catch {
+        toast('The microphone isn’t allowed for this page: allow it in your browser, or type instead.', 'error');
+        return;
+      }
+      const chunks = [];
+      const rec = new MediaRecorder(stream);
+      recorder = rec;
+      const limit = setTimeout(() => { if (recorder === rec) rec.stop(); }, 55000);
+      rec.addEventListener('dataavailable', (e) => { if (e.data && e.data.size) chunks.push(e.data); });
+      rec.addEventListener('stop', () => {
+        clearTimeout(limit);
+        stream.getTracks().forEach((t) => t.stop());
+        recorder = null;
+        showMic(false);
+        if (chunks.length) talk(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }));
+      });
+      rec.start();
+      showMic(true);
+    }
+
+    async function talk(file) {
+      if (busy) return;
+      busy = true;
+      sendBtn.disabled = true;
+      micBtn.disabled = true;
+      const mine = bubble('user', '🎤 …');
+      const pending = bubble('robot', '…');
+      try {
+        const res = await upload(`/assistant/talk?speak=${robotSpeaks() ? 'true' : 'false'}`, file, { timeout: 90000 });
+        pending.remove();
+        if (!res.heard) {
+          mine.remove();
+          toast('LittleBot didn’t hear any words in that. Try again a little closer to the phone.', 'error');
+        } else {
+          setText(mine.querySelector('.chat-text'), res.heard);
+          shown(res);
+        }
+      } catch (e) {
+        mine.remove();
+        pending.remove();
+        toast(e.message || 'LittleBot could not answer.', 'error');
+      } finally {
+        busy = false;
+        sendBtn.disabled = false;
+        micBtn.disabled = false;
+      }
+    }
+
+    function shown(res) {
+      const meta = [res.model || res.provider, res.ms != null ? `${(res.ms / 1000).toFixed(1)} s` : '', (res.tools || []).length ? `tools: ${res.tools.join(', ')}` : ''].filter(Boolean).join(' · ');
+      bubble('robot', res.silent ? '(no answer)' : (res.reply || '(no answer)'), meta);
+      if (phoneSpeaks() && res.reply && !res.silent) phoneSay(res.reply);
+    }
 
     function bubble(who, text, meta) {
       const el = h('div', { class: `chat-msg ${who}` }, h('div', { class: 'chat-text', text }), meta ? h('div', { class: 'muted small', text: meta }) : null);
@@ -169,10 +272,10 @@ export default {
       bubble('user', text);
       const pending = bubble('robot', '…');
       try {
-        const res = await post('/assistant/chat', { text, speak });
-        const meta = [res.model || res.provider, res.ms != null ? `${(res.ms / 1000).toFixed(1)} s` : '', (res.tools || []).length ? `tools: ${res.tools.join(', ')}` : ''].filter(Boolean).join(' · ');
+        if (phoneSpeaks()) phoneSay(' ');
+        const res = await post('/assistant/chat', { text, speak: robotSpeaks() });
         pending.remove();
-        bubble('robot', res.silent ? '(no answer)' : (res.reply || '(no answer)'), meta);
+        shown(res);
       } catch (e) {
         pending.remove();
         toast(e.message || 'LittleBot could not answer.', 'error');
@@ -263,7 +366,7 @@ export default {
       h('div', { class: 'stack' },
         h('section', { class: 'card' },
           h('div', { class: 'card-head' }, h('h2', {}, icon('sparkles'), 'Ask LittleBot')),
-          log, h('div', { class: 'row gap' }, input, sendBtn), speakRow,
+          log, h('div', { class: 'row gap' }, input, micBtn, sendBtn), fileIn, micHelp, speakRow,
           h('div', { class: 'btn-row mt-2' }, button('Forget this conversation', { kind: 'soft small', onClick: async () => {
             if (await app.act(() => post('/assistant/history/clear'), 'Forgotten.')) clear(log);
           } }))),

@@ -146,3 +146,16 @@ The **Audio & devices** page also has a **Watch live** button.
 * Camera pictures on the Camera page are sent only to a logged-in browser on your network,
   marked "don't store", and never saved or logged on the robot.
 * API keys stay in `.env` on the robot and are never sent to the browser.
+
+## Talk to LittleBot from your phone
+
+On the **Assistant** page, "Ask LittleBot" has a **Talk** button beside Send: tap it, say what you want, tap
+**Stop**. The recording goes to LittleBot (it is never kept), which turns it into words with its usual
+speech-to-text and answers like a typed message; what it understood shows as your message.
+
+**Spoken answer** (under the box) chooses who says the answer: LittleBot, this phone, both, or nobody (text only).
+The phone uses its own built-in voice, so it sounds different from LittleBot.
+
+A browser only gives a page the microphone on a secure address: over Tailscale (docs/REMOTE.md, https) the Talk
+button records straight away. On the plain home-Wi-Fi address (http://...) the phone's own recorder opens instead:
+record, then choose the recording. The microphone key on the phone's keyboard also works for dictating into the box.
