@@ -95,6 +95,15 @@ ONSET_GUARD_S = 1.0
 ECHO_LEARN_MIN = 0.002  # the echo is measured only while the speaker plays at least this loud (RMS after volume)
 ID_AFTER_S = 0.2  # ask voice recognition (ctx.voices) about a run once this much was heard
 ID_TIMEOUT_S = 1.0
+# A raised voice: "STOP!" said loudly over a long answer is short (a fifth of a second), and a raised voice is higher
+# than the same person's talking voice (a parent at 115-130 Hz read 250-360 Hz), so it was turned down as too short
+# and as not the voice being answered: eleven times in three answers, none taken (the robot, 2026-12-08). A sound
+# this much louder than what it had to reach, voiced, and under a baby's squeal interrupts whoever makes it.
+RAISED_FRAMES = 5  # loud frames (0.1 s)
+RAISED_OVER = 4.0  # its loudest frame over the threshold when it began
+RAISED_MIN_LEVEL = 0.15  # and at least this loud (RMS; talking at arm's length is about 0.05)
+RAISED_VOICED = 3  # frames with a pitch (a bang has none)
+RAISED_MAX_HZ = 420.0
 FAST_SPEECH_S = 0.2  # voice recognition says a grown-up: this much speech is enough
 # A stop word ("stop", "wait" ... littlebot/chatgpt/stop_words.py) quiets the voice however short it was, when the
 # detector heard this many frames louder than the voice's echo in a run that was still going at most STOP_RUN_S
@@ -214,6 +223,7 @@ class _Run:
     other_voice: bool = False  # not the voice being answered (the floor): can't talk over it, a stop word still works
     voice: str | None = None  # their name, from voice recognition
     asked: bool = False
+    raised: bool = False  # it interrupted as a raised voice (RAISED_*), not by its length and pitch
     peak: float = 0.0  # its loudest frame (RMS), and what a frame had to reach when it began: for the log only
     threshold: float = 0.0
     echo_ref: float = 0.0
@@ -339,7 +349,20 @@ class BargeInDetector:
         if loud and now - run.onset + 1e-6 >= need and run.adult >= ADULT_SHARE * frames and run.adult > run.child:
             self.fired, self.run = run, None
             return True
+        if loud and self._raised(run):
+            run.raised = True
+            self.fired, self.run = run, None
+            return True
         return False
+
+    @staticmethod
+    def _raised(run: _Run) -> bool:
+        """A raised voice (RAISED_*): short and high, but far louder than anything the voice leaves behind."""
+        if run.loud < RAISED_FRAMES or run.adult + run.child < RAISED_VOICED:
+            return False
+        if run.peak < max(RAISED_MIN_LEVEL, RAISED_OVER * run.threshold):
+            return False
+        return float(np.median(run.pitches + run.high)) <= RAISED_MAX_HZ
 
     def _missed(self, run: _Run) -> None:
         """A grown-up-sounding run that ended without interrupting: say why in the log (the baby's babble and
@@ -1258,7 +1281,8 @@ class LiveAudio:
         if run is not None and det is not None:  # in numbers (never the sound): what cut in, and what it had to reach
             log.info("live voice: barge-in taken: by=%s speech_ms=%d loud=%d in_band=%d above=%d pitch_hz=%d "
                      "peak=%.3f threshold=%.3f echo_ref=%.3f coupling=%.3f floor=%.3f queued_ms=%d",
-                     "stop_word" if stop is not None else "speech", int((now - onset) * 1000), run.loud, run.adult,
+                     "stop_word" if stop is not None else "raised_voice" if run.raised else "speech",
+                     int((now - onset) * 1000), run.loud, run.adult,
                      run.child, round(pitch), run.peak, run.threshold, run.echo_ref, det.coupling, det.floor or 0.0,
                      int(self.queued_s * 1000))
         if stop is not None:
@@ -1271,6 +1295,10 @@ class LiveAudio:
         self._notify("interrupted", {"speech_s": round(now - onset, 2), "pitch_hz": round(pitch), "voice": voice})
         if stop is not None:  # no waiting for ChatGPT's caption of so short a word: the call goes quiet now
             self._notify("stop_word", {"said": stop[0]})
+        elif run is not None and run.raised:
+            # a raised voice over it means "stop" whatever the word was (speech-to-text often has no caption for a
+            # shout): quiet now and listening, as for "wait", instead of talking on when no words come
+            self._notify("stop_word", {"said": "wait", "raised": True})
 
     def _check_held(self, now: float) -> None:
         """Held, and no words from ChatGPT: a false alarm once they stop (at the latest FALSE_ALARM_MAX_S), or

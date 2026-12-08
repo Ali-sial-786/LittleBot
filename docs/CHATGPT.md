@@ -154,6 +154,10 @@ word. The face goes from speaking to listening at once.
 * Stand within about a metre and speak normally; a loud TV or someone else talking nearby can
   still interrupt it.
 
+**A raised voice** ("STOP!" said loudly) interrupts at once, however short and whatever its pitch: a sound far
+louder than the voice's echo for a tenth of a second, voiced, and below a baby's squeal. LittleBot goes quiet
+and listens (as for "wait"); the log says `barge-in taken: by=raised_voice`.
+
 **Without echo cancelling** (until you run the script, or with `chatgpt.live_barge_in: off`) it
 is one at a time, as before: if the microphone stayed open, ChatGPT would hear its own voice and
 answer itself. So the conversation is **half-duplex**: while LittleBot's voice is playing, and for

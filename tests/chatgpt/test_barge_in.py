@@ -263,6 +263,21 @@ def test_with_a_floor_holder_only_their_voice_talks_over_it_a_child_too():
     assert first_fire(mum, prepare=_with_floor(dad_band)) is None  # another grown-up at another pitch: no
 
 
+def test_a_raised_voice_interrupts_though_short_and_higher_than_their_talking_voice():
+    # "STOP!" said loudly over a long answer: a fifth of a second, at 300 Hz from a parent who talks at 120 Hz, far
+    # louder than anything the voice leaves at the microphone (the robot, 2026-12-08: eleven turned down, none taken)
+    dad_band = (120 / 1.4, 120 * 1.4)
+    stop = ECHO + NOISE + at(voiced(300, 0.2, 0.4, seed=8, syll=0.5))
+    fired = first_fire(stop, prepare=_with_floor(dad_band))
+    assert fired is not None and fired <= 2.2
+    assert first_fire(stop) is not None  # with nobody's floor too
+    # not: the same short sound at a talking level, a loud bang (no pitch), a baby's loud squeal
+    assert first_fire(ECHO + NOISE + at(voiced(300, 0.2, 0.05, seed=8, syll=0.5)), prepare=_with_floor(dad_band)) is None
+    bang = (np.random.default_rng(3).standard_normal(int(0.2 * RATE)) * 0.5).astype(np.float32)
+    assert first_fire(ECHO + NOISE + at(bang)) is None
+    assert first_fire(ECHO + NOISE + at(voiced(520, 0.4, 0.4, seed=9))) is None
+
+
 def test_a_grown_up_who_didnt_get_through_is_logged_with_why(caplog):
     caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
     assert first_fire(ECHO + NOISE + at(voiced(130, 0.2, 0.05))) is None  # "mm": too short
