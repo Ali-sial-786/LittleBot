@@ -302,7 +302,7 @@ class Spotify(Skill):
         self._state_at: float | None = None
         self._voice = False  # someone is talking to LittleBot (wake word .. session end)
         self._session_seen = False
-        self._duck_from: int | None = None  # the volume to bring back after the voice session
+        self._duck_kept: int | None = None  # (_duck_from, below)
         self._duck_to: int | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subs: list[Any] = []
@@ -773,6 +773,11 @@ class Spotify(Skill):
         dev_id = str(dev["id"])
         duck = self._duck_level()
         vol = _int(dev.get("volume_percent"))
+        left = self._left_down(vol)
+        if left is not None:  # still quiet from a chat before a restart: it comes back up (now, or after this chat)
+            self._duck_to = vol
+            self._duck_from = left
+            log.info("spotify: the music was left turned down (%d%%); back to %d%%", vol, left)
         quiet = self._voice and vol is not None and vol > duck
         if quiet:  # a voice session is on: start quietly, and come back up when it ends
             if self._duck_from is None:
@@ -909,6 +914,49 @@ class Spotify(Skill):
         return True, f"Music volume {new}%."
 
     # ------------------------------------------------------------ ducking
+    @property
+    def _duck_from(self) -> int | None:
+        """The volume to bring back after the voice session (None: not turned down)."""
+        return self._duck_kept
+
+    @_duck_from.setter
+    def _duck_from(self, value: int | None) -> None:
+        # Kept in a file too: LittleBot restarted while the music was turned down forgot the real volume, and the
+        # receiver stayed at the quiet level for good ("when Spotify is playing it's quiet", the owner, 2026-12-08).
+        if value == self._duck_kept:
+            return
+        self._duck_kept = value
+        try:
+            f = self._duck_file()
+            if value is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(json.dumps({"from": int(value), "to": self._duck_level()}), encoding="utf-8")
+        except OSError:
+            log.debug("spotify: the turned-down volume wasn't saved", exc_info=True)
+
+    def _duck_file(self) -> Path:
+        return Path(self.ctx.config.data_path) / "spotify_duck.json"
+
+    def _left_down(self, vol: int | None) -> int | None:
+        """The volume from before a chat that never brought it back (LittleBot restarted meanwhile), when the
+        receiver is still at the quiet level; else None."""
+        if self._duck_kept is not None or vol is None:
+            return None
+        try:
+            kept = json.loads(self._duck_file().read_text(encoding="utf-8"))
+            back, to = int(kept["from"]), int(kept["to"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if abs(vol - to) > 2 or back <= vol:  # changed since (their choice), or nothing to bring back
+            try:
+                self._duck_file().unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+        return max(0, min(100, back))
+
     def _duck_level(self) -> int:
         try:
             return max(0, min(100, int(getattr(self.cfg, "spotify_duck_percent", 20))))

@@ -605,3 +605,26 @@ async def test_unexpected_answers_are_handled(ctx, fake: FakeSpotify):
     st: Any = await sp.now_playing(fresh=True)
     assert st["title"] is None and not st["on_littlebot"]
     await sp.stop()
+
+
+async def test_a_restart_while_turned_down_does_not_leave_the_music_quiet(ctx, fake: FakeSpotify, tmp_path):
+    """LittleBot restarted in the middle of a chat: the receiver stays at the quiet level. The next music comes back
+    to the volume from before (it stayed quiet for good; the owner, 2026-12-08)."""
+    ctx.config.data_dir = str(tmp_path)
+    sp = spotify_skill(ctx, fake)
+    await sp.start()
+    fake.playing_on(DEVICE, volume=60)
+    ctx.bus.publish("audio.wake_word", {})
+    await settle()
+    assert volumes(fake) == ["20"]
+    sp._tasks.clear()
+    sp._subs.clear()  # (the restart: nothing brings it back)
+    fake.playing_on(DEVICE, volume=20)
+    again = spotify_skill(ctx, fake)
+    await again.start()
+    await again.play_choice(Choice("artist", "Queen", context_uri="spotify:artist:Queen"), show_card=False)
+    await asyncio.sleep(0.7)
+    await settle()
+    assert volumes(fake)[-1] == "60" and not again.status()["ducked"]
+    assert not (tmp_path / "spotify_duck.json").exists()
+    await again.stop()
