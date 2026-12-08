@@ -240,7 +240,7 @@ class VoiceSession:
         self._music_after = False  # music started under this answer: end once it was heard (the music comes up)
         self._unsure: tuple[str, ...] = ()  # the words speech-to-text wasn't sure of in their last turn
         self._quiet_end = False  # the brain called end_conversation: nothing more is said, and the session ends
-        self._told_to_stop = False  # STOP_SOUND as it ends, then sleep (_cleanup)
+        self._told_to_stop = False  # STOP_SOUND as it ends (_cleanup)
         self._handover: list[Any] = []  # take-overs to run after the session (a video, an activity ...)
         self._suspended = False
         self._our_state: RobotState | None = None
@@ -1883,8 +1883,8 @@ class VoiceSession:
         current = self.ctx.state.state
         if self._our_state is not None and current in (RobotState.LISTENING, RobotState.SPEAKING, RobotState.THINKING):
             self.ctx.state.release(current, "assistant session ended")
-        if self._told_to_stop:
-            self._sleep_now()
+        # Told to stop: quiet, the chat over, but awake (it slept at once before; "making it stop made it go to
+        # sleep right away", the owner, 2026-12-08). "Go to sleep" still puts it to sleep.
         if self.carry is not None:
             self.carry.drop(self.end_reason or "session ended")
         if self._faces is not None:
@@ -1946,20 +1946,6 @@ class VoiceSession:
             self.audio.unmute()  # (cutting an answer off mutes it)
         if self.play_sound(STOP_SOUND, cue=True):
             await asyncio.sleep(STOP_SOUND_S)
-
-    def _sleep_now(self) -> None:
-        """Told to stop: asleep at once (the wake word still wakes it). Not while a video, music, Android or WhatsApp
-        is on: "stop" ended the chat, not what they are watching, listening to or using."""
-        video_on, spotify = self._media_on()
-        android = getattr(self.ctx, "android", None)
-        android_on = android is not None and getattr(android, "active", False) is True
-        calls = getattr(self.ctx, "calls", None)
-        calls_on = calls is not None and getattr(calls, "active", False) is True
-        sm = self.ctx.state
-        if video_on or spotify is not None or android_on or calls_on or sm.state != RobotState.IDLE:
-            return
-        if sm.transition(RobotState.SLEEPING, "told to stop"):
-            log.info("assistant: told to stop; asleep now")
 
     async def run_handover(self) -> list[str]:
         """The take-overs asked for in the last turn (a video, an activity, sleep), once everything is handed back."""

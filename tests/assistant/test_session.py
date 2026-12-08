@@ -1346,7 +1346,7 @@ async def test_its_own_voice_heard_back_is_not_a_turn() -> None:
     await _wait(lambda: not svc.status()["active"])
     assert svc.last_call["ended_reason"] == "said stop"  # without a word
     assert len(tts.said) == 1
-    assert svc.ctx.state.state == RobotState.SLEEPING  # told to stop: asleep at once (the owner, 2026-11-03)
+    assert svc.ctx.state.state != RobotState.SLEEPING  # told to stop: quiet, but awake (the owner, 2026-12-08)
 
 
 async def test_its_own_words_said_well_before_their_turn_began_are_theirs() -> None:
@@ -1381,7 +1381,7 @@ async def test_stop_word_ends_wait_word_only_quiets() -> None:
     await _wait(lambda: not svc.status()["active"])
     assert svc.last_call["ended_reason"] == "they said stop"
     assert audio.cues == [(480, 48000)]  # the short "stopped listening" sound (FakeAudio's samples)
-    assert svc.ctx.state.state == RobotState.SLEEPING
+    assert svc.ctx.state.state != RobotState.SLEEPING
 
 
 async def test_only_one_voice_ever_talks() -> None:
@@ -1655,7 +1655,7 @@ async def test_told_to_stop_in_its_own_words_the_brain_ends_the_call_without_a_w
     await _wait(lambda: not svc.status()["active"])
     assert svc.last_call["ended_reason"] == "asked to stop"
     assert tts.said == []
-    assert len(audio.cues) == 1 and svc.ctx.state.state == RobotState.SLEEPING
+    assert len(audio.cues) == 1 and svc.ctx.state.state != RobotState.SLEEPING
 
 
 async def test_told_to_stop_while_a_video_is_on_it_stays_awake() -> None:
