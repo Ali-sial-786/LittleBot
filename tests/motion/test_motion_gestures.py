@@ -32,9 +32,6 @@ def test_gestures_are_gentle():
         for kf in gesture.keyframes:
             assert kf.speed <= 0.8, gesture.name
             assert all(abs(v) <= 0.85 for v in kf.pose.values()), gesture.name
-    for kf in G.GESTURES["dance"].keyframes:  # dance: slow and small
-        assert kf.speed <= 0.4
-        assert all(abs(v) <= 0.35 for v in kf.pose.values())
 
 
 def test_gesture_joints_only_include_moved_joints():

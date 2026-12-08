@@ -104,7 +104,10 @@ async def gesture(body: GestureBody, dash: DashState = Depends(get_dash)) -> dic
     if body.name not in motion.gestures():
         raise HTTPException(status_code=404, detail="Unknown gesture.")
     _servos_or_409(dash)
-    dash.spawn(motion.run_gesture(body.name), name="motion")
+    from littlebot.motion import show  # noqa: PLC0415
+
+    # awake first, and with a face to match (a dance bounces on the screen for as long as the body dances)
+    dash.spawn(show.perform(dash.ctx, body.name, source="dashboard"), name="motion")
     return {"ok": True, "started": body.name}
 
 
