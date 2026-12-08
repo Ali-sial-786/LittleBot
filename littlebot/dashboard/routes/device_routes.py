@@ -71,7 +71,19 @@ def sound_view(ctx: Any, audio_status: Any = None) -> dict[str, Any]:
         "mic_enabled": mic_enabled,
         "mic_level": round(max(0.0, min(1.0, level)), 4) if level is not None and mic_enabled else None,
         "listening": bool(st.get("listening")) and mic_enabled,
+        # the wake word: "listening" (waiting for "Hey LittleBot"), "paused", "disabled", "unavailable" or None
+        "wake": _wake_state(ctx) if mic_enabled else None,
     }
+
+
+def _wake_state(ctx: Any) -> str | None:
+    wake = getattr(ctx, "wake", None)
+    if wake is None:
+        return None
+    try:
+        return str(wake.status().get("state") or "") or None
+    except Exception:  # noqa: BLE001 - status never raises
+        return None
 
 
 # ----------------------------------------------------------------- audio

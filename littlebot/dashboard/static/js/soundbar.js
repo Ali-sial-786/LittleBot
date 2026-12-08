@@ -264,7 +264,11 @@ export function soundBar(app) {
     micBar.style.width = `${Math.round(frac * 100)}%`;
     meterFill.style.width = `${Math.round(frac * 100)}%`;
     meter.setAttribute('aria-valuenow', String(Math.round(frac * 100)));
-    setText(meterNote, !micOn ? '' : live ? 'LittleBot is listening.' : 'LittleBot is not listening right now.');
+    const idle = d.wake === 'listening' ? 'Waiting for “Hey LittleBot”. The bar moves once it is listening to someone.'
+      : d.wake === 'disabled' ? 'The wake word is switched off: LittleBot only listens when you start a chat.'
+        : d.wake === 'unavailable' ? 'The wake word isn’t working on this robot right now.'
+          : 'LittleBot is not in a conversation right now.';
+    setText(meterNote, !micOn ? '' : live ? 'LittleBot is listening.' : idle);
     micChip.setAttribute('aria-label', micOn ? `Microphone boost ${pct(shownGain)}${live ? ', listening' : ''}. Change microphone` : 'Microphone off (privacy). Change microphone');
     micOffNote.hidden = micOn;
     gain.el.hidden = !micOn;
