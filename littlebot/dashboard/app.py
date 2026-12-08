@@ -107,7 +107,7 @@ CONTENT_SECURITY_POLICY = "; ".join([
     "img-src 'self' data: https://i.ytimg.com",  # YouTube thumbnails for approved videos
     "connect-src 'self'",
     "font-src 'self'",
-    "media-src 'self'",  # the Photos page plays LittleBot's own videos
+    "media-src 'self' data:",  # the Photos page's own videos; an answer's sound for the phone (a data: WAV)
     "object-src 'none'",
     "frame-src 'none'",
     "frame-ancestors 'none'",

@@ -83,3 +83,26 @@ async def test_a_spoken_message_is_heard_and_answered(dctx, authed):
 
     r = await authed.post("/api/assistant/talk", content=b"not audio", headers={"Content-Type": "audio/wav"})
     assert r.status_code == 422
+
+
+async def test_an_answer_in_littlebots_voice_for_the_phone(dctx, authed):
+    import base64
+
+    from test_dashboard_assistant import _install
+
+    svc = _install(dctx)
+    dctx.privacy.set(cloud_enabled=True)
+
+    class TTS:
+        sample_rate = 48000
+
+        async def stream(self, text):
+            yield np.full(4800, 0.25, dtype=np.float32)
+
+    svc._tts = TTS()
+    r = await authed.post("/api/assistant/voice", json={"text": "It's 3 o'clock."})
+    assert r.status_code == 200, r.text
+    with wave.open(io.BytesIO(base64.b64decode(r.json()["audio"]))) as w:
+        assert w.getframerate() == 24000 and w.getnframes() == 2400 and w.getnchannels() == 1
+    dctx.privacy.set(cloud_enabled=False)
+    assert (await authed.post("/api/assistant/voice", json={"text": "hi"})).status_code == 403

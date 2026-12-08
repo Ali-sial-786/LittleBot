@@ -20,7 +20,7 @@ import { wakeClipsPanel } from './wake_clips_panel.js';
 const SPEAK_KEY = 'littlebot.assistant.speak';
 const ANSWER_KEY = 'littlebot.assistant.answer';
 // where an answer is spoken: [value, label]
-const ANSWER_FROM = [['robot', 'LittleBot speaks the answer'], ['phone', 'This phone speaks the answer'], ['both', 'Both speak the answer'], ['none', 'No voice: text only']];
+const ANSWER_FROM = [['robot', 'LittleBot speaks the answer'], ['phone', 'This phone speaks the answer (LittleBot’s voice)'], ['both', 'Both speak the answer'], ['none', 'No voice: text only']];
 const KEY_HELP = {
   deepgram: 'DEEPGRAM_API_KEY: fast speech-to-text that knows when you have finished talking',
   cartesia: 'CARTESIA_API_KEY: the fastest natural voice',
@@ -147,14 +147,40 @@ function loadAnswer() {
 function saveAnswer(v) {
   try { localStorage.setItem(ANSWER_KEY, v); } catch { /* private mode */ }
 }
-// This phone (or computer) reads a reply aloud with its own voice. Nothing is sent anywhere for it.
-function phoneSay(text) {
+// This phone (or computer) says a reply: in LittleBot's own voice (the robot makes the sound, the phone plays it),
+// or, when that isn't available, with the phone's built-in voice.
+// One <audio> for the page: phones only let a page play sound after a tap, so every tap on Talk / Send "unlocks"
+// it with a moment of silence, and the answer then plays on the same element.
+const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
+let player = null;
+function unlockPhoneVoice() {
   try {
-    if (!('speechSynthesis' in window) || !text) return false;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
-    return true;
-  } catch { return false; }
+    if (!player) player = new Audio();
+    if (!player.paused && player.src !== SILENCE) return; // an answer is playing: leave it
+    player.src = SILENCE;
+    const p = player.play();
+    if (p && p.catch) p.catch(() => {});
+  } catch { /* no audio on this browser */ }
+}
+function builtInSay(text) {
+  try {
+    if (!('speechSynthesis' in window) || !text) return;
+    const synth = window.speechSynthesis;
+    if (synth.speaking || synth.pending) synth.cancel();
+    // Android drops a speak() that comes straight after cancel(): give it a moment
+    setTimeout(() => { try { synth.resume(); synth.speak(new SpeechSynthesisUtterance(text)); } catch { /* no voice */ } }, 150);
+  } catch { /* no voice */ }
+}
+async function phoneSay(text) {
+  if (!text) return;
+  try {
+    const res = await post('/assistant/voice', { text: text.slice(0, 1500) }, { timeout: 30000 });
+    if (!player) player = new Audio();
+    player.src = `data:${res.type || 'audio/wav'};base64,${res.audio}`;
+    await player.play();
+  } catch {
+    builtInSay(text);
+  }
 }
 
 export default {
@@ -196,7 +222,7 @@ export default {
 
     async function toggleMic() {
       if (busy) return;
-      if (phoneSpeaks()) phoneSay(' '); // phones only let a page speak after a tap: this is the tap
+      if (phoneSpeaks()) unlockPhoneVoice(); // phones only let a page play sound after a tap: this is the tap
       if (!micLive) { fileIn.click(); return; }
       if (recorder) { recorder.stop(); return; }
       let stream;
@@ -272,7 +298,7 @@ export default {
       bubble('user', text);
       const pending = bubble('robot', '…');
       try {
-        if (phoneSpeaks()) phoneSay(' ');
+        if (phoneSpeaks()) unlockPhoneVoice();
         const res = await post('/assistant/chat', { text, speak: robotSpeaks() });
         pending.remove();
         shown(res);

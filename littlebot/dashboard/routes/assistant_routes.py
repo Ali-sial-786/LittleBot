@@ -142,6 +142,58 @@ async def talk(request: Request, speak: bool = Query(False), dash: DashState = D
     return scrub({**res, "heard": heard})
 
 
+class VoiceBody(Body):
+    text: str = Field(..., min_length=1, max_length=1500)
+
+    @field_validator("text")
+    @classmethod
+    def _text(cls, v: str) -> str:
+        return clean_text(v, max_len=1500)
+
+
+def _wav_base64(samples: Any, rate: int) -> str:
+    """Float32 mono speech as a small WAV (16-bit, at most 24 kHz), base64 for a JSON answer."""
+    import base64  # noqa: PLC0415
+    import io  # noqa: PLC0415
+    import wave  # noqa: PLC0415
+
+    import numpy as np  # noqa: PLC0415
+
+    a = np.asarray(samples, dtype=np.float32).reshape(-1)
+    while rate > 24000 and rate % 2 == 0:  # halve: speech keeps all it needs
+        a = (a[: len(a) // 2 * 2].reshape(-1, 2).mean(axis=1))
+        rate //= 2
+    pcm = (np.clip(a, -1.0, 1.0) * 32767.0).astype("<i2")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(int(rate))
+        w.writeframes(pcm.tobytes())
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+@router.post("/voice")
+async def voice(body: VoiceBody, dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    """An answer in LittleBot's own voice, for the phone to play ("Spoken answer: this phone"): a WAV in base64.
+    Nothing plays on the robot."""
+    import numpy as np  # noqa: PLC0415
+
+    svc = _assistant(dash)
+    if dash.ctx.config.is_offline or not dash.ctx.privacy.cloud_enabled:
+        raise HTTPException(status_code=403, detail="LittleBot's voice needs cloud communication (Privacy page).")
+    try:
+        tts = svc.tts()
+        chunks = [np.asarray(c, dtype=np.float32) async for c in tts.stream(body.text)]
+        rate = int(getattr(tts, "sample_rate", 48000))
+    except Exception as e:  # noqa: BLE001 - the phone falls back to its own voice
+        log.info("dashboard: voice for the phone failed (%s)", getattr(e, "kind", type(e).__name__))
+        raise HTTPException(status_code=503, detail="LittleBot's voice isn't available right now.") from None
+    if not chunks:
+        raise HTTPException(status_code=503, detail="LittleBot's voice isn't available right now.")
+    return {"audio": _wav_base64(np.concatenate(chunks), rate), "type": "audio/wav"}
+
+
 @router.post("/say")
 async def say(body: SayBody, dash: DashState = Depends(get_dash)) -> dict[str, Any]:
     """Intercom: LittleBot says ``text`` now (in its assistant voice when it can)."""

@@ -594,7 +594,8 @@ class AssistantService(Service):
             ended.clear()
             await stream.finish()
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(ended.wait(), timeout=wait_s)
+                # words already in (a provider that ends turns itself): only a short wait for any more
+                await asyncio.wait_for(ended.wait(), timeout=2.0 if heard else wait_s)
             await asyncio.sleep(0.2)
         finally:
             with contextlib.suppress(Exception):
