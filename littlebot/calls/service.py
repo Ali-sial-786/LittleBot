@@ -119,6 +119,7 @@ KEEP_AWAKE_EVERY_S = 30.0
 CHILD_RECENT_S = 15.0  # voice recognition saying the child spoke this recently refuses the voice's requests
 CALL_END_GRACE_S = 3.0  # a call's buttons and pictures gone this long: the call is over
 TEARDOWN_TIMEOUT_S = 6.0
+START_EXTRA_S = 30.0  # on top of start_timeout_seconds: the most the whole start may take before it gives up
 KILL_WAIT_S = 2.0  # after the kill, anything of Chromium still there is waited for this long
 SETTLE_S = 1.0  # the memory comes back a moment after Chromium is gone
 SEARCH_WAIT_S, CHAT_WAIT_S, HEADER_WAIT_S, BUTTON_WAIT_S, CALL_WAIT_S = 4.0, 8.0, 6.0, 3.0, 12.0
@@ -452,30 +453,16 @@ class CallsService(Service):
         log.info("calls: opening WhatsApp (from %s%s)%s", source,
                  f", to {kind} call {who[0]}" if who else ", to answer a call" if answer else "",
                  f"; {free} MB of memory free" if free is not None else "")
+        step = ["starting"]
         try:
-            await asyncio.to_thread(self._kill_leftovers, "before opening")
-            profile = await asyncio.to_thread(self._profile)
-            await self._borrow_camera(s)
-            width, height = self.ctx.config.display.width, self.ctx.config.display.height
-            switches = [*EXTRA_SWITCHES, *(["--disable-notifications"] if s.hide else []), *self.cfg.extra_args,
-                        *self._extra]
-            s.backend = BrowserKioskBackend(
-                self._path, user_data_dir=profile, width=width, height=height, extra_args=switches,
-                launcher=self._launcher, kiosk=self._use_kiosk(), label="WhatsApp window", incognito=False)
-            await s.backend.open(scripts.loading_url(self._theme()))
-            port, path = await self._devtools_address(s, profile)
-            s.cdp = await self._connect(f"ws://127.0.0.1:{port}{path}")
-            s.cdp.on_event(lambda method, params, sid, s=s: self._on_devtools(s, method, params, sid))
-            await self._setup(s)
-            if s.ended:
-                raise CDPError("closed while starting")
-            s.state = "loading"
-            result = await self._page(s, "Page.navigate", {"url": self._home})
-            if result.get("errorText"):
-                log.info("calls: WhatsApp didn't load (%s)", str(result["errorText"])[:80])
+            # Every step answers in seconds or fails by itself, but one that never returned left "Opening WhatsApp…"
+            # on the screen for good (the robot, 2026-12-08: nothing in the log after "opening WhatsApp"). The whole
+            # start gets a limit, and the log says which step it was at.
+            await asyncio.wait_for(self._bring_up(s, BrowserKioskBackend, step),
+                                   float(self.cfg.start_timeout_seconds) + START_EXTRA_S)
         except (CDPError, PlayerBackendError, OSError, TimeoutError, ValueError, KeyError) as e:
             if not s.ended:
-                log.warning("calls: WhatsApp couldn't open (%s: %s)", type(e).__name__, str(e)[:160])
+                log.warning("calls: WhatsApp couldn't open (%s: %s; at: %s)", type(e).__name__, str(e)[:160], step[0])
                 self.close_soon("failed to start")
             await self._wait_teardowns()
             return self._fail("failed")
@@ -486,6 +473,36 @@ class CallsService(Service):
         self._awake(s, now)
         self._spawn(s, self._watch(s))
         return self._ok(s)
+
+    async def _bring_up(self, s: _Session, BrowserKioskBackend: Any, step: list[str]) -> None:  # noqa: N803
+        """Chromium up, connected and set up, WhatsApp asked to load. ``step[0]``: what it is doing, for the log."""
+        step[0] = "clearing old windows"
+        await asyncio.to_thread(self._kill_leftovers, "before opening")
+        profile = await asyncio.to_thread(self._profile)
+        step[0] = "getting the camera"
+        await self._borrow_camera(s)
+        width, height = self.ctx.config.display.width, self.ctx.config.display.height
+        switches = [*EXTRA_SWITCHES, *(["--disable-notifications"] if s.hide else []), *self.cfg.extra_args,
+                    *self._extra]
+        s.backend = BrowserKioskBackend(
+            self._path, user_data_dir=profile, width=width, height=height, extra_args=switches,
+            launcher=self._launcher, kiosk=self._use_kiosk(), label="WhatsApp window", incognito=False)
+        step[0] = "starting Chromium"
+        await s.backend.open(scripts.loading_url(self._theme()))
+        step[0] = "waiting for Chromium"
+        port, path = await self._devtools_address(s, profile)
+        step[0] = "connecting to Chromium"
+        s.cdp = await self._connect(f"ws://127.0.0.1:{port}{path}")
+        s.cdp.on_event(lambda method, params, sid, s=s: self._on_devtools(s, method, params, sid))
+        step[0] = "setting the page up"
+        await self._setup(s)
+        if s.ended:
+            raise CDPError("closed while starting")
+        s.state = "loading"
+        step[0] = "loading WhatsApp"
+        result = await self._page(s, "Page.navigate", {"url": self._home})
+        if result.get("errorText"):
+            log.info("calls: WhatsApp didn't load (%s)", str(result["errorText"])[:80])
 
     async def _others_make_way(self) -> None:
         """One thing on the screen at a time: the browser view, Android, phone mirroring and the baby camera close
