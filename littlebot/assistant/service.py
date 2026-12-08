@@ -393,8 +393,9 @@ class AssistantService(Service):
         return out
 
     async def start_session(self, *, parent_present: bool = True, carry: Any = None,
-                            source: str = "wake") -> dict[str, Any]:
-        """As GPT-Live's: ``carry`` is what was said with the wake word (dropped by the caller if this fails)."""
+                            source: str = "wake", opening: str = "") -> dict[str, Any]:
+        """As GPT-Live's: ``carry`` is what was said with the wake word (dropped by the caller if this fails).
+        ``opening``: words LittleBot says first, then it listens (a game started from a button)."""
         reason = self.blocked_reason(parent_present)
         if reason:
             return {"ok": False, "error": reason, "detail": ERRORS[reason]}
@@ -404,6 +405,7 @@ class AssistantService(Service):
 
         self._loop = asyncio.get_running_loop()
         session = VoiceSession(self, carry=carry, source=source)
+        session.opening = str(opening or "")
         lease = lease_for(self, lambda why: self._end_threadsafe(why))
         if lease is None:
             return {"ok": False, "error": "busy", "detail": ERRORS["busy"]}

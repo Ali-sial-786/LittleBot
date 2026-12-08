@@ -198,6 +198,7 @@ class VoiceSession:
         self.ctx = svc.ctx
         self.cfg = svc.ctx.config.assistant
         self.carry = carry
+        self.opening = ""  # said first, before listening for them (a game started from a button)
         self.source = source
         self.lease: Any = None
         self.audio: Any = None
@@ -311,6 +312,8 @@ class VoiceSession:
         try:
             await self._open()
             if not self._ended.is_set():
+                if self.opening.strip():
+                    self.announce(self.opening)
                 await self._main()
         except asyncio.CancelledError:
             self.end_reason = self.end_reason or "cancelled"

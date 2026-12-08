@@ -28,6 +28,7 @@ import pygame
 
 from littlebot.games import art
 from littlebot.games.catalog import GAMES, GameInfo
+from littlebot.games.voice import launch as voice
 from littlebot.screens.base import (
     BODY_PX,
     PRESENTER_BOX,
@@ -488,21 +489,52 @@ def _icon_heart(s: pygame.Surface, z: float, col: art.Color) -> None:
     pygame.draw.polygon(s, col, art.heart_points(z / 2, z / 2, z * 0.68))
 
 
+def _icon_talk(s: pygame.Surface, z: float, col: art.Color) -> None:
+    """A speech bubble: the games played by talking (trivia, categories, riddles ...)."""
+    dark = art.inkier(col, 0.3)
+    body = pygame.Rect(z * 0.1, z * 0.16, z * 0.8, z * 0.52)
+    tail = [(z * 0.3, z * 0.62), (z * 0.24, z * 0.88), (z * 0.52, z * 0.64)]
+    pygame.draw.rect(s, dark, body, border_radius=int(z * 0.2))
+    pygame.draw.polygon(s, dark, tail)
+    inner = body.inflate(-z * 0.09, -z * 0.09)
+    pygame.draw.rect(s, art.lighten(col, 0.25), inner, border_radius=int(z * 0.16))
+    pygame.draw.polygon(s, art.lighten(col, 0.25), [(z * 0.33, z * 0.6), (z * 0.29, z * 0.79), (z * 0.47, z * 0.62)])
+    for fx in (0.33, 0.5, 0.67):
+        pygame.draw.circle(s, art.WHITE, (z * fx, z * 0.42), z * 0.055)
+
+
 _ICONS: dict[str, Callable[[pygame.Surface, float, art.Color], None]] = {
     "bubbles": _icon_bubbles, "peekaboo": _icon_peekaboo, "colours": _icon_colours, "star": _icon_star,
     "memory": _icon_memory, "tictactoe": _icon_tictactoe, "reaction": _icon_reaction, "rps": _icon_rps,
+    **{gid: _icon_talk for gid in voice.VOICE_IDS},
 }
 
 
 # ---------------------------------------------------------------- building
+def everything(ctx: Any) -> list[GameInfo]:
+    """Every game a tap can start: the on-screen games, then the talking games (trivia, categories ...)."""
+    games = getattr(ctx, "games", None)
+    catalog = list(GAMES)
+    if games is not None and getattr(games, "catalog", None):
+        catalog = list(games.catalog.values())
+    return catalog + voice.listing(ctx)
+
+
 def _starter(ctx: Any) -> Callable[[str, Callable[[bool, str], None]], None] | None:
     """Start a game like the dashboard's Play button: ``ctx.games.start(id)`` on the robot's loop."""
     games = getattr(ctx, "games", None)
-    if games is None:
+    if games is None and not voice.available(ctx):
         return None
 
     def start(game_id: str, done: Callable[[bool, str], None]) -> None:
         async def go() -> None:
+            if game_id in voice.VOICE_IDS:  # a talking game: it says its first words and listens
+                res = await voice.launch(ctx, game_id, source="screen")
+                done(bool(res.get("ok")), str(res.get("error") or ""))
+                return
+            if games is None:
+                done(False, "LittleBot can't start a game right now.")
+                return
             try:
                 ok = bool(await games.start(game_id, source="screen"))
             except Exception:  # noqa: BLE001
@@ -531,11 +563,7 @@ async def _build(spec: dict[str, Any], ctx: Any, host: Any) -> Card | None:
         child = ctx.settings.child_age_months()
     except Exception:  # noqa: BLE001
         log.debug("no child age", exc_info=True)
-    games = getattr(ctx, "games", None)
-    catalog = list(GAMES)
-    if games is not None and getattr(games, "catalog", None):
-        catalog = list(games.catalog.values())
-    chosen = pick(catalog, str(spec.get("ages") or "all"), child)
+    chosen = pick(everything(ctx), str(spec.get("ages") or "all"), child)
     if not chosen:
         return None
     return GamesMenuCard(spec, host, games=chosen, start=_starter(ctx))
@@ -556,4 +584,4 @@ SAMPLES: list[dict[str, Any]] = [
     {"card": KIND, "ages": "big"},
 ]
 
-__all__ = ["SAMPLES", "GamesMenuCard", "blurb", "game_icon", "pick", "play_button"]
+__all__ = ["SAMPLES", "GamesMenuCard", "blurb", "everything", "game_icon", "pick", "play_button"]

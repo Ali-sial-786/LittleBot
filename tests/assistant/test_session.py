@@ -487,6 +487,16 @@ async def test_announce_in_a_session_and_outside() -> None:
     await svc.stop_session("test")
 
 
+async def test_a_session_can_open_with_its_own_words_then_listen() -> None:
+    svc, stt, tts, _ = _service(Scripted(), follow_up_seconds=1.0)
+    await svc.start()
+    res = await svc.start_session(source="dashboard", opening="Who's playing?")  # a game started from a button
+    assert res["ok"]
+    await _wait(lambda: "Who's playing?" in tts.said)
+    assert svc.status()["active"]  # and it stays, listening for the answer
+    await svc.stop_session("test")
+
+
 async def test_pipeline_choice() -> None:
     ctx = make_test_context()
     svc = AssistantService(ctx)

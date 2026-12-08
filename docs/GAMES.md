@@ -28,6 +28,12 @@ pop bubbles side by side. Sounds are LittleBot's gentle built-in effects at the 
 * **Dashboard** -> **Games** (in the side bar; on a phone under *More*): Play / Stop / Restart,
   the time left, and the game length (game default, 2, 3, 5 or 10 minutes; remembered in that
   browser). The big STOP button stops a game too.
+* **Talking games from a button**: the nine voice games (trivia, categories, two truths and a lie, higher or
+  lower, closest wins, hangman, twenty questions, riddles, would you rather) are listed next to the on-screen
+  games on the dashboard's Games page ("Talking games"), in the games card and in the settings panel's Games
+  tab. Play (`POST /api/games/voice/{id}/start`, `littlebot/games/voice/launch.py`) starts the game, LittleBot
+  says the first words and a voice chat opens so players answer without the wake word. Party games start in
+  their lobby ("who's playing?").
 * **Voice**: the AI tools call `ctx.games.list()`, `await ctx.games.start(id)` and `ctx.games.stop()`.
 * **Rock Paper Scissors with your hand**: needs the camera switched on (Privacy) and the hand models
   (`scripts/download_models.py hands`; the installer gets them). A few frames just after "Shoot!" are

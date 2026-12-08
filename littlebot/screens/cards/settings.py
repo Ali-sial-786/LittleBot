@@ -105,7 +105,7 @@ from littlebot.screens.base import (
 )
 from littlebot.screens.cards import _kit
 from littlebot.screens.cards.games import COLOURS as GAME_COLOURS
-from littlebot.screens.cards.games import _starter, game_icon, pick
+from littlebot.screens.cards.games import _starter, everything, game_icon
 
 log = logging.getLogger("littlebot.screens.settings")
 
@@ -2540,11 +2540,7 @@ _ICONS: dict[str, Callable[[pygame.Surface, float, art.Color], None]] = {
 
 # ---------------------------------------------------------------- building
 async def _build(spec: dict[str, Any], ctx: Any, host: Any) -> Card | None:
-    games = getattr(ctx, "games", None)
-    catalog = list(GAMES)
-    if games is not None and getattr(games, "catalog", None):
-        catalog = list(games.catalog.values())
-    return SettingsCard(spec, host, link=RobotLink(ctx), games=pick(catalog, "all", None))
+    return SettingsCard(spec, host, link=RobotLink(ctx), games=everything(ctx))
 
 
 register(CardType(
