@@ -434,6 +434,15 @@ async def test_no_backup_card_when_none_is_needed_or_it_is_too_late() -> None:
     assert shows.calls[0]["messages"][0]["content"].endswith("\nThe screen shows now: a facts card: Japan")
     short = ScriptedProvider([("tool", "show_on_screen", BREAKER_CARD)])
     assert await Brain(ctx, provider=short).card_after("thanks", "You're welcome!", box) is None
+    cleared: list[int] = []  # an old card about something else comes off; with nothing showing there is nothing to clear
+    gone = ScriptedProvider(["clear"])
+    assert await Brain(ctx, provider=gone).card_after("q", BREAKER, box, showing="a weather card: Hamilton",
+                                                      clear=lambda: cleared.append(1)) is None
+    assert cleared == [1]
+    await Brain(ctx, provider=ScriptedProvider(["clear"])).card_after("q", BREAKER, box, clear=lambda: cleared.append(2))
+    await Brain(ctx, provider=ScriptedProvider(["none"])).card_after("q", BREAKER, box, showing="a weather card",
+                                                                     clear=lambda: cleared.append(3))
+    assert cleared == [1]
     assert short.calls == [] and box.ran == []
     failed = ScriptedProvider([], error="timeout")
     assert await Brain(ctx, provider=failed).card_after("q", BREAKER, box) is None

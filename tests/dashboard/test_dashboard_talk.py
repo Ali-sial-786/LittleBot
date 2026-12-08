@@ -156,7 +156,7 @@ async def test_a_dashboard_answer_without_a_card_gets_the_backup_card(dctx):
     box = SimpleNamespace(failed=[])
     asked = []
 
-    async def card_after(question, answer, toolbox, *, showing="", still=lambda: True):
+    async def card_after(question, answer, toolbox, *, showing="", still=lambda: True, clear=None):
         asked.append((question, answer, still()))
         return "showing: facts"
 

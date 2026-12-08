@@ -188,7 +188,10 @@ chit-chat, jokes, a plain yes or no, their words said back to them, or when they
 CARD_SYSTEM = """You put the card on a voice assistant's screen for an answer it has just said aloud. Call \
 show_on_screen once with the gist of that answer: a few words per point, never its whole sentences. """ + CARDS + """ \
 No card either for an action it just did (the volume, a video, music, a game, the lights, a note it saved), for \
-their own words said back to them (they asked it to repeat them), or when the screen already shows what fits. If this answer needs no card, reply with just: none."""
+their own words said back to them (they asked it to repeat them), or when the screen already shows what fits. If this answer needs no card, reply with just: none. But if it needs \
+no card and the screen still shows a card about a different subject than this answer (the weather, while they now \
+talk about something else), reply with just: clear. Never clear something still going on: a timer, a game, a recipe \
+being cooked, a list being made, a video, music."""
 CARD_BACKUP_CHARS = 30  # a shorter answer ("Sure, done.", "You're welcome!") never gets one
 
 # The brain's own reasoning said aloud ("Resetting a tripped breaker is general how-to knowledge, so I can answer
@@ -766,10 +769,13 @@ class Brain:
         return f"ok: {text[:3000]}" if text else "error: no answer; answer as well as you can yourself"
 
     async def card_after(self, question: str, answer: str, toolbox: Any, *, showing: str = "",
-                         still: Callable[[], bool] = lambda: True) -> str | None:
+                         still: Callable[[], bool] = lambda: True,
+                         clear: Callable[[], Any] | None = None) -> str | None:
         """The card for an answer said without one (CARD_SYSTEM), made while it is still being said: what
         show_on_screen said, or None (no card needed, too late by ``still()``, or it failed). ``showing``: what
-        the screen shows now. Never raises (except cancellation)."""
+        the screen shows now. ``clear()``: take that card off (called when the answer needs no card and the one
+        showing is about something else, so an old answer's card doesn't stay under a new subject). Never raises
+        (except cancellation)."""
         spec = next((s for s in _tool_specs(toolbox) if s.get("name") == "show_on_screen"), None)
         if spec is None or len(answer) < CARD_BACKUP_CHARS:
             return None
@@ -803,7 +809,11 @@ class Brain:
         task = asyncio.ensure_future(provider.reply(messages, system=CARD_SYSTEM, max_tokens=600,
                                                     timeout=self.cfg.reply_timeout_seconds, **kwargs))
         try:
-            await task
+            reply = await task
+            said = str(getattr(reply, "text", "") or "").strip().lower()
+            if not shown and showing and clear is not None and said.strip(" .!\"'").startswith("clear") and still():
+                clear()
+                log.info("assistant: the card on the screen was about something else; taken off")
         except asyncio.CancelledError:
             me = asyncio.current_task()
             if not shown or (me is not None and me.cancelling()):
@@ -811,6 +821,22 @@ class Brain:
         except Exception as e:  # noqa: BLE001 - no card, the answer was said all the same
             log.info("assistant: the backup card failed (%s)", getattr(e, "kind", "") or type(e).__name__)
         return shown[0] if shown else None
+
+
+def card_clearer(ctx: Any, card: Any) -> Callable[[], Any] | None:
+    """How to take ``card`` off for ``Brain.card_after`` when the talk has moved on, or None when it must stay (no
+    card, a running timer, a game being played)."""
+    screens = getattr(ctx, "screens", None)
+    if card is None or screens is None or getattr(card, "sticky", False):
+        return None
+    hub = getattr(ctx, "skills", None)
+    games = hub.get("voice_games") if hub is not None and hasattr(hub, "get") else None
+    try:
+        if (games is not None and games.active is not None) or getattr(getattr(ctx, "games", None), "active", False):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return lambda: screens.close("a new subject") if screens.current is card else None
 
 
 def _day() -> str:

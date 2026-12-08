@@ -343,3 +343,21 @@ def test_zone_is_the_homes():
     ctx, cal, _, _ = make(clock=Clock())
     assert cal.zone_name() == "America/Toronto" and cal.local().tzinfo == TZ
     ctx.db.close()
+
+
+async def test_a_calendar_card_built_without_events_shows_what_is_coming(env):
+    """The brain answers "what's on today?" from its context and asks for a calendar card by hand: the card gets
+    today's and tomorrow's events itself instead of reading "Nothing on the calendar"."""
+    from types import SimpleNamespace
+
+    from littlebot.screens.base import RecordingHost
+    from littlebot.screens.cards import calendar as card
+
+    ctx, cal, _, _ = env
+    spec = await cal.coming_spec()
+    assert spec is not None and spec["items"], spec
+    ctx.skills = SimpleNamespace(get=lambda name: cal if name == "calendar" else None)
+    built = await card.build({"card": "calendar"}, ctx, RecordingHost())
+    assert built.spec["items"] == spec["items"] and built.spec["title"] == "Today and tomorrow"
+    kept = await card.build({"card": "calendar", "title": "Friday", "items": []}, ctx, RecordingHost())
+    assert kept.spec["items"] == [] and kept.spec["title"] == "Friday"  # the skill's own (empty) day stays as it is

@@ -496,7 +496,18 @@ class CalendarCard(Card):
 
 
 async def build(spec: dict[str, Any], ctx: Any, host: CardHost) -> CalendarCard | None:
-    """The events in the spec (the calendar skill wrote them)."""
+    """The events in the spec (the calendar skill wrote them). A card asked for with no events at all (the AI built
+    it by hand after answering from what it already knew) gets today's and tomorrow's from the calendar: it said
+    "you have the dentist at three" over a page that read "Nothing on the calendar" (the robot, 2026-12-08)."""
+    if "items" not in spec:
+        hub = getattr(ctx, "skills", None)
+        cal = hub.get("calendar") if hub is not None and hasattr(hub, "get") else None
+        try:
+            filled = await cal.coming_spec(str(spec.get("title") or "")) if cal is not None else None
+        except Exception:  # noqa: BLE001 - the empty page, as before
+            filled = None
+        if filled:
+            spec = {**filled, **{k: v for k, v in spec.items() if k not in ("title",) or v}}
     return CalendarCard(spec, host)
 
 

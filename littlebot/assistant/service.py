@@ -727,8 +727,11 @@ class AssistantService(Service):
             with contextlib.suppress(Exception):
                 showing = str(screens.describe() or "")
         try:
+            from littlebot.assistant.agent import card_clearer  # noqa: PLC0415
+
             shown = await self.brain.card_after(question, answer, box, showing=showing,
-                                                still=lambda: getattr(screens, "current", None) is card_before)
+                                                still=lambda: getattr(screens, "current", None) is card_before,
+                                                clear=card_clearer(self.ctx, card_before))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - the answer was given all the same

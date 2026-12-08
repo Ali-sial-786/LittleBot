@@ -40,7 +40,7 @@ import numpy as np
 from littlebot.assistant import events as ev
 from littlebot.assistant import intents
 from littlebot.assistant import people
-from littlebot.assistant.agent import QUIET_TOOLS
+from littlebot.assistant.agent import QUIET_TOOLS, card_clearer
 from littlebot.assistant.floor import Floor
 from littlebot.assistant.floor import profile as voice_profile
 from littlebot.assistant.stt.endpoint import pause_needed_ms
@@ -1054,7 +1054,8 @@ class VoiceSession:
             with contextlib.suppress(Exception):
                 showing = str(screens.describe() or "")
         try:
-            shown = await self.svc.brain.card_after(question, answer, box, showing=showing, still=still)
+            shown = await self.svc.brain.card_after(question, answer, box, showing=showing, still=still,
+                                                    clear=card_clearer(self.ctx, card_before))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - never the session's end: the answer was said all the same

@@ -153,7 +153,8 @@ async def test_an_answer_said_without_a_card_gets_one_made_while_it_is_said(back
     screen = svc.ctx.screens = Screen()
     asked: list[tuple[str, str, str]] = []
 
-    async def card_after(question: str, said: str, box: Any, *, showing: str, still: Any) -> str:
+    async def card_after(question: str, said: str, box: Any, *, showing: str, still: Any,
+                         clear: Any = None) -> str:
         asked.append((question, said, showing))
         assert still()  # this turn's own toolbox, and no card came up meanwhile
         screen.current = object()

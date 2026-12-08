@@ -631,6 +631,18 @@ class Calendar(Skill):
             spec["linger"] = linger
         return spec
 
+    async def coming_spec(self, title: str = "") -> dict[str, Any] | None:
+        """The card for what the brain already knows from its context (the rest of today, and tomorrow), for a
+        calendar card asked for without events: it then shows what was just said, never an empty page."""
+        if not self.available():
+            return None
+        now = self.local()
+        today = now.date()
+        start, end = self._day_start(today), self._day_start(today + _dt.timedelta(days=2))
+        events = [e for e in await self.events_in(start, end) if e.end > now or e.all_day and e.end > start]
+        events = self._whose_view(events)[0]
+        return self.card_spec(events, title or "Today and tomorrow", empty="Nothing more today or tomorrow")
+
     # ------------------------------------------------------------ notes for the brain and the screen
     def prompt_note(self) -> str:
         write = ("To add one: add_calendar_event, with the start as an ISO-8601 local time ('2026-11-04T15:00', or "
