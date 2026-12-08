@@ -471,6 +471,7 @@ class CallsService(Service):
             return self._fail("failed", log_it=False)
         self._publish(OPENED, {"source": source})
         self._awake(s, now)
+        log.info("calls: the window is up and WhatsApp was asked to load (%.1f s)", self._clock() - s.started)
         self._spawn(s, self._watch(s))
         return self._ok(s)
 
@@ -759,6 +760,9 @@ class CallsService(Service):
                 await self._look(s, now)
             except CDPError as e:
                 log.debug("calls: asking the page failed", exc_info=True)
+                if n % 10 == 1:
+                    log.info("calls: the page didn't answer (%s; %.0f s after it was opened)", str(e)[:120],
+                             now - s.started)
                 # A page that never answers never reached the "didn't load" check in _look: it sat on "Opening
                 # WhatsApp…" with nothing said and nothing in the log (the robot, 2026-12-08).
                 if s.state == "loading" and not s.problem and \
@@ -767,6 +771,10 @@ class CallsService(Service):
                     self._problem(s, "load")
             if s.ended:
                 return
+            if s.state == "loading" and n % 10 == 0:  # numbers and flags only: why is it still loading?
+                st = s.last if isinstance(s.last, dict) else {}
+                log.info("calls: still loading %.0f s after it was opened (page says: %s)", now - s.started,
+                         ", ".join(f"{k}={st[k]!r}"[:40] for k in sorted(st) if k not in ("points", "ask"))[:300] or "-")
             if self._idle(s, now):
                 self.close_soon("nobody used it")
                 return
