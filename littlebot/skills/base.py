@@ -120,7 +120,9 @@ class Skill:
 
 def announce(ctx: Any, text: str, *, kind: str = "note", card: dict[str, Any] | None = None,
              urgent: bool = False, replace: bool = False) -> None:
-    data: dict[str, Any] = {"text": str(text), "kind": kind, "urgent": bool(urgent), "replace": bool(replace)}
+    data: dict[str, Any] = {"text": str(text), "kind": kind, "urgent": bool(urgent)}
+    if replace:
+        data["replace"] = True
     if card:
         data["card"] = card
     ctx.bus.publish(ANNOUNCE, data, source=kind)
