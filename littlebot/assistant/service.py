@@ -797,8 +797,8 @@ class AssistantService(Service):
         if event.get("kind") == "alarm":
             self._wake_for_alarm()
         with contextlib.suppress(RuntimeError):
-            replace = bool(event.get("replace"))
-            loop.call_soon_threadsafe(lambda: self._background(self._announce(text, card, replace)))
+            replace, sound = bool(event.get("replace")), str(event.get("sound") or "")
+            loop.call_soon_threadsafe(lambda: self._background(self._announce(text, card, replace, sound)))
 
     def _wake_for_alarm(self) -> None:
         """An alarm ("wake me at 7") wakes LittleBot up if it was asleep, so its face and card show."""
@@ -829,21 +829,27 @@ class AssistantService(Service):
         with contextlib.suppress(RuntimeError):
             self._loop.call_soon_threadsafe(session.announce, f"Ding! {line}")
 
-    async def _announce(self, text: str, card: Any = None, replace: bool = False) -> None:
+    async def _announce(self, text: str, card: Any = None, replace: bool = False, sound: str = "") -> None:
         if isinstance(card, dict) and getattr(self.ctx, "screens", None) is not None:
             with contextlib.suppress(Exception):
                 await self.ctx.screens.show(card, source="assistant")
         session = self._session
         if session is not None and not session.ended:
-            session.announce(text, now=replace)
+            session.announce(text, now=replace, sound=sound)
             return
         if replace:  # no chat on: the speaker's queue is emptied, and an older line still being made is dropped
             self._said_gen += 1
             gen = self._said_gen
             with contextlib.suppress(Exception):
                 self.ctx.audio.stop_output()
+            if sound:
+                with contextlib.suppress(Exception):
+                    await self.ctx.audio.play_sound(sound, wait=False)
             await self.speak(text, still=lambda: self._said_gen == gen)
             return
+        if sound:
+            with contextlib.suppress(Exception):
+                await self.ctx.audio.play_sound(sound, wait=False)
         live = getattr(self.ctx, "live", None)
         if live is not None and _active(live) and hasattr(live, "_to_call"):
             live._to_call("game_news", text)  # GPT-Live says it straight away  # noqa: SLF001

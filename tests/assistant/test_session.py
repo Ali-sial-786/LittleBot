@@ -1732,3 +1732,19 @@ async def test_the_chat_stays_open_while_a_game_waits_for_an_answer() -> None:
     await asyncio.sleep(1.0)  # well past the follow-up window: still listening for the answer
     assert svc.status()["active"] and session_mod.GAME_FOLLOW_UP_S >= 30
     await svc.stop_session("test")
+
+
+def test_an_answer_said_over_the_options_is_told_from_its_own_voice() -> None:
+    """ "A, strawberry", said while LittleBot read "A, Strawberry. B, Raspberry.", comes from speech-to-text with the
+    end of LittleBot's own words in front. It was ignored whole as an echo (the robot, 2026-12-10)."""
+    from types import SimpleNamespace
+
+    from littlebot.assistant.session import VoiceSession
+
+    me = SimpleNamespace(_said=[(0.0, "Which fruit has its seeds on the outside?"), (0.0, "A, Strawberry."),
+                                (0.0, "B, Raspberry.")])
+    after = lambda text: VoiceSession._after_my_words(me, text)  # noqa: E731
+    assert after("B raspberry. A, strawberry.") == "a strawberry"
+    assert after("Raspberry. I said A") == "i said a"
+    assert after("A strawberry B raspberry") == ""  # all its own words, in its own order: an echo
+    assert after("strawberry") == "" and after("what about cherry") == ""  # nothing of its own in front

@@ -100,11 +100,11 @@ class Skill:
 
     # ------------------------------------------------------------ helpers for skills
     def announce(self, text: str, *, kind: str | None = None, card: dict[str, Any] | None = None,
-                 urgent: bool = False, replace: bool = False) -> None:
+                 urgent: bool = False, replace: bool = False, sound: str | None = None) -> None:
         """Say ``text`` now through whichever voice is on (or plain text-to-speech), with an optional card.
         ``replace``: instead of what LittleBot is saying and has waiting to say (a game's answer to a tap: the
         question it was still reading is over)."""
-        announce(self.ctx, text, kind=kind or self.name, card=card, urgent=urgent, replace=replace)
+        announce(self.ctx, text, kind=kind or self.name, card=card, urgent=urgent, replace=replace, sound=sound)
 
     async def show(self, spec: dict[str, Any]) -> bool:
         """Put a card on the screen (``spec["card"]`` is its kind). False when the screen can't show it."""
@@ -119,10 +119,12 @@ class Skill:
 
 
 def announce(ctx: Any, text: str, *, kind: str = "note", card: dict[str, Any] | None = None,
-             urgent: bool = False, replace: bool = False) -> None:
+             urgent: bool = False, replace: bool = False, sound: str | None = None) -> None:
     data: dict[str, Any] = {"text": str(text), "kind": kind, "urgent": bool(urgent)}
     if replace:
         data["replace"] = True
+    if sound:
+        data["sound"] = str(sound)  # a sound effect just before the words, through the same voice
     if card:
         data["card"] = card
     ctx.bus.publish(ANNOUNCE, data, source=kind)

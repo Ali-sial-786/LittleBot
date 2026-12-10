@@ -657,11 +657,22 @@ class VoiceSession:
             spoke_ms = int((self._now() - began) * 1000) if began is not None else 0
             self._hearing_since = self._words_at = None
             text = " ".join(event.text.split())
+            game_on = self._game_waiting()
             if text and self._echo_of_me(text, since=began):
-                log.info("assistant: that turn was its own voice heard back (%d words); ignored", len(text.split()))
-                if not self._answering():
-                    self._set_phase("listening")
-                return
+                # In a game an answer is made of the words LittleBot has just read out ("A, strawberry"), and said
+                # over the options it comes with the end of them in front ("B raspberry. A, strawberry."): what
+                # follows its own words is theirs. It was ignored whole, and "it doesn't listen to what I said" (the
+                # owner, 2026-12-10).
+                theirs = self._after_my_words(text) if game_on else ""
+                if not theirs:
+                    log.info("assistant: that turn was its own voice heard back (%d words); ignored",
+                             len(text.split()))
+                    if not self._answering():
+                        self._set_phase("listening")
+                    return
+                log.info("assistant: %d of that turn's %d words were its own voice heard back; the rest is theirs",
+                         len(text.split()) - len(theirs.split()), len(text.split()))
+                text = theirs
             if text:
                 self._phrase_sent = False  # their first words are in: the wake phrase is behind them
                 now = self._now()
@@ -678,7 +689,9 @@ class VoiceSession:
                              f" (unsure of: {', '.join(self._unsure)})" if self._unsure else "")
             self._eager_at = None
             self._partial, self._busy_end_at = "", None
-            if self._floor_ignores(text):
+            # (in a game anyone may answer: the floor's "only the one who asked" doesn't hold; and their own voice,
+            # said over LittleBot's, often reads as someone else's)
+            if not game_on and self._floor_ignores(text):
                 return
             if text and self._aside(text):
                 return
@@ -783,6 +796,20 @@ class VoiceSession:
         if not said:
             return False
         return sum(1 for w in words if w in said) / len(words) >= ECHO_SHARE
+
+    def _after_my_words(self, text: str) -> str:
+        """What is left of ``text`` after the words at its start that LittleBot has just said, in the order it said
+        them ("b raspberry a strawberry" after reading "A, Strawberry. B, Raspberry.": "a strawberry"). "" when it
+        is all its own words."""
+        words = _words(text)
+        mine = [w for _, sentence in list(self._said)[-12:] for w in _words(sentence)]
+        best = 0
+        for start in range(len(mine)):
+            k = 0
+            while k < len(words) and start + k < len(mine) and mine[start + k] == words[k]:
+                k += 1
+            best = max(best, k)
+        return " ".join(words[best:]) if 0 < best < len(words) else ""
 
     def _remember_said(self, s: Sentence) -> None:
         self._said.append((self._now(), s.text))
@@ -1552,7 +1579,7 @@ class VoiceSession:
             return False
         return True
 
-    def announce(self, text: str, *, now: bool = False) -> None:
+    def announce(self, text: str, *, now: bool = False, sound: str = "") -> None:
         """Say ``text`` in this session (a reminder rang, a game's tap was judged): after what is being said, or
         with ``now`` instead of it and of anything else waiting (a tap answered the question still being read).
         Still unsaid when the session ends: the service says it with the speaker (never lost)."""
@@ -1565,7 +1592,7 @@ class VoiceSession:
             self.drop_unsaid()
             self._cut_answer(silence=True)
         self._unsaid.append(text)
-        task = self._spawn(self._say_now(text))
+        task = self._spawn(self._say_now(text, sound))
         self._say_tasks.add(task)
         task.add_done_callback(self._say_tasks.discard)
 
@@ -1576,12 +1603,14 @@ class VoiceSession:
         self._say_tasks.clear()
         self._unsaid.clear()
 
-    async def _say_now(self, text: str) -> None:
+    async def _say_now(self, text: str, sound: str = "") -> None:
         while self._answering():
             await asyncio.sleep(0.1)
         with contextlib.suppress(ValueError):
             self._unsaid.remove(text)
         voice = self._voice = self._new_voice()
+        if sound:
+            self.play_sound(sound)  # before the words, through the call's own speaker stream
         self._saying = True
         try:
             for s in _sentences(text):

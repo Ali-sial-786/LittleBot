@@ -569,10 +569,14 @@ class VoiceGames(Skill):
             return
         reply = await self._play_if_starting(g, reply)
         await self._after(g, reply)
-        self._sound(reply.sound)
         # instead of what it was saying: a tap answers the question while it is still being read out, and the voice
-        # used to read on, falling a question or two behind the screen (the robot, 2026-12-10)
-        self.announce(reply.say, kind="game", card=reply.card, replace=True)
+        # used to read on, falling a question or two behind the screen (the robot, 2026-12-10). The sound effect goes
+        # with the words, through the same voice: played beside a chat it sounded like someone talking over it.
+        sound = reply.sound if getattr(self._cfg(), "sounds", True) else None
+        if getattr(self.ctx, "assistant", None) is None:  # nobody to play it with the words: the speaker does
+            self._sound(sound)
+            sound = None
+        self.announce(reply.say, kind="game", card=reply.card, replace=True, sound=sound)
 
     def _sound(self, name: str | None) -> None:
         if not name or not getattr(self._cfg(), "sounds", True):

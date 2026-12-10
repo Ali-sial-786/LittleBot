@@ -1244,7 +1244,7 @@ async def test_a_raised_voice_stops_it_but_its_own_voice_coming_back_does_not(ca
             await c.tick()
         for u in frames_of(voiced(270, 0.2, 0.5, seed=18, syll=0.5)):  # "STOP!", at about the voice's own pitch
             await c.tick(user=u)
-        assert audio.interrupted and c.events[:2] == ["interrupted", "stop_word"]
+        assert audio.interrupted and c.events == ["interrupted"]  # held, as any cut-in: it talks on if no words come
         assert "barge-in taken: by=raised_voice" in caplog.text
     finally:
         audio.close()

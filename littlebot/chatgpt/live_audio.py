@@ -1313,10 +1313,9 @@ class LiveAudio:
         self._notify("interrupted", {"speech_s": round(now - onset, 2), "pitch_hz": round(pitch), "voice": voice})
         if stop is not None:  # no waiting for ChatGPT's caption of so short a word: the call goes quiet now
             self._notify("stop_word", {"said": stop[0]})
-        elif run is not None and run.raised:
-            # a raised voice over it means "stop" whatever the word was (speech-to-text often has no caption for a
-            # shout): quiet now and listening, as for "wait", instead of talking on when no words come
-            self._notify("stop_word", {"said": "wait", "raised": True})
+        # (A raised voice holds the voice like any cut-in, and it talks on when no words come. It used to drop the
+        # answer for good, as for "wait": a tap's sound effect or its own voice then left a game's answer cut off
+        # after a word or two, with nothing said after it; the robot, 2026-12-10.)
 
     def _check_held(self, now: float) -> None:
         """Held, and no words from ChatGPT: a false alarm once they stop (at the latest FALSE_ALARM_MAX_S), or
