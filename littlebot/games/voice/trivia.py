@@ -662,15 +662,25 @@ class Trivia(PartyGame):
         the point is theirs after all; either way the question now waiting is asked again (they talked over it)."""
         last = self._last_wrong
         m = _SAID_CUE.search(answers.normalize(text))
-        if last is None or m is None:
+        if last is None or m is None or answers.match_choice(m.group("w"), last["options"]) is None:
             return None
-        claimed = answers.match_choice(m.group("w"), last["options"])
-        if claimed is None:
+        words = self._fix_last(m.group("w"))
+        return Reply(words, sound="success" if words and words.startswith("Sorry") else None) if words else None
+
+    def asking_now(self) -> str:
+        return self._ask_text() if self.current is not None and self.phase == "play" else ""
+
+    def _fix_last(self, said: str) -> str | None:
+        """The answer just marked wrong is put right: with what they say they said (``said``) when that is the right
+        answer, or on their word alone when they don't say (the brain's game_fix)."""
+        last = self._last_wrong
+        if last is None:
             return None
+        claimed = answers.match_choice(said, last["options"]) if said.strip() else last["answer"]
         self._last_wrong = None
         right = LETTERS[last["answer"]]
-        if claimed != last["answer"]:
-            return Reply(f"I heard {LETTERS[last['chosen']]}, and the answer was {right}. {self._ask_text()}")
+        if claimed is not None and claimed != last["answer"]:
+            return f"I heard {LETTERS[last['chosen']]}, and the answer was {right}. {self._ask_text()}"
         p = last["player"]
         self.right_count += 1
         if p is None:
@@ -685,8 +695,7 @@ class Trivia(PartyGame):
             self.score = self.top_score()
         if self.reveal and self.reveal.get("id") == last["id"]:
             self.reveal = {**self.reveal, "chosen": last["answer"], "right": True}
-        return Reply(f"Sorry, I misheard you! {right} is right, so that point is yours. {self._ask_text()}",
-                     sound="success")
+        return f"Sorry, I misheard you! {right} is right, so that point is yours. {self._ask_text()}"
 
     def tap(self, index: int) -> Reply | None:
         if self.over or self.phase != "play" or self.current is None or not isinstance(index, int) \

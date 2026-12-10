@@ -92,7 +92,8 @@ def test_game_names():
 def test_the_tools_are_well_formed(sk):
     specs = sk.tools()
     names = [t["name"] for t in specs]
-    assert names == ["start_voice_game", "game_answer", "game_hint", "game_skip", "stop_voice_game", "game_scores"]
+    assert names == ["start_voice_game", "game_answer", "game_hint", "game_skip", "stop_voice_game", "game_fix",
+                     "game_scores"]
     for t in specs:
         p = t["parameters"]
         assert p["type"] == "object" and p["additionalProperties"] is False and t["description"]
@@ -377,3 +378,46 @@ async def test_a_card_closed_by_hand_comes_back_on_the_next_move(ctx, screens):
     assert screens.current is None
     await sk.handle_utterance("e")
     assert screens.current is not None and screens.current is not first and screens.current.kind == "word_game"
+
+
+async def test_game_fix_puts_right_what_the_game_got_wrong(sk):
+    """ "You got that wrong", "I have four lives, not three", "give me that point": the brain calls game_fix and the
+    game is put right without arguing (asked for by the owner, 2026-12-10)."""
+    from voice_game_helpers import right_letter, wrong_letter
+
+    assert (await sk.run("game_fix", {"what": "score", "amount": 1})).startswith("error: ")  # no game on
+    said(await sk.run("start_voice_game", {"game": "trivia"}))
+    g = sk.active
+    right = right_letter(g)
+    await sk.handle_utterance(wrong_letter(g))
+    out = said(await sk.run("game_fix", {"what": "last_answer", "said": right}))
+    assert out.startswith("Sorry, I misheard you!") and "Question 2" in out and g.right_count == 1
+    assert (await sk.run("game_fix", {"what": "last_answer"})).startswith("error: ")  # nothing left to take back
+    await sk.handle_utterance(wrong_letter(g))
+    assert said(await sk.run("game_fix", {"what": "last_answer"})).startswith("Sorry, I misheard you!")  # their word
+    before = g.score
+    out = said(await sk.run("game_fix", {"what": "score", "amount": -10}))
+    assert g.score == before - 10 and out.startswith("Fixed.")
+    assert said(await sk.run("game_fix", {"what": "score", "set_to": 50})).startswith("Fixed.") and g.score == 50
+    assert (await sk.run("game_fix", {"what": "lives", "amount": 1})).startswith("error: ")  # trivia has no lives
+    assert (await sk.run("game_fix", {"what": "weather"})).startswith("error: ")
+    await sk.handle_utterance("stop the game")
+
+    said(await sk.run("start_voice_game", {"game": "hangman"}))
+    h = sk.active
+    h.word, h.guessed, h.wrong_letters, h.lives = "ELEPHANT", [], [], h.max_lives
+    await sk.handle_utterance("B")  # heard for "E"
+    assert h.lives == h.max_lives - 1 and h.wrong_letters == ["B"]
+    out = said(await sk.run("game_fix", {"what": "last_answer", "said": "E"}))
+    assert out.startswith("Sorry, I misheard you! Yes, two E's") and h.lives == h.max_lives and h.wrong_letters == []
+    await sk.handle_utterance("Z")
+    await sk.handle_utterance("Q")
+    out = said(await sk.run("game_fix", {"what": "lives", "set_to": h.max_lives}))
+    assert h.lives == h.max_lives and "lives now" in out
+    await sk.handle_utterance("stop the game")
+
+    said(await sk.run("start_voice_game", {"game": "trivia", "players": ["Ali", "Sara"]}))
+    p = sk.active
+    assert "Whose score" in said(await sk.run("game_fix", {"what": "score", "amount": 10}))
+    out = said(await sk.run("game_fix", {"what": "score", "amount": 10, "player": "Sara"}))
+    assert out.startswith("Fixed. Sara has 10 points now.") and p.players[1].score == 10

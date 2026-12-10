@@ -251,6 +251,56 @@ class VoiceGame:
             return " That's a new high score!"
         return ""
 
+    # ------------------------------------------------------------ putting things right
+    def fix(self, what: str, *, said: str = "", amount: int | None = None, set_to: int | None = None,
+            player: str = "") -> Reply | None:
+        """They say the game got something wrong, and it is put right without arguing (asked for by the owner,
+        2026-12-10): ``what`` = "last_answer" (the answer just marked wrong was misheard; ``said``: what they
+        really said, if they told), "score" or "lives" (``amount``: a change like +1, or ``set_to``). ``player``: whose
+        score, in a game with players. None: nothing like that to fix in this game."""
+        if self.over:
+            return None
+        try:
+            if what == "last_answer":
+                words = self._fix_last(str(said or "")[:80])
+            elif what == "score":
+                words = self._fix_score(amount, set_to, str(player or "")[:20])
+            elif what == "lives":
+                words = self._fix_lives(amount, set_to)
+            else:
+                words = None
+        except Exception:  # noqa: BLE001 - a fix that fails changes nothing
+            log.exception("voice game %s: a fix failed", self.id)
+            return None
+        if not words:
+            return None
+        log.info("voice game %s: %s put right", self.id, what)
+        return self._out(Reply(words))
+
+    def _fix_last(self, said: str) -> str | None:
+        return None
+
+    def _fix_score(self, amount: int | None, set_to: int | None, player: str) -> str | None:
+        new = _fixed_number(self.score, amount, set_to, 0, 100000)
+        if new is None:
+            return None
+        self.score = new
+        return f"Fixed. {self.score_line()} {self.asking_now()}".strip()
+
+    def _fix_lives(self, amount: int | None, set_to: int | None) -> str | None:
+        lives, most = getattr(self, "lives", None), getattr(self, "max_lives", None)
+        if not isinstance(lives, int) or not isinstance(most, int):
+            return None
+        new = _fixed_number(lives, amount, set_to, 1, most)
+        if new is None:
+            return None
+        self.lives = new  # type: ignore[attr-defined]
+        return f"Fixed. You have {new} {'life' if new == 1 else 'lives'} now. {self.asking_now()}".strip()
+
+    def asking_now(self) -> str:
+        """What the game is waiting for, said again after a fix ("Question 3: ...")."""
+        return ""
+
     # ------------------------------------------------------------ scoring
     def right(self, points: int = 1) -> None:
         self.turns += 1
@@ -291,6 +341,19 @@ class VoiceGame:
         return {"game": self.id, "title": self.title, "state": self.state, "score": self.score,
                 "out_of": self.out_of, "streak": self.streak, "best_streak": self.best_streak,
                 "topic": self.topic, "difficulty": self.difficulty, "session": self.session}
+
+
+def _fixed_number(now: int, amount: Any, set_to: Any, low: int, high: int) -> int | None:
+    """``now`` after a fix: set to ``set_to``, else changed by ``amount``; within ``low``..``high``. None: no number
+    was given."""
+    def whole(v: Any) -> int | None:
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+    if whole(set_to) is not None:
+        return max(low, min(high, int(set_to)))
+    if whole(amount) is not None and amount != 0:
+        return max(low, min(high, now + int(amount)))
+    return None
 
 
 # ---------------------------------------------------------------- speech helpers

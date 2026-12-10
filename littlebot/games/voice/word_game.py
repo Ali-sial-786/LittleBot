@@ -207,6 +207,7 @@ class Hangman(VoiceGame):
             return Reply(said, sound="pop")
         self.wrong_letters.append(letter)
         self.lives -= 1
+        self._last_miss = ("letter", letter)
         if self.lives <= 0:
             return self._word_done(False, f"No {letter}. Out of lives! The word was {self.word.capitalize()}.")
         return Reply(f"No {letter}. {plural(self.lives, 'life', 'lives')} left.", sound="boop")
@@ -218,12 +219,32 @@ class Hangman(VoiceGame):
                     self.guessed.append(c)
             return self._word_done(True, f"Yes! It's {self.word.capitalize()}!")
         self.lives -= 1
+        self._last_miss = ("word", w)
         if self.lives <= 0:
             return self._word_done(False, f"Nope, not {w.capitalize()}. Out of lives! The word was "
                                           f"{self.word.capitalize()}.")
         return Reply(f"Nope, it's not {w.capitalize()}. {plural(self.lives, 'life', 'lives')} left.", sound="boop")
 
+    def asking_now(self) -> str:
+        return self.repeat() if self.word else ""
+
+    def _fix_last(self, said: str) -> str | None:
+        """The guess just counted as a miss was misheard: its life comes back, and what they really said (``said``)
+        is played instead. Not once the word is over (the next word is already on)."""
+        miss = getattr(self, "_last_miss", None)
+        if miss is None or not self.word or self.lives >= self.max_lives:
+            return None
+        self._last_miss = None
+        self.lives += 1
+        if miss[0] == "letter" and miss[1] in self.wrong_letters:
+            self.wrong_letters.remove(miss[1])
+        again = self.move(said) if said.strip() else None
+        if again is not None:
+            return f"Sorry, I misheard you! {again.say}"
+        return f"Sorry about that! I've given that life back. {self.repeat()}"
+
     def _word_done(self, won: bool, said: str) -> Reply:
+        self._last_miss = None  # (the word is over: nothing to take back in it)
         if won:
             self.right()
         else:

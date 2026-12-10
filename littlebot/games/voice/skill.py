@@ -635,6 +635,18 @@ class VoiceGames(Skill):
             tool("game_skip", "Skip the current question, word or riddle in the running voice game (it reveals the "
                               "answer and moves on)."),
             tool("stop_voice_game", "End the running voice game (the score is kept)."),
+            tool("game_fix",
+                 "Put right something the running voice game got wrong, when they say so: never argue, fix it. "
+                 "what=last_answer: their last answer was misheard and marked wrong (said: what they really said, "
+                 "like 'D' or 'elephant', when they told you); what=score or what=lives: the points or lives are "
+                 "off (amount: the change, like 1 or -1, or set_to: the right number; player: whose score, in a "
+                 "game with players). The result has the exact words to say.",
+                 {"what": {"type": "string", "enum": ["last_answer", "score", "lives"]},
+                  "said": {**STR, "description": "What they really answered, if they said."},
+                  "amount": {"type": "integer", "description": "The change: 1 gives one back, -1 takes one."},
+                  "set_to": {"type": "integer", "description": "The right number of points or lives."},
+                  "player": {**STR, "description": "Whose score (a player's name, or 'me')."}},
+                 required=["what"]),
             tool("game_scores", "The voice games' high scores and best streaks ('what's my high score in trivia').",
                  {"game": {"type": "string", "enum": games}}),
         ]
@@ -686,6 +698,16 @@ class VoiceGames(Skill):
             reply = await self._play_if_starting(g, reply)
             await self._after(g, reply)
             return self._said(reply)
+        if tool_name == "game_fix":
+            amount, set_to = args.get("amount"), args.get("set_to")
+            reply = g.fix(_text_arg(args.get("what"), 20), said=_text_arg(args.get("said"), 80),
+                          amount=amount if isinstance(amount, int) and not isinstance(amount, bool) else None,
+                          set_to=set_to if isinstance(set_to, int) and not isinstance(set_to, bool) else None,
+                          player=_text_arg(args.get("player"), 20))
+            if reply is None:
+                return err(f"nothing like that to fix in {g.title} just now; say so kindly and carry on")
+            await self._after(g, reply)
+            return self._said(reply)
         if getattr(g, "phase", "") == "setup" and tool_name in ("game_hint", "game_skip"):
             reply = g.handle("hint" if tool_name == "game_hint" else "skip") or Reply(g.repeat())
             reply = await self._play_if_starting(g, reply)
@@ -715,6 +737,8 @@ class VoiceGames(Skill):
             "When the user wants to play (\"let's play trivia\", \"quiz me on history\", \"give me a riddle\"), "
             "call start_voice_game and say exactly the words it returns. While a game is on, its answers are usually "
             "judged before you hear them; if one reaches you, pass it to game_answer and say exactly what it returns. "
+            "When they say the game got something wrong (it misheard their answer and marked it wrong, the score "
+            "or the lives are off), never argue or explain: call game_fix and say exactly what it returns. "
             "Use game_hint, game_skip or stop_voice_game when they ask for a hint, to skip or to stop, and "
             "game_scores for \"what's my high score\". During a game you are the game show host: warm, quick and a "
             "little theatrical, calling players by name, cheering right answers, teasing gently on wrong ones, "

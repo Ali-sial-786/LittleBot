@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar
 
 from littlebot.games.voice import answers
-from littlebot.games.voice.base import Reply, VoiceGame, command, plural, sentence, spoken_list
+from littlebot.games.voice.base import Reply, VoiceGame, _fixed_number, command, plural, sentence, spoken_list
 
 log = logging.getLogger("littlebot.games.voice")
 
@@ -711,6 +711,22 @@ class PartyGame(VoiceGame):
 
     def top_score(self) -> int:
         return max((p.score for p in self.players), default=0)
+
+    def _fix_score(self, amount: int | None, set_to: int | None, player: str) -> str | None:
+        """A player's score put right (the brain's game_fix): the one named, or the only one."""
+        if not self.players:
+            return super()._fix_score(amount, set_to, player)
+        p = find_player(self.players, player) if player else (self.players[0] if len(self.players) == 1 else None)
+        if p is None:
+            names = spoken_list(["yours" if is_self(x) else f"{x.name}'s" for x in self.players], "or")
+            return f"Whose score should I fix: {names}?"
+        new = _fixed_number(p.score, amount, set_to, 0, 100000)
+        if new is None:
+            return None
+        p.score = new
+        self.score = self.top_score()
+        who = "You have" if is_self(p) else f"{p.name} has"
+        return f"Fixed. {who} {plural(new, 'point')} now. {self.asking_now()}".strip()
 
     # ------------------------------------------------------------ the lobby
     async def _begin(self) -> Reply:
