@@ -570,6 +570,27 @@ def player_count(text: str) -> int | None:
     return count if 1 <= count <= 20 else None
 
 
+_COUNT_FIRST = re.compile(
+    r"^(?:(?:i (?:just )?said|i told you|like i said|no|yes|yeah|okay|ok|um+|uh+|so|well)[\s,]+)*"
+    r"(?:(?:there (?:are|is)|there s|we (?:are|have)|we re|its|it s|just|only)\s+)*"
+    r"(?P<n>\d{1,2}|" + "|".join(sorted((w for w in _COUNT_WORDS if " " not in w), key=len, reverse=True)) + r")\b"
+    r"(?:\s+(?:of us|players?|people|persons?|kids))?(?:\s+(?:are\s+)?playing)?[\s,.:;-]*(?P<rest>.*)$")
+
+
+def count_and_names(text: str) -> tuple[int | None, str]:
+    """A lobby answer that gives the count and goes on ("Two players. Me and Iraj.", "I said two players, me and
+    Iraj"): (the count, the rest: their names), or (None, "") when it doesn't begin with a count."""
+    s = " ".join(re.sub(r"[^a-z0-9 ,.']+", " ", str(text or "").lower()).replace("'", " ").split())
+    m = _COUNT_FIRST.match(s)
+    if not m:
+        return None, ""
+    n = m.group("n")
+    count = int(n) if n.isdigit() else _COUNT_WORDS[n]
+    if not 1 <= count <= 20:
+        return None, ""
+    return count, m.group("rest").strip(" ,.")
+
+
 _NAME_LEADS = re.compile(r"\b(?:(?:our|the|their|my)\s+names?\s+(?:are|is)|my name s|we\s+are|we re|it s|its|it is|"
                          r"this is|that s|that is|i m|im|i am|she s|he s|she is|he is|they are|there s|there is|"
                          r"playing(?:\s+(?:are|is))?|the players are|players are)\b", re.IGNORECASE)
@@ -579,6 +600,8 @@ def names_only(text: str) -> str:
     """A lobby answer to "What are your names?" without its lead-ins ("our names are Ali and Sara", "I'm Ali and
     this is Sara" -> "Ali and Sara"), for the names' reader."""
     s = re.sub(r"[’']", " ", str(text or ""))
+    s = re.sub(r"^\s*(?:(?:i (?:just )?said|i told you|like i said|no|yes|yeah|okay|ok)[\s,]+)+", " ", s,
+               flags=re.IGNORECASE)
     return " ".join(_NAME_LEADS.sub(" ", s).split())
 
 
@@ -803,14 +826,21 @@ class PartyGame(VoiceGame):
         if cmd == "skip":
             self.starting = True
             return Reply("")
-        if not self.players and not self.expected:  # the first question: how many players?
-            n = player_count(text)
+        first = not self.players and not self.expected  # the first question: how many players?
+        if first:
+            n, rest = count_and_names(text)  # "Two players. Me and Iraj.": the count and the names at once
+            if rest and self._parse(names_only(rest), playing=False) is None:
+                n, rest = None, ""  # what follows the number isn't names ("one more thing"): not a count either
+            if n is None:
+                n = player_count(text)
             if n == 1:  # "one", "just me": straight into the game, played alone
                 self.starting = True
                 return Reply("Just you. Here we go!")
             if n is not None:
                 self.expected = min(n, MAX_PLAYERS)
-                return Reply(f"{self.expected} players. What are your names?")
+                if not rest:
+                    return Reply(f"{self.expected} players. What are your names?")
+                text = rest
         setup = self._parse(text, playing=False)
         if setup is None and self.expected:  # "our names are Ali and Sara", "I'm Ali and this is Sara"
             setup = self._parse(names_only(text), playing=False)

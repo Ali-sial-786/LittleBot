@@ -536,3 +536,33 @@ async def test_the_lobby_reads_names_said_in_a_sentence_and_asks_again_when_it_c
     g = sk.active
     assert g.phase == "play" and [p.name for p in g.players] == ["Ali", "Sara"]
     assert "Ali" in r.say and r.card["turn"] == "Ali"  # the first question says whose it is, and the card shows it
+
+
+@pytest.mark.parametrize("answer", [
+    "Two players. Me and Iraj.", "I said two players. Me and Iraj.", "two players me and iraj", "Two, me and Iraj",
+])
+async def test_the_count_and_the_names_in_one_answer_start_the_game(ctx, answer):
+    """ "How many players?" "Two players. Me and Iraj." got "Sorry, I didn't catch that", twice (the robot,
+    2026-12-10)."""
+    sk = VoiceGames(ctx, rng=rng(), model=False)
+    await sk.handle_utterance("let's play trivia")
+    r = await sk.handle_utterance(answer)
+    g = sk.active
+    assert g.phase == "play" and [p.name for p in g.players] == ["You", "Iraj"], r.say
+    assert "Sorry" not in r.say and r.card["turn"] == "You"
+
+
+async def test_a_count_alone_after_i_said_and_a_number_that_isnt_one(ctx):
+    sk = VoiceGames(ctx, rng=rng(), model=False)
+    await sk.handle_utterance("let's play trivia")
+    assert (await sk.handle_utterance("one more thing")).say.startswith("Sorry, I didn't catch that")
+    assert (await sk.handle_utterance("I said three")).say == "3 players. What are your names?"
+
+
+async def test_names_without_a_count_wait_for_start(ctx):
+    sk = VoiceGames(ctx, rng=rng(), model=False)
+    await sk.handle_utterance("let's play trivia")
+    r = await sk.handle_utterance("me and Iraj")  # no count: they may still want to set things up
+    assert sk.active.phase == "setup" and r.say.endswith("Anything else, or shall we start?")
+    await sk.handle_utterance("start")
+    assert sk.active.phase == "play" and len(sk.active.players) == 2
