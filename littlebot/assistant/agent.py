@@ -192,7 +192,8 @@ ingredients); a difference or a choice \
 picture, its Wikipedia name); a number you looked up or know (how far, how big, how many): \
 facts, layout number; a sum, a conversion, or any number you worked out from their numbers (a mortgage or loan \
 payment, interest, a tip, a percentage, a discount, a split bill, how long a trip takes): maths, never facts, \
-with the numbers you used and the working as its steps, so they see how you got there; \
+with a title saying what it is, and the numbers you used and the working as its steps, each a few words written \
+with signs ("Monthly rate: 3% ÷ 12 = 0.25%"), so they see how you got there; \
 also the weather, a list, a timer, the time somewhere (clock). No card for \
 chit-chat, jokes, a plain yes or no, their words said back to them, or when they're done."""
 

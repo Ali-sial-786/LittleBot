@@ -332,6 +332,71 @@ def pretty(expression: str) -> str:
     return s
 
 
+# ---------------------------------------------------------------- working written in words, and long lines
+_SPOKEN = (
+    (re.compile(r",?\s+which\s+(?:is|equals|gives|comes to|makes)\s+(?:about\s+)?", re.I), " = "),
+    (re.compile(r"\s+(?:divided by|over)\s+(?=[\d($a-z])", re.I), " ÷ "),
+    (re.compile(r"\s+(?:multiplied by|times)\s+(?=[\d($a-z])", re.I), " × "),
+    (re.compile(r"\s+equals\s+", re.I), " = "),
+    (re.compile(r"(?<=\d)\s+percent\b", re.I), "%"),
+)
+_RESTATED = re.compile(r"^\s*(?:result|answer|the answer|so the answer)\b\s*(?:[:=]|is\b)", re.I)
+_ABOUT = re.compile(r"^\s*(?:about|around|roughly|approximately|approx\.?|≈|~)\s*", re.I)
+MAX_STEP_CHARS = 90
+
+
+def in_symbols(step: str) -> str:
+    """A step the AI wrote the way it is said ("3% divided by 12, which is 0.25%") as it is written
+    ("3% ÷ 12 = 0.25%"): shorter, so it fits its line."""
+    for pattern, sign in _SPOKEN:
+        step = pattern.sub(sign, step)
+    return " ".join(step.split()).rstrip(".,; ")
+
+
+def wrap(text: str, size: int, width: int, max_lines: int) -> list[str] | None:
+    """``text`` on up to ``max_lines`` lines of ``width`` pixels at ``size``, broken between words; None when
+    it doesn't fit."""
+    font, lines, line = art.font(size), [], ""
+    for word in text.split():
+        trial = f"{line} {word}" if line else word
+        if font.size(trial)[0] <= width:
+            line = trial
+            continue
+        if not line or len(lines) + 1 >= max_lines:
+            return None
+        lines.append(line)
+        line = word
+    return lines + [line] if line else lines
+
+
+def fit_lines(text: str, sizes: tuple[int, ...], width: int, max_lines: int) -> tuple[list[str], int]:
+    """(the lines, the size): the biggest of ``sizes`` at which ``text`` fits on the fewest lines; cut short
+    with "..." only when even the smallest doesn't hold it."""
+    for lines in range(1, max_lines + 1):
+        for size in sizes:
+            got = wrap(text, size, width, lines)
+            if got is not None:
+                return got, size
+    size, words = sizes[-1], text.split()
+    while len(words) > 1:
+        words.pop()
+        got = wrap(" ".join(words) + "...", size, width, max_lines)
+        if got is not None:
+            return got, size
+    return [candy._fitted(text, size, width, size)[0]], size
+
+
+def text_block(lines: list[str], size: int, color: art.Color = art.INK) -> pygame.Surface:
+    """Lines of text, centred, as one picture."""
+    imgs = [art.text(line, size, color) for line in lines]
+    pitch = int(size * 1.18)
+    out = pygame.Surface((max(i.get_width() for i in imgs), pitch * (len(imgs) - 1) + imgs[-1].get_height()),
+                         pygame.SRCALPHA)
+    for k, img in enumerate(imgs):
+        out.blit(img, ((out.get_width() - img.get_width()) // 2, k * pitch))
+    return out
+
+
 # ---------------------------------------------------------------- the maths card
 class MathsCard(Card):
     """An expression, up to three steps, and the result popping in under them."""
@@ -343,15 +408,22 @@ class MathsCard(Card):
         self.show(spec)
 
     def show(self, spec: dict[str, Any]) -> None:
-        self.expression = typeset(pretty(str(spec.get("expression") or "")))[:60]
+        self.expression = typeset(pretty(str(spec.get("expression") or "")))[:80]
         result = str(spec.get("result") or "")
         if not result:
             v = evaluate(self.expression)
             result = format_number(v) if v is not None else ""
-        self.result = typeset(re.sub(r"(?<=\d)\s+°", "°", check(str(spec.get("expression") or ""), result)))[:40]
+        result = typeset(re.sub(r"(?<=\d)\s+°", "°", check(str(spec.get("expression") or ""), result)))
+        self.about = bool(_ABOUT.match(result))  # "About $2,108 a month" is shown as "about $2,108 a month"
+        result = _ABOUT.sub("", result).rstrip(". ")
+        first = re.split(r",\s+(?!\d)|\s+\(|;\s+", result)[0]  # "..., before taxes and insurance" is the voice's to say
+        self.result = (first if len(result) > 24 and re.search(r"\d", first) else result)[:60]
         steps = spec.get("steps") or []
-        self.steps = [typeset(str(s))[:60] for s in (steps if isinstance(steps, list) else [steps])
-                      if str(s).strip()][:MAX_STEPS]
+        steps = [in_symbols(typeset(str(s)))[:MAX_STEP_CHARS] for s in (steps if isinstance(steps, list) else [steps])
+                 if str(s).strip()]
+        # a last line that only says the answer again ("Result: about $2,108 a month") is the answer's own box
+        self.steps = [s for s in steps if not _RESTATED.match(s)][:MAX_STEPS]
+        self._laid: dict[str, Any] | None = None
         # "Converting" only for one ("√1764" was titled "Converting" on the robot, 2026-10-31)
         left = self.expression.split("=")[0]
         self.conversion = evaluate(self.expression) is None and (
@@ -382,14 +454,16 @@ class MathsCard(Card):
         if self.steps:  # the sum and its working on the left, the answer on the right
             left = box.left + STEPS_W // 2
             n = len(self.steps)
-            pitch = 58 if n <= 4 else 54
-            y = box.top + (box.h - (80 + pitch * n)) // 2 + 34
-            candy.blit_mid(surf, candy.fit(self.expression, 68, STEPS_W - 60, min_size=44), (left, y))
-            for i, step in enumerate(self.steps):
+            head, blocks, gap = self._working()
+            y = box.top + (box.h - (head.get_height() + sum(b.get_height() + gap for b in blocks) + 14)) // 2
+            surf.blit(head, head.get_rect(midtop=(left, int(y))))
+            y += head.get_height() + 14
+            for i, block in enumerate(blocks):
+                y += gap
                 a = art.clamp((age - 0.25 - 0.3 * i) / 0.25, 0, 1)
                 if a > 0:
-                    art.blit_center(surf, candy.fit(step, 46, STEPS_W - 60, min_size=BODY_PX),
-                                    (left, y + 80 + pitch * i), int(255 * a))
+                    art.blit_center(surf, block, (left, y + block.get_height() // 2), int(255 * a))
+                y += block.get_height()
             sep = box.left + STEPS_W
             art.capsule(surf, candy.PANEL_EDGE, (sep, box.top + 40), (sep, box.bottom - 40), 4)
             cx, ry, rsize, width, delay = ANSWER_X, box.centery - (36 if self.also else 0), 112, ANSWER_W, \
@@ -425,14 +499,44 @@ class MathsCard(Card):
         shown, size = candy._fitted(text, BODY_PX, width - 40, SMALL_PX)
         return candy.chip(shown, size, art.INK, art.lighten(art.MINT, 0.72))
 
+    def _working(self) -> tuple[pygame.Surface, list[pygame.Surface], int]:
+        """(the sum, each step, the gap between them) for the left side: every line whole. Text gets smaller,
+        and a long line goes onto two, before anything is cut short."""
+        if self._laid is not None and self._laid["dark"] == art.dark():
+            return self._laid["head"], self._laid["blocks"], self._laid["gap"]
+        width, room = STEPS_W - 50, candy.PANEL.h - 44
+        lines, size = fit_lines(self.expression, (68, 60, 52, 46, 40, BODY_PX), width, 2)
+        head = text_block(lines, size)
+        blocks: list[pygame.Surface] = []
+        gap = 16
+        for sizes in ((46, 42, 38, BODY_PX), (38, BODY_PX, 32), (32, 30, SMALL_PX), (SMALL_PX,)):
+            for gap in (16, 12, 8):
+                blocks = [text_block(*fit_lines(step, sizes, width, 2)) for step in self.steps]
+                if head.get_height() + 14 + sum(b.get_height() + gap for b in blocks) <= room:
+                    break
+            else:
+                continue
+            break
+        self._laid = {"dark": art.dark(), "head": head, "blocks": blocks, "gap": gap}
+        return head, blocks, gap
+
     def _result_sprite(self, size: int, width: int = TEXT_W) -> pygame.Surface:
-        text = f"= {self.result.lstrip('= ')}"
+        text = f"{'about' if self.about else '='} {self.result.lstrip('= ')}"  # (the font has no ≈)
         key = ("maths_result", text, size, width)
 
         def make() -> pygame.Surface:
-            img = candy.fit(text, size, width - 60, min_size=48)
+            if art.font(48).size(text)[0] <= width - 60:  # one line, as big as fits
+                img = candy.fit(text, size, width - 60, min_size=48)
+            else:  # a long answer ("about $2,108 a month") on up to three lines
+                for px in (64, 56, 48, 42, BODY_PX):  # as big as three lines hold, before going smaller
+                    lines = wrap(text, px, width - 60, 3)
+                    if lines is not None:
+                        img = text_block(lines, px)
+                        break
+                else:
+                    img = text_block(*fit_lines(text, (32, SMALL_PX), width - 60, 3))
             w, h = img.get_width() + 64, img.get_height() + 20
-            box = art.rounded_rect(w, h, h // 2, art.lighten(art.LEMON, 0.62), shadow=5,
+            box = art.rounded_rect(w, h, min(h // 2, 44), art.lighten(art.LEMON, 0.62), shadow=5,
                                    border=art.inkier(art.LEMON, 0.15), border_w=4).copy()
             box.blit(img, img.get_rect(center=(w // 2, h // 2 + 3)))
             return box
@@ -459,11 +563,13 @@ register(CardType(
         "expression": {"type": "string", "description": "What was asked, short, with numbers and symbols: "
                                                         "'12 × 7', '3 cups to ml', '350 °F to °C'."},
         "result": {"type": "string", "description": "The answer with its unit: '84', '710 ml', '177 °C'."},
-        "steps": {"type": "array", "items": {"type": "string", "maxLength": 40}, "maxItems": MAX_STEPS,
+        "steps": {"type": "array", "items": {"type": "string", "maxLength": MAX_STEP_CHARS}, "maxItems": MAX_STEPS,
                   "description": "The working, up to 5 short lines: '10 × 7 = 70', '2 × 7 = 14', "
                                  "'70 + 14 = 84'. For a worked answer, the numbers used and then how they "
                                  "combine: 'Loan: $500,000', 'Rate: 5% a year', 'Payments: 25 × 12 = 300', "
-                                 "'Monthly rate: 5% ÷ 12 = 0.417%'. Leave out only for a one-step sum."},
+                                 "'Monthly rate: 5% ÷ 12 = 0.417%'. Written with signs (× ÷ =), never in "
+                                 "words ('divided by', 'which is'), a few words each, and never the answer "
+                                 "again as a last step. Leave out only for a one-step sum."},
         "also": {"type": "array", "items": {"type": "string", "maxLength": 30}, "maxItems": MAX_ALSO,
                  "description": "Optional, rarely needed: up to 3 handy equivalents of the answer, as short lines "
                                 "('about 3 mugs', '0.71 litres'). Leave out for sums; conversions get some "
@@ -665,6 +771,11 @@ SAMPLES: list[dict[str, Any]] = [
     {"card": "maths", "title": "Monthly mortgage payment", "expression": "$500,000 at 5% for 25 years",
      "result": "$2,923 a month", "steps": ["Loan: $500,000", "Rate: 5% a year", "Payments: 25 × 12 = 300",
                                            "Monthly rate: 5% ÷ 12 = 0.417%", "Total paid: about $876,900"]},
+    {"card": "maths", "expression": "Monthly payment on $500,000 at 3% over 30 years",
+     "result": "About $2,108 a month, before taxes and insurance",
+     "steps": ["Monthly rate: 3% divided by 12, which is 0.25%", "Number of payments: 30 times 12, which is 360",
+               "Formula: payment = loan times rate divided by (1 − (1 + rate)^−360)",
+               "Result: about $2,108 a month, before taxes and insurance"]},
     {"card": "count", "to": 5, "thing": "star"},
     {"card": "count", "to": 8, "thing": "apple"},
     {"card": "count", "to": 14, "thing": "ball"},
