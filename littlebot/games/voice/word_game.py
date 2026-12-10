@@ -45,6 +45,23 @@ def pick_category(topic: Any, categories: list[str]) -> str:
     return t if t in categories else ""
 
 
+_SOUNDS = (("ph", "f"), ("gh", "g"), ("ck", "k"), ("qu", "kw"), ("x", "ks"), ("c", "k"), ("z", "s"), ("wh", "w"))
+
+
+def sounds_like(word: str) -> str:
+    """A rough key for how ``word`` sounds: its first letter, then its consonants (ph as f, c as k ...) with
+    doubles as one; the vowels (and y, h, w) after the first letter are left out."""
+    w = "".join(c for c in str(word).lower() if c.isalpha())
+    for a, b in _SOUNDS:
+        w = w.replace(a, b)
+    out = w[:1]
+    for c in w[1:]:
+        if c in "aeiouyhw" or c == out[-1]:
+            continue
+        out += c
+    return out
+
+
 def letter_name(letter: str) -> str:
     """ "an S", "a T"."""
     return f"{'an' if letter in VOWEL_SOUND else 'a'} {letter}"
@@ -163,8 +180,17 @@ class Hangman(VoiceGame):
         return ""
 
     def _is_word(self, w: str) -> bool:
+        """``w`` is the word, as speech-to-text may have spelled it: the word itself, one letter off (two in a long
+        word), or a spelling that sounds the same ("eleyphant" for elephant was turned down, and cost a life; the
+        robot, 2026-12-09)."""
         target = self.word.lower()
-        return w == target or (len(target) >= 6 and answers.edit_distance(w, target, 1) <= 1)
+        if w == target:
+            return True
+        if len(target) < 6:
+            return False
+        off = 2 if len(target) >= 8 else 1
+        key = sounds_like(target)  # (a short key says too little: canoe, canyon and Kenya share one)
+        return answers.edit_distance(w, target, off) <= off or (len(key) >= 4 and sounds_like(w) == key)
 
     def _letter(self, letter: str) -> Reply:
         if letter in self.guessed or letter in self.wrong_letters:

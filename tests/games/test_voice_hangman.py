@@ -105,3 +105,21 @@ async def test_repeat_score_and_what_the_ai_sees(ctx):
 
 def test_letter_names():
     assert letter_name("S") == "an S" and letter_name("T") == "a T" and letter_name("H") == "an H"
+
+
+async def test_the_word_as_speech_to_text_spelled_it_still_wins(ctx):
+    """ "Elephant" came from speech-to-text as "eleyphant": turned down, and a life gone (the robot, 2026-12-09)."""
+    from littlebot.games.voice.word_game import sounds_like
+
+    for heard in ("eleyphant", "is it elefant", "elephants", "ele phant"):
+        g = _game(ctx, words=2)
+        await g.start()
+        _set_word(g, "ELEPHANT")
+        assert g.handle(heard).say.startswith("Yes! It's Elephant!"), heard
+    g = _game(ctx, words=2)
+    await g.start()
+    _set_word(g, "ELEPHANT")
+    assert g.handle("antelope").say.startswith("Nope, it's not Antelope.")  # another animal of the same length
+    assert sounds_like("eleyphant") == sounds_like("ELEPHANT") == "elfnt"
+    _set_word(g, "CANYON")
+    assert g.handle("is it canoe").say.startswith("Nope")  # a short sound-key is not enough
