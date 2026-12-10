@@ -115,11 +115,20 @@ def test_levels_fall_on_the_second_reading_and_rise_only_clearly_above_the_line(
 
 
 def test_a_low_pack_at_start_is_said_and_lowbat_means_empty() -> None:
-    p, r = pack(6.3, None, None)
+    p, r = pack(6.3, 5.7, 5.7, None, None)
     assert p.check() == "low"  # the first reading counts as it is
     r.lowbat = True
     assert p.check() is None  # LOWBAT once: confirmed by the next
     assert p.check() == "empty"
+    # LOWBAT from a base that gives no voltage is not believed (it can't measure the pack: the motors were switched
+    # off with the pack at over 8 V on a meter; the robot, 2026-12-08), from the start or later
+    assert p.check() is None and p.level == "unknown"
+    blind, rb = pack(None, None, None)
+    rb.lowbat = True
+    assert [blind.check(), blind.check(), blind.check()] == [None, None, None] and blind.level == "unknown"
+    # and an empty pack at the start switches the motors off only on the second reading in a row
+    e, _ = pack(5.2, 7.9)
+    assert e.check() is None and e.check() is None and e.level == "ok"
     q, _ = pack(None)
     assert q.check() is None and q.level == "unknown" and q.volts is None  # switched off: no reading, no alarm
 
@@ -131,13 +140,13 @@ def test_what_the_pack_lost_while_littlebot_was_stopped(tmp_path: Path, caplog: 
     path.write_text(json.dumps({"volts": 7.9, "at": now[0] - 20 * 3600}))
     p, _ = pack(5.2, 5.2, path=path, now=now)
     with caplog.at_level(logging.INFO, logger="littlebot.motion.pack"):
-        assert p.check() == "empty"
+        assert p.check() is None  # (empty: confirmed by the next reading)
     ws = p.status()["while_stopped"]
     assert ws["from"] == 7.9 and ws["to"] == 5.2 and ws["hours"] == 20.0 and ws["lost"] == 2.7 and ws["drained"]
     assert "lost 2.70 V while LittleBot was stopped" in caplog.text
     assert json.loads(path.read_text()) == {"volts": 5.2, "at": now[0]}  # the newest reading is kept
     now[0] += 60
-    p.check()
+    assert p.check() == "empty"
     assert p.while_stopped == ws  # compared once, at the first reading
 
 

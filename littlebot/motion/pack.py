@@ -57,6 +57,7 @@ class MotorPack:
         self._pending: str | None = None  # a lower level seen once: confirmed by the next reading
         self._logged_at = -1e18
         self._compared = False
+        self._told_blind = False  # said once: the base says LOWBAT without a reading
         self.while_stopped: dict[str, Any] | None = None  # what the pack lost between the last run and this one
 
     # ------------------------------------------------------------------ reading
@@ -78,9 +79,15 @@ class MotorPack:
             if self.volts is not None:
                 log.info("motor pack: no reading now (its switch is off, or the base lost it); last %.2f V", self.volts)
             self.volts, self.read_at = None, now
-            if not lowbat:
-                self.level, self._pending = "unknown", None
-                return None
+            # LOWBAT from a base that has no reading isn't believed: a base that can't measure the pack (the sense
+            # wires, the board's VREF jumper) reads rubbish now and then, calls it low, and the motors were switched
+            # off with the pack at over 8 V on a meter (the robot, 2026-12-07 and 12-08: "no reading (empty)").
+            if lowbat and not self._told_blind:
+                self._told_blind = True
+                log.warning("motor pack: the base says LOWBAT but gives no voltage: it can't measure the pack "
+                            "(check the two sense wires to the base, and its VREF jumper); not switching anything off")
+            self.level, self._pending = "unknown", None
+            return None
         else:
             self.volts, self.read_at = round(float(v), 2), now
             if not self._compared:
@@ -99,8 +106,10 @@ class MotorPack:
     def _update_level(self, raw: str, now: float) -> str | None:
         old, new = self.level, self.level
         rank = LEVELS.index
-        if old == "unknown":
-            new = raw  # the first reading: as it is
+        if old == "unknown" and (raw != "empty" or self._pending == "empty"):
+            new = raw  # the first reading: as it is (empty switches the motors off: only on the second in a row)
+        elif old == "unknown":
+            self._pending = raw
         elif rank(raw) < rank(old):  # lower: only on the second reading in a row
             if self._pending is None:
                 self._pending = raw
