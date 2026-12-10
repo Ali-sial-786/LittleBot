@@ -640,6 +640,10 @@ class LiveAudio:
         self.barge = barge_in or BargeInSettings(mode="off")
         self.echo_cancelled = False  # both devices are PipeWire's echo-cancelled ones
         self.barge_in_on = False
+        # Only a stop word interrupts the voice (assistant.interrupt: stop_word): a sound over it, a far-off voice
+        # or the TV, no longer pauses it to listen. Without the stop words' recogniser it has no effect.
+        self.stop_words_only = False
+        self.sounds_talked_through = 0
         self._detector: BargeInDetector | None = None
         self._bstate = _WATCH
         self._ring: collections.deque[np.ndarray] = collections.deque(maxlen=int(PREROLL_MAX_S / FRAME_S))
@@ -1034,6 +1038,12 @@ class LiveAudio:
                 if fired and det.fired is not None and self._own_voice(det.fired, now):
                     det.not_theirs(det.fired)  # its own voice coming back: nobody is talking
                     fired = False
+                if fired and self.stop_words_only and self._stop_words is not None:
+                    fired = False  # it talks on; the sound stays a candidate for a stop word said in it (det.fired)
+                    self.sounds_talked_through += 1
+                    if self.sounds_talked_through <= 5:
+                        log.info("live voice: a sound over the voice (%d); only a stop word interrupts it "
+                                 "(assistant.interrupt), so it talks on", self.sounds_talked_through)
                 self._watched(out, det, guard)
                 if fired or self._stop_word(out, now):
                     self._interrupt(now)

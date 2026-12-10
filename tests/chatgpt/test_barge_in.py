@@ -1341,3 +1341,53 @@ async def test_the_voice_stays_held_while_speech_to_text_is_in_their_turn(call):
         assert not audio.interrupted and c.events == ["interrupted", "carried_on"]
     finally:
         audio.close()
+
+
+# --------------------------------------------------------------------------- only a stop word interrupts
+async def test_with_stop_words_only_someone_talking_doesnt_pause_the_voice(call, caplog):
+    # "There's some really far background sound that it keeps pausing it ... if I told it to stop, then it'll
+    # stop" (the robot's owner, 2026-12-10)
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    words = FakeStopWords()
+    audio.setup_barge_in(on_change=lambda what, info: c.events.append(what), stop_words=words)
+    audio.stop_words_only = True
+    try:
+        await c.warm_up()
+        assert await c.talk_over(1.2) is None  # it would have paused after 0.3 s
+        assert c.events == [] and audio.speaking and not audio.interrupted and audio.sounds_talked_through >= 1
+        assert all(p.any() for p in c.played[-20:])  # the voice never faded
+        assert all(not s.any() for s in c.sent[SPEECH_START + 1:])  # and nothing of the room went to be heard
+        assert "only a stop word interrupts it" in caplog.text
+        for _ in range(25):
+            await c.tick()
+        await short_word(c, words)  # "stop!"
+        assert audio.interrupted and c.events == ["interrupted", "stop_word"]
+    finally:
+        audio.close()
+
+
+async def test_a_stop_word_said_in_the_sound_it_talked_through_still_stops_it(call):
+    audio, c = call()
+    words = FakeStopWords()
+    audio.setup_barge_in(on_change=lambda what, info: c.events.append(what), stop_words=words)
+    audio.stop_words_only = True
+    try:
+        await c.warm_up()
+        for i, u in enumerate(frames_of(voiced(120, 0.8, 0.08, seed=13))):  # "okay stop talking now"
+            if i == 30:
+                words.hit = ("stop talking", c.clock.t - 0.2)
+            await c.tick(user=u)
+        assert audio.interrupted and c.events == ["interrupted", "stop_word"]
+    finally:
+        audio.close()
+
+
+async def test_stop_words_only_without_the_recogniser_is_the_usual_barge_in(call):
+    audio, c = call()
+    audio.stop_words_only = True  # no vosk model on the robot: nothing could stop it, so talking over it still does
+    try:
+        await c.warm_up()
+        assert await c.talk_over(0.6) is not None and c.events == ["interrupted"]
+    finally:
+        audio.close()

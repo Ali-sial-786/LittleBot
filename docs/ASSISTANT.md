@@ -72,7 +72,10 @@ wins over both). After an ssh change restart: `systemctl --user restart littlebo
    `[curious]` ...), and a card goes up when seeing helps (the forecast, a recipe, a list, a timer).
 3. It keeps listening for **8 seconds** (`assistant.follow_up_seconds`; 12 s when it asked you something): ask the
    next question without the wake word. Then it goes back to waiting for "Hey LittleBot".
-4. Talk over it to interrupt (echo cancelling must be on, as for GPT-Live's barge-in). "Stop" quiets it at once.
+4. Say "stop" to quiet it at once, or "wait" / "hold on" to quiet it and have it listen. Other sounds over its
+   voice (a far-off voice, the TV) don't pause it: `assistant.interrupt` is `stop_word`. For the older way, where
+   anyone talking over it pauses it to listen (echo cancelling must be on), set it to `talk`:
+   `ssh alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/set_config.py assistant.interrupt talk && systemctl --user restart littlebot"`
    Telling it to stop in any words ("stop talking", "shh", "end the call", "that's all", "can you be quiet")
    ends the conversation **without a word**; "wait" / "hold on" only pauses it and it listens. Words said while
    it's still thinking are added to your question (but a stop ends it there too). If it talks on after a "stop":
