@@ -53,6 +53,31 @@ def clean(text: str) -> str:
     return _SPACES.sub(" ", t).strip()
 
 
+# Units written short are read out wrongly or letter by letter by the voices ("21 km" as "21 k m"; the owner,
+# 2026-12-09: "it pronounces kilometers wrong all the time"). After a number they are written out, singular after 1.
+_UNITS = (
+    (r"km/h|kph|km per hour", "kilometer per hour", "kilometers per hour"),
+    (r"mph", "mile per hour", "miles per hour"),
+    (r"m/s", "meter per second", "meters per second"),
+    (r"km", "kilometer", "kilometers"),
+    (r"cm", "centimeter", "centimeters"),
+    (r"mm", "millimeter", "millimeters"),
+    (r"kg", "kilogram", "kilograms"),
+    (r"ml", "milliliter", "milliliters"),
+    (r"°\s?C", "degree Celsius", "degrees Celsius"),
+    (r"°\s?F", "degree Fahrenheit", "degrees Fahrenheit"),
+)
+_UNIT_RES = [(re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)\s?(?:" + pat + r")(?![\w/])"), one, many)
+             for pat, one, many in _UNITS]
+
+
+def units_aloud(text: str) -> str:
+    """``text`` for the voice with the short units after numbers written out ("21 km" -> "21 kilometers")."""
+    for rx, one, many in _UNIT_RES:
+        text = rx.sub(lambda m, one=one, many=many: f"{m.group(1)} {one if m.group(1) == '1' else many}", text)
+    return text
+
+
 def split_tags(text: str) -> tuple[str, str | None, str | None]:
     """``text`` without its face tags, and the first expression and animation tag in it."""
     expression = animation = None

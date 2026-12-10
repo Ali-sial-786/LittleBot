@@ -750,7 +750,9 @@ class AssistantService(Service):
         play = getattr(audio, "play_speech", None)
         if play is not None and self.ctx.privacy.cloud_enabled and not self.ctx.config.is_offline:
             try:
-                chunks = [np.asarray(c, dtype=np.float32) async for c in self.tts().stream(text)]
+                from littlebot.assistant.sentences import units_aloud  # noqa: PLC0415
+
+                chunks = [np.asarray(c, dtype=np.float32) async for c in self.tts().stream(units_aloud(text))]
                 if chunks:
                     return bool(await play(np.concatenate(chunks), int(getattr(self.tts(), "sample_rate", 48000)),
                                            text))

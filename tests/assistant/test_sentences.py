@@ -63,3 +63,15 @@ def test_very_long_text_without_punctuation_is_cut() -> None:
     sp._count = 1
     got = sp.feed("word " * 30)
     assert got and all(len(s.text) <= 60 for s in got)
+
+
+def test_short_units_after_a_number_are_written_out_for_the_voice():
+    from littlebot.assistant.sentences import Sentence, units_aloud
+    from littlebot.assistant.voice_out import spoken
+
+    assert units_aloud("It's 21 km away, about 4.5 km by bike.") == \
+        "It's 21 kilometers away, about 4.5 kilometers by bike."
+    assert units_aloud("Wind 15 km/h, 6°C, 1 km left.") == \
+        "Wind 15 kilometers per hour, 6 degrees Celsius, 1 kilometer left."
+    assert units_aloud("The km sign, 5 m tall.") == "The km sign, 5 m tall."  # only after a number, never a bare m
+    assert spoken(Sentence("Walmart is 3 km away!")) == "Walmart is 3 kilometers away."

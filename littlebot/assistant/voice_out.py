@@ -24,7 +24,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from littlebot.assistant.sentences import Sentence
+from littlebot.assistant.sentences import Sentence, units_aloud
 from littlebot.assistant.speech import MOOD
 
 log = logging.getLogger("littlebot.assistant.voice")
@@ -46,7 +46,8 @@ DRAIN_MAX_S = 10.0  # done(): the last audio handed over is heard within this (i
 def spoken(s: Sentence) -> str:
     """The words as the voice gets them: an exclamation mark makes most voices louder and pushier, so it stays
     only where the moment really is exciting."""
-    return s.text if s.expression in EXCITED else s.text.replace("!", ".")
+    text = units_aloud(s.text)
+    return text if s.expression in EXCITED else text.replace("!", ".")
 
 
 class VoiceOut:
