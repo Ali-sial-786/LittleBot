@@ -189,8 +189,11 @@ Japan"): facts, layout profile, with picture_query (its Wikipedia name), a subti
 means: definition; how to do something: explain, its steps as points (recipe only for cooking food: it lists \
 ingredients); a difference or a choice \
 ("crocodile or alligator?"): facts, layout compare (people, animals, places or things: each column with its \
-picture, its Wikipedia name); a number answer (how far, how big, how many, a conversion): \
-facts, layout number; a sum: maths; also the weather, a list, a timer, the time somewhere (clock). No card for \
+picture, its Wikipedia name); a number you looked up or know (how far, how big, how many): \
+facts, layout number; a sum, a conversion, or any number you worked out from their numbers (a mortgage or loan \
+payment, interest, a tip, a percentage, a discount, a split bill, how long a trip takes): maths, never facts, \
+with the numbers you used and the working as its steps, so they see how you got there; \
+also the weather, a list, a timer, the time somewhere (clock). No card for \
 chit-chat, jokes, a plain yes or no, their words said back to them, or when they're done."""
 
 # The card for an answer said without one (card_after): the brain skipped it on some how-to and number questions

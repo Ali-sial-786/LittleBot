@@ -449,15 +449,21 @@ async def build_maths(spec: dict[str, Any], ctx: Any, host: CardHost) -> MathsCa
 register(CardType(
     kind="maths",
     description="A sum or a conversion worked out big: '12 × 7 = 84', '3 cups = 710 ml', '350 °F = 177 °C', "
-                "'15% of 80 = 12'. Give the expression and the result; the working as steps when it helps (up to "
-                "5, short); a conversion shows the amount in a couple of other units by itself.",
+                "'15% of 80 = 12'. Also any answer worked out from the numbers they gave (a mortgage or loan "
+                "payment, interest, a tip, a discount, a split bill): the title says what it is ('Monthly mortgage "
+                "payment'), the expression is what went in ('$500,000 at 5% for 25 years'), the steps show the "
+                "working, the result is the answer ('$2,923 a month'). Give the expression and the result; the "
+                "working as steps (up to 5, short) for anything beyond a one-step sum; a conversion shows the "
+                "amount in a couple of other units by itself.",
     fields={
         "expression": {"type": "string", "description": "What was asked, short, with numbers and symbols: "
                                                         "'12 × 7', '3 cups to ml', '350 °F to °C'."},
         "result": {"type": "string", "description": "The answer with its unit: '84', '710 ml', '177 °C'."},
         "steps": {"type": "array", "items": {"type": "string", "maxLength": 40}, "maxItems": MAX_STEPS,
-                  "description": "Optional working, up to 5 short lines: '10 × 7 = 70', '2 × 7 = 14', "
-                                 "'70 + 14 = 84'."},
+                  "description": "The working, up to 5 short lines: '10 × 7 = 70', '2 × 7 = 14', "
+                                 "'70 + 14 = 84'. For a worked answer, the numbers used and then how they "
+                                 "combine: 'Loan: $500,000', 'Rate: 5% a year', 'Payments: 25 × 12 = 300', "
+                                 "'Monthly rate: 5% ÷ 12 = 0.417%'. Leave out only for a one-step sum."},
         "also": {"type": "array", "items": {"type": "string", "maxLength": 30}, "maxItems": MAX_ALSO,
                  "description": "Optional, rarely needed: up to 3 handy equivalents of the answer, as short lines "
                                 "('about 3 mugs', '0.71 litres'). Leave out for sums; conversions get some "
@@ -656,6 +662,9 @@ SAMPLES: list[dict[str, Any]] = [
      "steps": ["1,250 ÷ 5 = 250", "250 ÷ 5 = 50", "5 × 5 = 25", "So 1,250 ÷ 25 = 50", "Check: 50 × 25 = 1,250"]},
     {"card": "maths", "expression": "2.5 kg to lb", "result": "5.5 lb", "steps": ["1 kg ≈ 2.2 lb",
                                                                                   "2.5 × 2.2 = 5.5"]},
+    {"card": "maths", "title": "Monthly mortgage payment", "expression": "$500,000 at 5% for 25 years",
+     "result": "$2,923 a month", "steps": ["Loan: $500,000", "Rate: 5% a year", "Payments: 25 × 12 = 300",
+                                           "Monthly rate: 5% ÷ 12 = 0.417%", "Total paid: about $876,900"]},
     {"card": "count", "to": 5, "thing": "star"},
     {"card": "count", "to": 8, "thing": "apple"},
     {"card": "count", "to": 14, "thing": "ball"},
