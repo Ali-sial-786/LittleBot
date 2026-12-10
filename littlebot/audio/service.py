@@ -76,6 +76,30 @@ from littlebot.audio.voice_lines import VoiceLineStore, default_folder, get_stor
 from littlebot.core.events import Event, Subscription, Topics
 from littlebot.core.service import Service, ServiceStatus
 
+AI_VOICE_WAIT_S = 8.0  # the assistant's voice must have a line ready by then, or the built-in voice says it
+AI_VOICE_KEEP = 300  # lines kept in memory (each is also a file in data/ai_voice)
+AI_VOICE_FILES = 3000  # files kept there; the oldest go first
+
+
+def _load_line(path: Path) -> tuple[np.ndarray, int] | None:
+    try:
+        with np.load(path) as f:
+            return f["pcm"].astype(np.float32) / 32767.0, int(f["rate"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _save_line(folder: Path, key: str, samples: np.ndarray, rate: int) -> None:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16)
+        np.savez_compressed(folder / f"{key}.npz", pcm=pcm, rate=np.int32(rate))
+        files = sorted(folder.glob("*.npz"), key=lambda f: f.stat().st_mtime)
+        for old in files[:-AI_VOICE_FILES]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        logging.getLogger("littlebot.audio").debug("an AI voice line wasn't kept", exc_info=True)
+
 log = logging.getLogger("littlebot.audio")
 
 LEVEL_HZ = 50.0  # mouth frames per second while speaking (audio.level {level, shape}, sent as the speaker plays)
@@ -186,6 +210,7 @@ class AudioService(Service):
 
             self._stt, self._stt_local = stt, (local_stt(self.cfg.stt) if stt.is_cloud else stt)
         self._mock_tts = MockTTS()
+        self._ai_lines: collections.OrderedDict[str, tuple[np.ndarray, int]] = collections.OrderedDict()
         self.last_tts_error = ""
         self.last_stt_error = ""
         self._bank = sound_bank or SoundBank(user_dir=Path(ctx.config.data_path) / "sounds")
@@ -899,6 +924,8 @@ class AudioService(Service):
         r = clamp_rate(rate if rate is not None else self._tts_rate, self._tts_rate)
         voice = await asyncio.to_thread(self._recorded_line, clean)  # the ChatGPT voice, if this line was recorded
         if voice is None:
+            voice = await self._ai_voice(clean)  # the assistant's natural voice (kept: an activity's lines repeat)
+        if voice is None:
             try:
                 voice = await asyncio.to_thread(self._synthesize, clean, r)
             except Exception as e:  # noqa: BLE001
@@ -909,6 +936,50 @@ class AudioService(Service):
         if self._stop_counter != marker:
             return False  # stop_output() was pressed while the voice was being prepared
         return await self._enqueue(_Item("speech", clean, samples, sr), wait=True)
+
+    async def _ai_voice(self, text: str) -> tuple[np.ndarray, int, str] | None:
+        """``text`` in the assistant's voice (littlebot/assistant: the one that answers "Hey LittleBot"), so the
+        activities, the games and LittleBot's own announcements sound like it and not like the built-in voice ("too
+        robotic", the owner, 2026-12-09). Each line is made once and kept (memory, and data/ai_voice). None: no such
+        voice now (offline, the cloud switched off, no key, it didn't answer in AI_VOICE_WAIT_S): the built-in voice
+        says it, as before."""
+        assistant = getattr(self.ctx, "assistant", None)
+        if assistant is None or not self._cloud_speech_allowed():
+            return None
+        try:
+            if self.ctx.config.is_offline or not assistant.use_cascade():
+                return None
+            tts = assistant.tts()
+        except Exception:  # noqa: BLE001
+            return None
+        spoken = self._cloud_text(text)
+        key = line_hash(spoken)
+        kept = self._ai_lines.get(key)
+        if kept is not None:
+            self._ai_lines.move_to_end(key)
+            return kept[0], kept[1], "assistant"
+        folder = Path(self.ctx.config.data_path) / "ai_voice"
+        loaded = await asyncio.to_thread(_load_line, folder / f"{key}.npz")
+        if loaded is None:
+            async def make() -> tuple[np.ndarray, int] | None:
+                chunks = [np.asarray(c, dtype=np.float32) async for c in tts.stream(spoken)]
+                if not chunks:
+                    return None
+                return np.concatenate(chunks), int(getattr(tts, "sample_rate", 48000))
+
+            try:
+                loaded = await asyncio.wait_for(make(), AI_VOICE_WAIT_S)
+            except Exception as e:  # noqa: BLE001 - the built-in voice says it
+                log.info("the assistant's voice didn't say a line (%s); the built-in voice does", type(e).__name__)
+                return None
+            if loaded is None:
+                return None
+            loaded = (dsp.pad(dsp.as_mono_float(loaded[0]), loaded[1], before=0.02, after=0.08), loaded[1])
+            await asyncio.to_thread(_save_line, folder, key, loaded[0], loaded[1])
+        self._ai_lines[key] = loaded
+        while len(self._ai_lines) > AI_VOICE_KEEP:
+            self._ai_lines.popitem(last=False)
+        return loaded[0], loaded[1], "assistant"
 
     async def play_speech(self, samples: np.ndarray, sample_rate: int, text: str = "", *, wait: bool = True) -> bool:
         """Speak audio that is already made (the assistant's cloud voice, littlebot/assistant): as ``say``, with the
@@ -948,6 +1019,8 @@ class AudioService(Service):
         self._voice_noted.add(key)
         if used.startswith("recorded:"):
             how = f"the recorded ChatGPT voice ({used.split(':', 1)[1]})"
+        elif used == "assistant":
+            how = "the assistant's voice"
         else:
             how = f"text-to-speech ({used}; not recorded)"
         log.info("speech in %s: %r [%s]", how, self._loggable(text), key)

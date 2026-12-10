@@ -55,6 +55,7 @@ class VoiceOut:
                  now: Callable[[], float] = time.monotonic, gate: asyncio.Event | None = None,
                  wait_while: Callable[[], bool] | None = None) -> None:
         self.tts = tts
+        self.singer: Any = None  # a voice that sings (AssistantService.singer), for the sentences marked sung
         self.output = output
         self.on_start = on_start
         self._now = now
@@ -156,8 +157,20 @@ class VoiceOut:
     async def _fetch(self, s: Sentence, q: asyncio.Queue[Any]) -> None:
         MOOD.set(s.expression)  # this task's own context: the voice sees this sentence's mood
         try:
-            async for chunk in self.tts.stream(spoken(s)):
-                await q.put(chunk)
+            sang = False
+            if s.sung and self.singer is not None:
+                try:
+                    async for chunk in self.singer.stream(s.text):
+                        sang = True
+                        await q.put(chunk)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - the singing voice failed: the words are said instead
+                    log.info("assistant: the singing voice failed (%s)%s", getattr(e, "kind", type(e).__name__),
+                             "" if sang else "; saying the words")
+            if not sang:
+                async for chunk in self.tts.stream(spoken(s)):
+                    await q.put(chunk)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - every TTS failed: this sentence is skipped

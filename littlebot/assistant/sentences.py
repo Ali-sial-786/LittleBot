@@ -40,6 +40,12 @@ class Sentence:
     expression: str | None = None
     animation: str | None = None
     index: int = 0
+    sung: bool = False  # written between ♪ marks: for the singing voice, as one piece (a song isn't cut up)
+
+
+SONG_MARK = "♪"  # the brain writes a song between two of these (agent.py's voice rules)
+SONG_MAX_CHARS = 1500  # a song never closed: sung as far as it got
+_LINE_END = re.compile(r"\s*(?<![,.;:!?])\n+\s*")  # a line of a song without punctuation: a short breath
 
 
 def clean(text: str) -> str:
@@ -136,6 +142,14 @@ class SentenceSplitter:
 
     def _find_cut(self) -> int | None:
         buf = self._buf
+        note = buf.find(SONG_MARK)
+        if note >= 0:  # a song, between two ♪: what comes before it first, then the whole song as one piece
+            if buf[:note].strip():
+                return note
+            end = buf.find(SONG_MARK, note + 1)
+            if end < 0:
+                return len(buf) if len(buf) >= SONG_MAX_CHARS else None
+            return end + 1
         for m in _END.finditer(buf):
             before = buf[: m.start()]
             word = re.search(r"([A-Za-z.]+)$", before)
@@ -161,12 +175,13 @@ class SentenceSplitter:
         text, expression, animation = split_tags(piece)
         expression = expression or self._pending_expression
         animation = animation or self._pending_animation
-        words = clean(text)
+        sung = SONG_MARK in text
+        words = clean(_LINE_END.sub(", ", text.strip(SONG_MARK + " \n")) if sung else text)
         if not re.search(r"[A-Za-z0-9]", words):
             self._pending_expression, self._pending_animation = expression, animation
             return None
         self._pending_expression = self._pending_animation = None
-        s = Sentence(words, expression, animation, self._count)
+        s = Sentence(words, expression, animation, self._count, sung)
         self._count += 1
         self.said.append(words)
         return s

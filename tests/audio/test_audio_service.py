@@ -694,3 +694,37 @@ async def test_unplugged_usb_mic_during_listen(fake_sd):
     finally:
         await svc.stop()
         ctx.db.close()
+
+
+async def test_say_uses_the_assistants_voice_when_there_is_one_and_keeps_each_line(actx, make_service, tmp_path):
+    """Activities, games and announcements in the voice that answers "Hey LittleBot", not the built-in one ("too
+    robotic", the owner, 2026-12-09); each line is made once."""
+    from types import SimpleNamespace
+
+    class AIVoice:
+        sample_rate = 48000
+
+        def __init__(self) -> None:
+            self.said: list[str] = []
+            self.fail = False
+
+        async def stream(self, text: str):
+            self.said.append(text)
+            if self.fail:
+                raise RuntimeError("down")
+            yield np.full(4800, 0.2, dtype=np.float32)
+
+    actx.config.data_dir = str(tmp_path)
+    tts, ai = MockTTS(), AIVoice()
+    svc = make_service(actx, tts=tts)
+    actx.assistant = SimpleNamespace(use_cascade=lambda: True, tts=lambda: ai)
+    actx.privacy.set(cloud_enabled=True)
+    svc._cloud_speech_allowed = lambda: True
+    assert await svc.say("Moo says the cow") and await svc.say("Moo says the cow")
+    assert ai.said == ["Moo says the cow"] and tts.calls == []  # the AI voice, once; the second from what was kept
+    assert len(list((tmp_path / "ai_voice").glob("*.npz"))) == 1
+    ai.fail = True
+    assert await svc.say("Baa says the sheep")
+    assert len(tts.calls) == 1  # no AI voice just now: the built-in voice says it
+    actx.assistant = None
+    assert await svc.say("Quack") and len(tts.calls) == 2

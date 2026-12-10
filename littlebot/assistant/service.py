@@ -33,6 +33,13 @@ from littlebot.core.service import Service, ServiceStatus
 
 log = logging.getLogger("littlebot.assistant")
 
+# How the singing voice is told to sing (OpenAI's speech model takes instructions on how to say its words).
+SING_INSTRUCTIONS = ("Sing these words; do not speak them. Sing them as a gentle song with a clear, simple, familiar "
+                     "melody, in tune and in a steady rhythm, softly and warmly, like a parent singing to a small "
+                     "child. If it is a well-known song, use its usual tune. Hold the long notes. No talking before "
+                     "or after.")
+SING_FIRST_AUDIO_S = 6.0
+
 ERRORS = {
     "already_running": "A conversation is already on.",
     "parent_not_present": "A grown-up needs to be there to start a conversation.",
@@ -147,6 +154,7 @@ class AssistantService(Service):
         self._stt_factory = stt_factory
         self._tts_factory = tts_factory
         self._tts: Any = None
+        self._singer: Any = None  # singer(): made when first asked for
         self._stt: Any = None
         self._bg: set[asyncio.Task[Any]] = set()
         self._preloading: asyncio.Task[Any] | None = None
@@ -330,6 +338,22 @@ class AssistantService(Service):
 
                 self._tts = build_tts_chain(self.ctx)
         return self._tts
+
+    def singer(self) -> Any:
+        """The voice that sings (lullabies, nursery rhymes, "happy birthday"): OpenAI's speech model told to sing, the
+        only one of LittleBot's voices that can. None without an OpenAI key or with the cloud off: the words are
+        then said in the usual voice."""
+        if self._singer is None:
+            from littlebot.assistant.speech_http import cloud_ok_for, key_reader  # noqa: PLC0415
+            from littlebot.assistant.tts import TTSChain  # noqa: PLC0415
+            from littlebot.assistant.tts.openai import OpenAITTS  # noqa: PLC0415
+
+            a = self.ctx.config.assistant
+            ok = cloud_ok_for(self.ctx)
+            voice = OpenAITTS(key=key_reader(self.ctx, "openai_api_key"), cloud_ok=ok, model=a.openai_tts_model,
+                              voice=a.openai_tts_voice, instructions=SING_INSTRUCTIONS)
+            self._singer = TTSChain([voice], cloud_ok=ok, first_audio_timeout=SING_FIRST_AUDIO_S)
+        return self._singer if self._singer.missing() is None else None
 
     def stt_provider(self) -> Any:
         """Speech-to-text (``stt.STTChain``: the first of ``assistant.stt`` that works; one that fails is rested and
@@ -531,6 +555,7 @@ class AssistantService(Service):
         self._remake = False
         old = [c for c in (self._tts, self._stt) if c is not None] + self.brain.forget_models()
         self._tts = self._stt = None
+        self._singer = None
         if old:
             self._background(_close_all(old))
         c = self.choices()

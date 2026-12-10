@@ -1523,6 +1523,8 @@ class VoiceSession:
                 self.audio.drop_voice()
         voice = VoiceOut(self.svc.tts(), self.audio, on_start=self._sentence_started, now=self._now, gate=gate,
                          wait_while=self._still_talking)
+        with contextlib.suppress(Exception):
+            voice.singer = self.svc.singer()
         self._mouths = [v for v in self._mouths if v.busy] + [voice]
         with contextlib.suppress(Exception):
             self.audio.unmute()

@@ -93,3 +93,35 @@ async def test_never_more_than_max_cut_is_dropped() -> None:
     assert await voice.done()
     assert voice.cut_s <= vo.MAX_CUT_S + 0.05
     assert len(out.all()) / RATE >= 1.0 + 0.3 - 0.05
+
+
+class Named(Voice):
+    def __init__(self, fail: bool = False) -> None:
+        super().__init__(quiet_s=0.0)
+        self.said: list[str] = []
+        self.fail = fail
+
+    async def stream(self, text: str) -> Any:
+        self.said.append(text)
+        if self.fail:
+            raise RuntimeError("no singing today")
+        async for chunk in super().stream(text):
+            yield chunk
+
+
+async def test_a_sung_sentence_goes_to_the_singing_voice_and_is_said_when_that_fails() -> None:
+    talk, sing = Named(), Named()
+    voice = vo.VoiceOut(talk, Out())
+    voice.singer = sing
+    voice.say(Sentence("Here it goes."))
+    voice.say(Sentence("Twinkle, twinkle, little star.", sung=True))
+    voice.close()
+    assert await voice.done()
+    assert talk.said == ["Here it goes."] and sing.said == ["Twinkle, twinkle, little star."]
+    talk, broken = Named(), Named(fail=True)
+    voice = vo.VoiceOut(talk, Out())
+    voice.singer = broken
+    voice.say(Sentence("Twinkle, twinkle.", sung=True))
+    voice.close()
+    assert await voice.done()
+    assert talk.said == ["Twinkle, twinkle."]  # the words are never lost

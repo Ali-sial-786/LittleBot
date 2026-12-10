@@ -75,3 +75,18 @@ def test_short_units_after_a_number_are_written_out_for_the_voice():
         "Wind 15 kilometers per hour, 6 degrees Celsius, 1 kilometer left."
     assert units_aloud("The km sign, 5 m tall.") == "The km sign, 5 m tall."  # only after a number, never a bare m
     assert spoken(Sentence("Walmart is 3 km away!")) == "Walmart is 3 kilometers away."
+
+
+def test_a_song_between_two_notes_is_one_sung_piece():
+    from littlebot.assistant.sentences import SentenceSplitter
+
+    sp = SentenceSplitter()
+    out = sp.feed("Here it goes. ♪ Twinkle, twinkle, little star,\nHow I wonder what you are.\nUp above the world")
+    assert [(s.text, s.sung) for s in out] == [("Here it goes.", False)]  # the song waits for its end
+    out = sp.feed(" so high,\nLike a diamond in the sky. ♪ Did you like it?") + sp.flush()
+    assert [s.sung for s in out] == [True, False]
+    assert out[0].text == ("Twinkle, twinkle, little star, How I wonder what you are. Up above the world so high, "
+                           "Like a diamond in the sky.")
+    assert out[1].text == "Did you like it?"
+    cut = SentenceSplitter()
+    assert cut.feed("♪ La la la") == [] and [(s.text, s.sung) for s in cut.flush()] == [("La la la", True)]

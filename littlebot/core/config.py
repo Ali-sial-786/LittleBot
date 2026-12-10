@@ -467,7 +467,10 @@ class AssistantConfig(_Section):
     cartesia_emotion: str | None = "calm"
     # Words the voices say wrong, respelled for them (whole words, any case): on the robot Cartesia said "Genghis"
     # as "Genga" (2026-10-31). Add your own in config/local.yaml (e.g. a name: {"Siobhan": "Shivawn"}).
-    pronunciations: dict[str, str] = Field(default_factory=lambda: {"Genghis": "Jenghis"})
+    # "Kilometers" came out as "kilomters", a syllable short (the owner, 2026-12-09): said as two words it is clear.
+    pronunciations: dict[str, str] = Field(default_factory=lambda: {
+        "Genghis": "Jenghis", "kilometers": "kilo meters", "kilometer": "kilo meter",
+        "kilometres": "kilo meters", "kilometre": "kilo meter"})
     # Cartesia requests open at once (the free plan allows 2; one is left for a sentence just cut off, which
     # Cartesia still counts for a moment). Raise it on a paid plan only if sentences ever wait for each other.
     cartesia_concurrency: int = Field(default=1, ge=1, le=20)
