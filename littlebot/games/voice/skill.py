@@ -310,6 +310,8 @@ class VoiceGames(Skill):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock: asyncio.Lock | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
+        # A group game with nobody named starts by asking "How many players?" ("one" plays alone; more: their names).
+        self.ask_players = bool(getattr(self._cfg(), "voice_games_ask_players", True))
 
     # ------------------------------------------------------------ setup
     def _cfg(self) -> Any:
@@ -412,13 +414,16 @@ class VoiceGames(Skill):
         return g
 
     async def start_game(self, game: str, *, topic: str = "", difficulty: str = "", setup: Setup | None = None,
-                         lobby: bool = False) -> Reply:
+                         lobby: bool = False, ask_players: bool | None = None) -> Reply:
         """Start ``game`` (any name :func:`game_id` knows), ending one already running. Never raises.
 
         Party games (:data:`PARTY_GAMES`) take ``setup`` (players, rounds, topics, each player's own) and ``lobby``
         (ask who's playing first, then "start")."""
         self._remember_loop()
         gid = game_id(game)
+        ask = self.ask_players if ask_players is None else ask_players
+        if gid in PARTY_GAMES and ask and not (setup is not None and setup.add):
+            lobby = True  # nobody named yet: "How many players?" first ("one": straight into the game, alone)
         if gid is None:
             return Reply("I know trivia, categories, two truths and a lie, higher or lower, closest wins, hangman, "
                          "twenty questions, riddles and would you rather. Which one?")
@@ -490,8 +495,9 @@ class VoiceGames(Skill):
         """The same game again: the same players, rounds, topics and everyone's own topic and level."""
         level = getattr(last, "level", "") if getattr(last, "level", "") in ("easy", "medium", "hard") else ""
         players = list(getattr(last, "players", None) or [])
-        if not players:
-            return await self.start_game(last.id, topic=last.topic, difficulty=level or last.difficulty)
+        if not players:  # (played alone: again alone, without asking how many)
+            return await self.start_game(last.id, topic=last.topic, difficulty=level or last.difficulty,
+                                         ask_players=False)
         setup = Setup(add=[p.name for p in players],
                       rounds=last.rounds if getattr(last, "rounds_said", False) else None)  # type: ignore[attr-defined]
         if last.id == "trivia":

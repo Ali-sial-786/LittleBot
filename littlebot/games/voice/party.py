@@ -530,6 +530,31 @@ RIGHT_CALLS = ("Yes!", "Correct!", "That's right!", "Nailed it!", "Spot on!", "B
 WRONG_CALLS = ("Ooh, no!", "Oh, so close!", "Not this time!", "Oh no!", "Ah, unlucky!")
 
 
+_COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+                "ten": 10, "a couple": 2, "couple": 2, "both of us": 2, "the two of us": 2}
+_ALONE = re.compile(r"\b(?:just me|only me|me alone|by myself|on my own|myself|alone|solo|single player|"
+                    r"one player|just one|only one)\b")
+_COUNT = re.compile(r"^(?:(?:there (?:are|is)|we are|we re|were|its|it s|just|only|about|um+|uh+)\s+)*"
+                    r"(?P<n>\d{1,2}|" + "|".join(sorted(_COUNT_WORDS, key=len, reverse=True)) + r")"
+                    r"(?:\s+(?:of us|players?|people|persons?|kids|of them|teams?|playing))*$")
+
+
+def player_count(text: str) -> int | None:
+    """How many players a lobby answer says ("three", "2 players", "there are four of us", "just me"), or None
+    when it isn't a count (names, "start", anything else)."""
+    s = " ".join(re.sub(r"[^a-z0-9 ]+", " ", str(text or "").lower()).split())
+    if not s:
+        return None
+    if _ALONE.search(s) and not re.search(r"\band\b", s):
+        return 1
+    m = _COUNT.match(s)
+    if not m:
+        return None
+    n = m.group("n")
+    count = int(n) if n.isdigit() else _COUNT_WORDS[n]
+    return count if 1 <= count <= 20 else None
+
+
 def is_self(p: Player | str) -> bool:
     return (p.name if isinstance(p, Player) else str(p)) == SELF_NAME
 
@@ -611,6 +636,7 @@ class PartyGame(VoiceGame):
         self.rounds_said = bool(rounds)
         self.phase = "setup" if lobby else "play"
         self.starting = False  # the lobby heard "start": the skill calls play()
+        self.expected = 0  # how many players they said (the lobby then asks for that many names, and starts)
         for name, opts in (player_options or {}).items():
             p = find_player(self.players, name) or self._add_player(name)
             if p is not None and isinstance(opts, dict):
@@ -684,8 +710,9 @@ class PartyGame(VoiceGame):
         title = self.party_title or self.title
         if not self.players:
             head = f"Welcome to {title}! " if intro else ""
-            return (f"{head}Who's playing? Tell me your names, like \"Ali, Sara and Dad\", or say \"start\" to "
-                    "just play.")
+            if self.expected >= 2:
+                return f"{head}{self.expected} players. What are your names?"
+            return f"{head}How many players?"
         who = spoken_list(["you" if is_self(p) else p.name for p in self.players], "and")
         head = f"Welcome to {title}! " if intro else ""
         settings = self.settings_words()
@@ -733,6 +760,14 @@ class PartyGame(VoiceGame):
         if cmd == "skip":
             self.starting = True
             return Reply("")
+        if not self.players and not self.expected:  # the first question: how many players?
+            n = player_count(text)
+            if n == 1:  # "one", "just me": straight into the game, played alone
+                self.starting = True
+                return Reply("Just you. Here we go!")
+            if n is not None:
+                self.expected = min(n, MAX_PLAYERS)
+                return Reply(f"{self.expected} players. What are your names?")
         setup = self._parse(text, playing=False)
         if setup is None:
             return None
@@ -742,10 +777,18 @@ class PartyGame(VoiceGame):
             return Reply(" ".join(said))
         if not said:
             return None
+        if self.expected and len(self.players) >= self.expected:  # everyone they counted is named: off we go
+            self.starting = True
+            return Reply(" ".join(said))
         return Reply(f"{' '.join(said)} {self.ready_words()}")
 
     def ready_words(self) -> str:
-        return "Anything else, or shall we start?" if self.players else "Who's playing?"
+        if not self.players:
+            return "What are your names?" if self.expected else "How many players?"
+        more = self.expected - len(self.players)
+        if more > 0:
+            return f"Who else? {more} more to go."
+        return "Anything else, or shall we start?"
 
     def lobby_help(self) -> str:
         extra = f" {self.lobby_hint}" if self.lobby_hint else ""
@@ -826,8 +869,11 @@ class PartyGame(VoiceGame):
         """The party card in the lobby: who's playing, the settings, how to start."""
         return {"card": "party", "mode": "lobby", "title": self.party_title or self.title, "game": self.id,
                 "session": self.session, "players": players_view(self.players, notes=True, note=self.player_note),
-                "settings": self.settings_chips(), "prompt": "" if self.players else "Who's playing?",
-                "status": "Say your names, then \"start\"" if not self.players else "Say \"start\" when you're ready",
+                "settings": self.settings_chips(), "prompt": "" if self.players else ("What are your names?" if self.expected else "How many players?"),
+                "hint": "" if self.players else ("Say them, like \"Ali, Sara and Dad\"" if self.expected
+                                                 else "Say a number, or \"just me\""),
+                "status": ("Say \"start\" when you're ready" if self.players else
+                           "Say your names" if self.expected else "Say how many are playing"),
                 "over": self.over, "result": None}
 
     def settings_chips(self) -> list[str]:

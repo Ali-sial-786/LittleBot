@@ -36,6 +36,7 @@ def clock():
 @pytest.fixture
 def sk(ctx, clock):
     s = VoiceGames(ctx, now=clock, rng=rng(), model=False)
+    s.ask_players = False  # (these tests start a game straight away; the question is test_voice_party's)
     yield s
 
 
@@ -165,6 +166,7 @@ async def test_moves_go_to_the_game_first(sk):
 
 async def test_play_again_and_yes_to_another_round(ctx, clock):
     sk = VoiceGames(ctx, now=clock, rng=rng(), model=False)
+    sk.ask_players = False
     ctx.config.voice_games.trivia_questions = 3
     await sk.handle_utterance("play science trivia")
     g = sk.active
@@ -199,6 +201,7 @@ async def test_only_the_next_words_answer_the_offer(sk, ctx):
 async def test_switched_off(ctx):
     ctx.config.voice_games.enabled = False
     sk = VoiceGames(ctx, model=False)
+    sk.ask_players = False
     assert not sk.available()
     assert await sk.handle_utterance("let's play trivia") is None
 
@@ -254,6 +257,7 @@ async def test_trivia_asks_claude_only_when_allowed(monkeypatch):
     ctx = _claude_ctx()
     try:
         sk = VoiceGames(ctx, rng=rng())
+        sk.ask_players = False
         model = sk._model()
         assert model is not None and model.purpose == "games"
         r = await sk.start_game("trivia", topic="dinosaurs")
@@ -272,6 +276,7 @@ async def test_trivia_asks_claude_only_when_allowed(monkeypatch):
 async def test_a_start_cancelled_while_waiting_for_the_model_leaves_no_game(ctx):
     model = FakeModel(delay=5.0)
     sk = VoiceGames(ctx, rng=rng(), model=model)
+    sk.ask_players = False
     task = asyncio.ensure_future(sk.handle_utterance("quiz me on dinosaurs"))
     await asyncio.sleep(0.05)
     assert len(model.calls) == 1
@@ -284,12 +289,14 @@ async def test_a_start_cancelled_while_waiting_for_the_model_leaves_no_game(ctx)
 
 def test_no_key_means_the_bank(ctx):
     sk = VoiceGames(ctx)
+    sk.ask_players = False
     assert sk._model() is None  # tests have no Claude model or key
 
 
 async def test_an_injected_model_is_used(ctx):
     model = FakeModel()
     sk = VoiceGames(ctx, rng=rng(), model=model)
+    sk.ask_players = False
     await sk.start_game("trivia", topic="history")
     assert len(model.calls) == 1
 
@@ -328,6 +335,8 @@ async def test_the_card_follows_the_game_and_a_tap_answers(ctx, screens):
     from littlebot.screens.cards.quiz import QuizCard, tile_rect
 
     sk = VoiceGames(ctx, rng=rng(), model=False)
+
+    sk.ask_players = False
     ctx.skills = type("Hub", (), {"get": lambda self, name: sk if name == "voice_games" else None})()
     announced: list[Any] = []
     ctx.bus.subscribe(ANNOUNCE, announced.append)
@@ -361,6 +370,7 @@ async def test_the_card_follows_the_game_and_a_tap_answers(ctx, screens):
 
 async def test_a_card_closed_by_hand_comes_back_on_the_next_move(ctx, screens):
     sk = VoiceGames(ctx, rng=rng(), model=False)
+    sk.ask_players = False
     await sk.handle_utterance("let's play hangman")
     first = screens.current
     screens.close("tap")

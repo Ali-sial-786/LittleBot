@@ -264,7 +264,8 @@ class PartyCard(gk.GameCard):
             top = pygame.Rect(inner.x, inner.y, inner.w, inner.h * 3 // 5)
             gk.blit_text_in(surf, str(v.get("prompt") or "Who's playing?"), top, PROMPT_SIZES, 2)
             low = pygame.Rect(inner.x, top.bottom, inner.w, inner.h - top.h)
-            gk.blit_text_in(surf, "Say your names, like \"Ali, Sara and Dad\"", low, SUB_SIZES, 2, gk.INK_SOFT)
+            gk.blit_text_in(surf, str(v.get("hint") or "Say your names, like \"Ali, Sara and Dad\""), low, SUB_SIZES, 2,
+                            gk.INK_SOFT)
             return
         cols = 1 if len(players) <= 3 else 2
         rows = -(-len(players) // cols)

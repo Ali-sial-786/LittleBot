@@ -614,6 +614,7 @@ class VoiceGamesConfig(_Section):
     enabled: bool = True
     trivia_questions: int = Field(default=10, ge=3, le=30)  # per round, for one person
     party_rounds: int = Field(default=3, ge=1, le=10)  # with named players: rounds (everyone has a turn each)
+    voice_games_ask_players: bool = True  # trivia and the other group games ask "How many players?" first
     trivia_steals: bool = True  # with players: a missed question goes to the next player for a steal
     use_model_questions: bool = True  # fresh trivia from the text model; off (or no model): the built-in bank
     hangman_words: int = Field(default=5, ge=1, le=20)  # per round

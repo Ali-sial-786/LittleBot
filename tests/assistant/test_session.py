@@ -1009,7 +1009,9 @@ async def test_voice_games_are_played_without_the_brain() -> None:
 
     brain = Scripted()
     svc, stt, tts, _ = _service(brain, follow_up_seconds=3)
-    svc.ctx.skills = SkillHub(svc.ctx, [VoiceGames(svc.ctx)])
+    games = VoiceGames(svc.ctx)
+    games.ask_players = False  # (straight into the game here)
+    svc.ctx.skills = SkillHub(svc.ctx, [games])
     await svc.ctx.skills.start()
     await svc.start()
     await svc.start_session()

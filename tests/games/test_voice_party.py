@@ -40,7 +40,9 @@ def setup(text: str, *, known: list[str] | None = None, playing: bool = False, t
 
 @pytest.fixture
 def sk(ctx):
-    return VoiceGames(ctx, rng=rng(), model=False)
+    s = VoiceGames(ctx, rng=rng(), model=False)
+    s.ask_players = False  # (the question "How many players?" has its own tests below)
+    return s
 
 
 # ---------------------------------------------------------------- names and the setup's words
@@ -234,7 +236,7 @@ def test_host_words():
 # ---------------------------------------------------------------- the lobby, through the skill
 async def test_the_lobby(sk):
     r = await sk.handle_utterance("trivia night")
-    assert r.say.startswith("Welcome to Trivia Night! Who's playing?") and r.card["mode"] == "lobby"
+    assert r.say.startswith("Welcome to Trivia Night! How many players?") and r.card["mode"] == "lobby"
     g = sk.active
     assert g.phase == "setup"
     assert (await sk.handle_utterance("Ali, Sara and Mom")).say.startswith("Ali, Sara and Mom are in!")
@@ -278,7 +280,7 @@ async def test_the_tool_start_with_players(sk):
     assert words.startswith("Welcome to Trivia Night!") and g.total == 4 and g.topics == ["science", "space"]
     assert g.players[1].topics == ["music"] and g.players[1].level == "easy"
     out = await sk.run("start_voice_game", {"game": "two_truths", "setup": True})
-    assert "Who's playing?" in said(out) and sk.active.phase == "setup"
+    assert "How many players?" in said(out) and sk.active.phase == "setup"
     assert said(await sk.run("game_answer", {"answer": "Mom and Dad"})).startswith("Mom and Dad are in!")
     assert said(await sk.run("game_answer", {"answer": "start"})).startswith("Welcome to Two Truths and a Lie!")
 
@@ -483,3 +485,42 @@ def test_score_words_name_the_winner():
                                                                 "winner": "Ali", "right": 4}}
     assert score_words("trivia", row) == "40 points, by Ali"
     assert score_words("categories", {"score": 30, "out_of": 8, "detail": {}}) == "30 points"
+
+
+# ---------------------------------------------------------------- "How many players?" first
+@pytest.mark.parametrize("text, n", [
+    ("one", 1), ("just me", 1), ("by myself", 1), ("only one", 1), ("three", 3), ("2 players", 2),
+    ("there are four of us", 4), ("the two of us", 2), ("Ali, Sara and Dad", None), ("me and Dad", None),
+    ("start", None), ("what time is it", None),
+])
+def test_how_many_players(text, n):
+    from littlebot.games.voice.party import player_count
+
+    assert player_count(text) == n
+
+
+async def test_a_group_game_asks_how_many_then_the_names(ctx):
+    """Asked for at the start of trivia and the other group games (the owner, 2026-12-09): "one" plays alone; more
+    than one: it asks for that many names, and starts when it has them."""
+    sk = VoiceGames(ctx, rng=rng(), model=False)
+    r = await sk.handle_utterance("let's play trivia")
+    assert r.say == "Welcome to Trivia Night! How many players?" and r.card["prompt"] == "How many players?"
+    r = await sk.handle_utterance("just me")
+    assert r.say.startswith("Just you. Here we go!") and "Question 1" in r.say
+    assert sk.active.phase == "play" and not sk.active.players  # alone, as before
+    await sk.handle_utterance("stop the game")
+
+    r = await sk.handle_utterance("let's play trivia")
+    r = await sk.handle_utterance("three")
+    assert r.say == "3 players. What are your names?" and sk.active.expected == 3
+    r = await sk.handle_utterance("Ali and Sara")
+    assert "Who else? 1 more to go." in r.say and sk.active.phase == "setup"
+    r = await sk.handle_utterance("Dad")
+    assert sk.active.phase == "play" and [p.name for p in sk.active.players] == ["Ali", "Sara", "Dad"]
+    await sk.handle_utterance("stop the game")
+
+    r = await sk.handle_utterance("let's play trivia with Ali and Sara")  # names said with the start: nothing to ask
+    assert sk.active.phase == "play" and len(sk.active.players) == 2
+    await sk.handle_utterance("stop the game")
+    r = await sk.handle_utterance("let's play hangman")  # not a group game: straight in
+    assert r.say.startswith("Hangman!")
