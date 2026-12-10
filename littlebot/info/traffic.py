@@ -42,7 +42,7 @@ import logging
 import math
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 from urllib.parse import quote, urlencode
 
@@ -64,6 +64,13 @@ MAP_LINE_MAX = 7000  # characters of route line in the picture's address (Google
 MAP_KEEP = 4  # pictures kept in memory (the newest)
 MAP_LINE_COLORS = {"clear": "0x1e9e5aff", "quicker": "0x1e9e5aff", "a little slow": "0xf28c1eff",
                    "slow": "0xf28c1eff", "heavy": "0xd9363eff", "unknown": "0x1a73e8ff"}
+# A place said by its name alone ("Walmart", "the library") is looked for near home first: Google's place search
+# (Places API (New), Text Search) leans towards a circle round home and gives the nearest match's coordinates.
+# Without it Google's route search gets the bare words and no idea where home is.
+PLACES_URL = "https://places.googleapis.com/v1/places:searchText"
+PLACES_FIELDS = "places.location"
+PLACES_RADIUS_M = 50000.0  # the widest circle Google takes; it only leans that way, nothing is ruled out
+PLACES_OFF_S = 600.0  # after Google refuses the place search (not switched on for the key), not asked for this long
 TOMTOM_SEARCH_URL = "https://api.tomtom.com/search/2/search/{query}.json"
 TOMTOM_ROUTE_URL = "https://api.tomtom.com/routing/1/calculateRoute/{points}/json"
 MAPS_DIRECTIONS_URL = "https://www.google.com/maps/dir/"
@@ -446,13 +453,57 @@ class GoogleRoutes(Provider):
             return {"location": {"latLng": {"latitude": spot.lat, "longitude": spot.lon}}}
         return {"address": spot.query}
 
+    async def _nearby(self, key: str, spot: Spot, centre: tuple[float, float] | None, region: str) -> Spot:
+        """``spot`` with the coordinates of the nearest place of that name to ``centre``, when it was said by name
+        and Google's place search finds one; else ``spot`` as it is (the route search then looks its words up)."""
+        svc = self.svc
+        if spot.saved or spot.has_coords or not spot.query or centre is None or svc.places_off():
+            return spot
+        found_key = f"google|{spot.key}|{centre[0]:.2f},{centre[1]:.2f}"
+        hit = svc.found(found_key)
+        if hit is not None:
+            return replace(spot, query="", lat=hit[0], lon=hit[1])
+        body: dict[str, Any] = {"textQuery": spot.query, "pageSize": 1, "languageCode": "en", "locationBias": {
+            "circle": {"center": {"latitude": round(centre[0], 3), "longitude": round(centre[1], 3)},
+                       "radius": PLACES_RADIUS_M}}}
+        if region:
+            body["regionCode"] = region
+        t0 = svc._now()
+        try:
+            status, data = await svc.request(
+                "POST", PLACES_URL, json=body,
+                headers={"X-Goog-Api-Key": key, "X-Goog-FieldMask": PLACES_FIELDS, "Content-Type": "application/json"})
+        except TrafficError as e:
+            svc.log_place_search(e.kind, svc._now() - t0)
+            return spot
+        places = data.get("places") if isinstance(data.get("places"), list) else []
+        where = places[0].get("location") if places and isinstance(places[0], dict) else None
+        lat, lon = (where.get("latitude"), where.get("longitude")) if isinstance(where, dict) else (None, None)
+        ok = status < 400 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (lat, lon))
+        if status in (401, 403):
+            svc.places_refused()
+        svc.log_place_search("ok" if ok else "refused" if status in (401, 403) else "none" if status < 400
+                             else "failed", svc._now() - t0)
+        if not ok:
+            return spot
+        svc.keep_found(found_key, (float(lat), float(lon)))
+        return replace(spot, query="", lat=float(lat), lon=float(lon))
+
     async def route(self, key: str, trip: Trip, near: Place | None) -> Route:
+        region = (near.country_code if near is not None else "").lower()
+        home = (near.latitude, near.longitude) if near is not None else None
+        o = trip.origin
+        start = await self._nearby(key, o, home, region)
+        # the destination is looked for near where the drive starts (home, or the place they said), else near home
+        centre = (start.lat, start.lon) if start.has_coords else home
+        end = await self._nearby(key, trip.destination, centre, region)  # type: ignore[arg-type]
+        if start.has_coords and end.has_coords and start.key == end.key:
+            raise TrafficError("same_place", provider=self.name)
         body: dict[str, Any] = {
-            "origin": self._waypoint(trip.origin), "destination": self._waypoint(trip.destination),
+            "origin": self._waypoint(start), "destination": self._waypoint(end),
             "travelMode": "DRIVE", "routingPreference": "TRAFFIC_AWARE", "languageCode": "en",
             "polylineQuality": "OVERVIEW",
         }
-        region = (near.country_code if near is not None else "").lower()
         if region:  # which country a bare name is in ("Toledo"); Google writes the UK as "uk"
             body["regionCode"] = "uk" if region == "gb" else region
         status, data = await self.svc.request(
@@ -799,6 +850,19 @@ class TrafficService:
     def note(self, word: str) -> None:
         """A fixed word of the service's about its last answer (SERVICE_DISABLED, NO_ROUTE_FOUND) for the log."""
         self._note = word if isinstance(word, str) and _GOOGLE_REASON.match(word) else ""
+
+    def places_off(self) -> bool:
+        """Google refused the place search a moment ago (not switched on for the key): not asked again yet."""
+        return self._now() < getattr(self, "_places_off_until", 0.0)
+
+    def places_refused(self) -> None:
+        self._places_off_until = self._now() + PLACES_OFF_S
+
+    def log_place_search(self, result: str, seconds: float) -> None:
+        """The place search's own line (never the words looked for)."""
+        log.info("traffic: place search result=%s ms=%d%s", result, int(max(0.0, seconds) * 1000),
+                 " (switch on 'Places API (New)' for the Google Maps key to find places near home: "
+                 "docs/TRAFFIC.md)" if result == "refused" else "")
 
     def found(self, key: str) -> tuple[float, float] | None:
         hit = self._found.get(key)

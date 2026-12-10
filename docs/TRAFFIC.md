@@ -81,10 +81,12 @@ Only do this if you want Google's own traffic and are happy to put a card on a G
 2. Open **Billing** and link a billing account to the project. This is where Google asks for a card.
 3. Open **APIs & Services → Library**, search for **Routes API**, open it and press **Enable**. Do the same for
    **Maps Static API**: it draws the route on a map for the traffic card. Without it the card shows the words
-   alone, and the log says `traffic: map picture result=refused`.
+   alone, and the log says `traffic: map picture result=refused`. And for **Places API (New)**: it finds the
+   nearest place of a name ("how long to Walmart?" is the Walmart nearest home, not any Walmart). Without it a
+   place needs its town said too, and the log says `traffic: place search result=refused`.
 4. Open **APIs & Services → Credentials**, press **Create credentials → API key**, and copy the key.
-5. Still on the key's page, under **API restrictions**, choose **Restrict key** and tick only **Routes API** and
-   **Maps Static API**. Then the key can do nothing else if it ever leaks.
+5. Still on the key's page, under **API restrictions**, choose **Restrict key** and tick only **Routes API**,
+   **Maps Static API** and **Places API (New)**. Then the key can do nothing else if it ever leaks.
 6. On LittleBot's dashboard, **More → Keys**, find **Google Maps**, paste the key and press **Save**. LittleBot tries
    it with one small request: a drive between two fixed public points near Google's offices, without traffic. That
    counts as one of the 10,000 free plain route requests of the month.

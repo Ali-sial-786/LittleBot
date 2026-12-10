@@ -16,6 +16,7 @@ from pydantic import SecretStr
 
 GOOGLE_HOST = "routes.googleapis.com"
 TOMTOM_HOST = "api.tomtom.com"
+PLACES_HOST = "places.googleapis.com"
 GOOGLE_KEY = "fake-google-maps-key-0031"
 TOMTOM_KEY = "fake-tomtom-key-0032"
 HOME_ADDRESS = "17 Zebrawood Crescent, Dundas, Ontario"
@@ -128,6 +129,9 @@ class FakeRoads:
         self.tomtom_search = tomtom_search
         self.delay = delay
         self.requests: list[httpx.Request] = []
+        # Google's place search (places.googleapis.com): by default not switched on for the key, as on a key
+        # set up for routes only, so the route search gets the words. A dict or (status, dict) answers it.
+        self.places: Any = (403, {"error": {"code": 403, "status": "PERMISSION_DENIED"}})
 
     @staticmethod
     def _answer(what: Any, request: httpx.Request) -> httpx.Response:
@@ -145,6 +149,8 @@ class FakeRoads:
         host, path = request.url.host, request.url.path
         if host == GOOGLE_HOST and path == "/directions/v2:computeRoutes" and request.method == "POST":
             return self._answer(self.google, request)
+        if host == PLACES_HOST and path == "/v1/places:searchText" and request.method == "POST":
+            return self._answer(self.places, request)
         if host == "maps.googleapis.com" and path == "/maps/api/staticmap" and request.method == "GET":
             return self._answer(getattr(self, "pictures", (404, {})), request)
         if host == TOMTOM_HOST and path.startswith("/search/2/search/") and request.method == "GET":
@@ -170,6 +176,12 @@ class FakeRoads:
         import json  # noqa: PLC0415
 
         return json.loads(self.to(GOOGLE_HOST)[i].content)
+
+    def place_searches(self) -> list[dict[str, Any]]:
+        """What Google's place search was asked, each as its JSON body."""
+        import json  # noqa: PLC0415
+
+        return [json.loads(r.content) for r in self.to(PLACES_HOST)]
 
     def routes(self) -> list[httpx.Request]:
         return [r for r in self.to(TOMTOM_HOST) if "/calculateRoute/" in r.url.path]

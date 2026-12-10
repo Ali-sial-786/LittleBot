@@ -12,7 +12,8 @@ import httpx
 import pytest
 from traffic_fakes import (
     DAYCARE_ADDRESS, GOOGLE_ADDRESS_NOT_FOUND, GOOGLE_API_OFF, GOOGLE_BAD_KEY, GOOGLE_HOST, GOOGLE_KEY,
-    GOOGLE_NO_ROUTE, GOOGLE_OVER_LIMIT, GOOGLE_PLACE_NOT_FOUND, HOME_ADDRESS, LEEDS, TOMTOM_BAD_KEY, TOMTOM_HOST,
+    GOOGLE_NO_ROUTE, GOOGLE_OVER_LIMIT, GOOGLE_PLACE_NOT_FOUND, HOME_ADDRESS, LEEDS, PLACES_HOST, TOMTOM_BAD_KEY,
+    TOMTOM_HOST,
     TOMTOM_KEY, TOMTOM_NO_ROUTE, TOMTOM_NOTHING_FOUND, TOMTOM_OVER_LIMIT, WORK_ADDRESS, FakeBrowser, FakeRoads,
     assert_nothing_private, google_route, production_logging, tomtom_route, traffic_service,
 )
@@ -125,6 +126,70 @@ async def test_miles_where_the_roads_are_in_miles(online):
     assert (await svc.travel("", "Manchester Airport")).distance == "21 km"
 
 
+# ------------------------------------------------------------------ a place said by its name: the nearest one
+WALMART = {"places": [{"location": {"latitude": 43.2301, "longitude": -79.7654}}]}
+
+
+async def test_a_place_said_by_name_is_the_nearest_one_to_home(online, caplog):
+    production_logging(caplog)
+    roads = FakeRoads()
+    roads.places = WALMART
+    svc = service(online, roads, google=True, places=None)
+    answer = await svc.travel("", "Walmart")
+    (asked,) = roads.place_searches()
+    assert asked["textQuery"] == "Walmart" and asked["pageSize"] == 1 and asked["regionCode"] == "ca"
+    assert asked["locationBias"] == {"circle": {"center": {"latitude": 43.256, "longitude": -79.871},
+                                                "radius": 50000.0}}
+    search = roads.to(PLACES_HOST)[0]
+    assert search.headers["X-Goog-Api-Key"] == GOOGLE_KEY and search.headers["X-Goog-FieldMask"] == "places.location"
+    assert roads.google_body()["destination"] == {"location": {"latLng": {"latitude": 43.2301,
+                                                                          "longitude": -79.7654}}}
+    assert answer.spoken().startswith("The drive from Hamilton to Walmart takes")  # still called what they said
+    assert "traffic: place search result=ok ms=" in caplog.text and "Walmart" not in caplog.text
+    svc._answers.clear()
+    await svc.travel("", "walmart")  # where it is is remembered: not searched for again
+    assert len(roads.place_searches()) == 1
+
+
+async def test_a_saved_place_and_coordinates_are_never_searched_for(online):
+    roads = FakeRoads()
+    roads.places = WALMART
+    svc = service(online, roads, google=True, places={**PLACES, "cottage": "44.512, -79.667"})
+    await svc.travel("", "work")
+    await svc.travel("work", "the cottage")
+    await svc.travel("43.65, -79.38", "daycare")
+    assert roads.place_searches() == [] and roads.hosts() == [GOOGLE_HOST] * 3
+
+
+async def test_the_destination_is_looked_for_near_where_the_drive_starts(online):
+    roads = FakeRoads()
+    roads.places = WALMART
+    svc = service(online, roads, google=True, places=None)
+    await svc.travel("43.65, -79.38", "Walmart")
+    (asked,) = roads.place_searches()
+    assert asked["locationBias"]["circle"]["center"] == {"latitude": 43.65, "longitude": -79.38}
+
+
+@pytest.mark.parametrize("answer, result", [((403, {"error": {"status": "PERMISSION_DENIED"}}), "refused"),
+                                            ({}, "none"), ({"places": [{"location": {}}]}, "none"),
+                                            ((500, {}), "failed"), (httpx.ConnectError, "network")])
+async def test_without_the_place_search_the_route_search_gets_the_words(online, caplog, answer, result):
+    production_logging(caplog)
+    roads = FakeRoads()
+    roads.places = answer
+    clock = Clock()
+    svc = service(online, roads, google=True, places=None, now=clock)
+    await svc.travel("", "Walmart")
+    assert roads.google_body()["destination"] == {"address": "Walmart"}
+    assert f"traffic: place search result={result} ms=" in caplog.text
+    assert ("Places API (New)" in caplog.text) is (result == "refused")
+    await svc.travel("", "Costco")
+    assert len(roads.place_searches()) == (1 if result == "refused" else 2)  # refused: not asked again for a while
+    clock.t += 601
+    await svc.travel("", "Canadian Tire")
+    assert len(roads.place_searches()) == (2 if result == "refused" else 3)
+
+
 # ------------------------------------------------------------------ TomTom answers
 async def test_tomtom_finds_both_places_then_asks_for_the_route(online):
     roads = FakeRoads()
@@ -228,11 +293,11 @@ async def test_a_place_google_cant_find_is_not_asked_of_tomtom(online, caplog):
         await svc.travel("", "Zzyzx Florbington")
     assert e.value.kind == "not_found" and e.value.which == "the destination"
     assert str(e.value) == "the traffic service couldn't find the destination; try its full name, or add the town"
-    assert roads.hosts() == [GOOGLE_HOST]
+    assert roads.hosts() == [PLACES_HOST, GOOGLE_HOST]  # Google's own place search first, then its route search
     assert "Florbington" not in caplog.text and "result=not_found" in caplog.text
     roads = FakeRoads(google=GOOGLE_ADDRESS_NOT_FOUND)
     assert await kind_of(service(online, roads, google=True, tomtom=True).travel("", "Zzyzx")) == "not_found"
-    assert roads.hosts() == [GOOGLE_HOST]
+    assert roads.hosts() == [PLACES_HOST, GOOGLE_HOST]
 
 
 async def test_a_place_tomtom_cant_find(online):
@@ -338,6 +403,9 @@ async def test_places_addresses_and_keys_never_reach_the_logs(online, caplog):
         await svc.travel("", "Zzyzx Florbington")
     svc.set_places({**PLACES, "grandma": "3 Marigold Lane, Guelph"})
     lines = [r.getMessage() for r in caplog.records if r.name.startswith("littlebot.info.traffic")]
+    searches = [line for line in lines if line.startswith("traffic: place search")]
+    assert len(searches) == 1 and "Pearson" not in searches[0]
+    lines = [line for line in lines if line not in searches]
     assert len(lines) == 6 and lines[-1] == "traffic: saved places changed (4 saved)"
     lines = lines[1:]
     for line in lines[:2]:
