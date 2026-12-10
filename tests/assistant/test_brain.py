@@ -443,6 +443,11 @@ async def test_no_backup_card_when_none_is_needed_or_it_is_too_late() -> None:
     await Brain(ctx, provider=ScriptedProvider(["none"])).card_after("q", BREAKER, box, showing="a weather card",
                                                                      clear=lambda: cleared.append(3))
     assert cleared == [1]
+    # asked for as a card called "clear" instead of the word: the same ("unknown card 'clear'"; the robot, 2026-12-10)
+    as_card = ScriptedProvider([("tool", "show_on_screen", '{"card": "clear"}'), "Done."])
+    assert await Brain(ctx, provider=as_card).card_after("q", BREAKER, box, showing="a compare card: Jackass",
+                                                         clear=lambda: cleared.append(4)) is None
+    assert cleared == [1, 4]
     assert short.calls == [] and box.ran == []
     failed = ScriptedProvider([], error="timeout")
     assert await Brain(ctx, provider=failed).card_after("q", BREAKER, box) is None

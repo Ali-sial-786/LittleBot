@@ -623,12 +623,13 @@ class FakeSTT:
         self.stream.on_event(STTEvent("partial", text))
         self.stream.on_event(STTEvent("end_of_turn", text))
 
-    def event(self, kind: str, text: str = "") -> None:
-        """One event as it is (``eager_end_of_turn``, ``turn_resumed``, ``end_of_turn`` ...)."""
+    def event(self, kind: str, text: str = "", *, unsure: tuple[str, ...] = ()) -> None:
+        """One event as it is (``eager_end_of_turn``, ``turn_resumed``, ``end_of_turn`` ...); ``unsure``: the words
+        speech-to-text was less sure of."""
         from littlebot.assistant.speech import STTEvent  # noqa: PLC0415
 
         assert self.stream is not None, "no stream open"
-        self.stream.on_event(STTEvent(kind, text))
+        self.stream.on_event(STTEvent(kind, text, unsure=tuple(unsure)))
 
 
 class FakeTTS:

@@ -164,12 +164,13 @@ async def test_its_counts_for_the_log_are_numbers_and_take_in_what_comes_as_it_c
     ws.inbox.put_nowait(json.dumps({"type": "SomethingNew"}))
     await settle()
     assert stream.stats() == {"packets": 4, "messages": 5, "begin": 1, "speech_started": 1, "turn_messages": 2,
-                              "with_words": 1, "turn_ends": 1, "errors": 0}
+                              "with_words": 1, "turn_ends": 1, "errors": 0, "empty_end_after_words": 1}
     heard = len(events)
     ws.turn(1, "What time is it?", end=True)  # words that come while it closes: counted, not passed on
     await stream.aclose()
     assert stream.stats() == {"packets": 4, "messages": 7, "begin": 1, "speech_started": 1, "turn_messages": 3,
-                              "with_words": 2, "turn_ends": 2, "errors": 0, "heard_s": 1.0}
+                              "with_words": 2, "turn_ends": 2, "errors": 0, "empty_end_after_words": 1,
+                              "heard_s": 1.0}
     assert len(events) == heard
 
 
@@ -190,6 +191,23 @@ async def test_turn_messages_as_flux_gives_them():
     ws.turn(1, "", end=True)  # a cough: an empty end, so the session stops waiting
     await settle()
     assert [e.kind for e in events][3:] == ["start_of_turn", "end_of_turn"] and events[-1].text == ""
+    await stream.aclose()
+
+
+async def test_a_turn_that_ends_empty_after_words_keeps_its_words():
+    """Three messages with words, then the turn's end with none: 8 s of talking after the wake word ended as "no
+    words" and the chat closed without an answer (the robot, 2026-12-10)."""
+    conn, events = Connector(), Events()
+    stream = await _aai(conn).open(events)
+    ws = conn.ws
+    ws.turn(0, "can you tell me")
+    ws.turn(0, "can you tell me the difference")
+    ws.turn(0, "", end=True)
+    ws.turn(1, "", end=True)  # a cough: no words at all, an empty end as before
+    await settle()
+    ends = [e for e in events if e.kind == "end_of_turn"]
+    assert [(e.text, e.cut_off) for e in ends] == [("can you tell me the difference", True), ("", False)]
+    assert stream.stats()["empty_end_after_words"] == 1
     await stream.aclose()
 
 

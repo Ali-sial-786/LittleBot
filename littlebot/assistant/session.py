@@ -33,7 +33,7 @@ import dataclasses
 import logging
 import re
 import time
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -92,6 +92,13 @@ PAUSE_WORDS = frozenset({"wait", "wait a second", "wait a minute", "hold on", "h
 ASIDE_WORDS = frozenset("yes yeah yep yup ya okay ok mm mhm mmhmm hmm hm uh huh um oh ah aha right sure cool nice wow "
                         "alright".split())
 ASIDE_MAX_WORDS = 3
+# One or two words speech-to-text itself wasn't sure of, heard while its voice is held for a cut-in: a sigh, a cough,
+# a grunt or its own echo, made into a word. "Mom." (a contact's name, so listened for) was made of a sound over the
+# right answer about Alexander the Great: the answer was dropped and it offered to call Mom (the robot, 2026-12-10).
+# Never these: said on their own they are meant, sure or not.
+NOISE_MAX_WORDS = 2
+NEVER_NOISE = frozenset("stop wait pause quiet enough shh shush hush no nope louder quieter next skip repeat again "
+                        "cancel help hey hello littlebot bot".split())
 NO_WORDS_TURN_S = 4.0  # a turn with no words at all after this long was a noise: listening goes on as before
 CUT_IN_NOTE_S = 15.0  # a turn this soon after they talked over the voice is for LittleBot (_turn_notes)
 # A short turn just after they cut in ("No," "Wait," "No, stop"): they mostly go on after a breath, but the turn had
@@ -633,7 +640,10 @@ class VoiceSession:
                 if self.cfg.log_words:
                     log.info("assistant: heard over the voice %r%s", event.text[:120], " (its own echo)" if echo else "")
                 if not echo:  # their words: the held voice is dropped (only "yeah" so far: it waits)
-                    audio.barge_in_heard(event.text, False, aside=self._aside_over_voice(event.text))
+                    # ... and it waits on a single word too: the turn's end says how sure speech-to-text was of it
+                    # (_noise_over_voice). The voice is held, so nothing is heard meanwhile either way.
+                    waits = self._aside_over_voice(event.text) or self._one_word_so_far(event.text)
+                    audio.barge_in_heard(event.text, False, aside=waits)
             if self._hearing_since is None:
                 self._hearing_since = self._now()
                 self._floor_turn_started()
@@ -697,6 +707,8 @@ class VoiceSession:
                 return
             if text and self._aside(text):
                 return
+            if text and not game_on and self._noise_over_voice(text, event.unsure):
+                return
             if getattr(audio, "interrupted", False) and text:
                 audio.barge_in_heard(text, True)
             hold = 0.0
@@ -751,6 +763,25 @@ class VoiceSession:
             audio.barge_in_heard(text, True, aside=True)
         log.info("assistant: %d words like 'okay' %s: it talks on", len(_words(text)),
                  "said over its voice" if held else "in a pause of its answer, nobody cutting in")
+        return True
+
+    def _one_word_so_far(self, text: str) -> bool:
+        """A single word so far over its voice (not in a game, where one word is an answer; not "stop")."""
+        words = _words(text)
+        return len(words) == 1 and words[0] not in NEVER_NOISE and not self._game_waiting()
+
+    def _noise_over_voice(self, text: str, unsure: Sequence[str]) -> bool:
+        """Their whole turn, said over its voice (still held), is a word or two speech-to-text wasn't sure of
+        (NOISE_MAX_WORDS): a noise. The voice plays on where it stopped, and nothing is answered."""
+        audio = self.audio
+        if not getattr(audio, "voice_held", False):
+            return False
+        words, doubted = _words(text), set(_words(" ".join(unsure or ())))
+        if not 0 < len(words) <= NOISE_MAX_WORDS or any(w not in doubted or w in NEVER_NOISE for w in words):
+            return False
+        audio.barge_in_heard(text, True, aside=True)
+        log.info("assistant: %d word(s) speech-to-text wasn't sure of, over its voice: a noise, it talks on",
+                 len(words))
         return True
 
     def _aside_over_voice(self, text: str) -> bool:
@@ -1357,13 +1388,24 @@ class VoiceSession:
             notes.append("speech-to-text wasn't sure of these words, so they may be misheard: "
                          + ", ".join(f'"{w}"' for w in self._unsure)
                          + ". Work out what they most likely said from how it sounds and the conversation, and answer "
-                           "that; don't mention the mishearing or say what you think they said")
+                           "that; don't mention the mishearing or say what you think they said. But when the unsure "
+                           "words are the very things the question is about (the names in \"tell me about\", "
+                           "\"what is\", \"the difference between\") and neither the sound nor the conversation "
+                           "tells you which famous names were meant, do not answer about the words as heard: ask in "
+                           "a few words (\"Sorry, which two did you say?\") and show no card")
         if self._cut_in_at is not None and self._now() - self._cut_in_at < CUT_IN_NOTE_S:
             # ("No." after cutting in got "Understood.", and they were only starting; the robot, 2026-11-02)
             # ("Stop talking." after cutting in was taken for a "wait" and got [silent]: the chat went on; the
             # robot, 2026-11-03)
+            # ("What the fuck are you talking about? I said Alexander the Great and Genghis Khan." came through as
+            # "Are you talking about Alexander the Great and Genghis Khan?" and got "No, I wasn't talking about
+            # them. I answered your question about Jackass"; the robot, 2026-12-10)
             return [*notes, "they just talked over you to say this: it is for you; answer it (if it's a new "
-                            "question, answer that one). If they tell you to stop (stop, stop talking, be quiet, "
+                            "question, answer that one). Its first words were said over your voice and are often "
+                            "missing (\"I said\", \"no, I asked about\"): when it names something other than "
+                            "what you were just saying, they are telling you what they asked about, so give the "
+                            "full answer about that at once, without defending or mentioning your earlier answer. "
+                            "If they tell you to stop (stop, stop talking, be quiet, "
                             "enough), call end_conversation. If it is only a word like \"no\", \"wait\" or \"hold "
                             "on\", with nothing to answer yet, answer with exactly [silent]: they are still going on"]
         if first:

@@ -125,6 +125,8 @@ class UniversalStream:
             "begin": seen.get("Begin", 0), "speech_started": seen.get("SpeechStarted", 0),
             "turn_messages": seen.get("Turn", 0), "with_words": seen.get("with_words", 0),
             "turn_ends": seen.get("turn_ends", 0), "errors": seen.get("Error", 0)}
+        if seen.get("empty_end_after_words"):  # turns that ended empty after words: their words were kept
+            out["empty_end_after_words"] = seen["empty_end_after_words"]
         if self._heard_s is not None:
             out["heard_s"] = round(self._heard_s, 1)
         return out
@@ -264,8 +266,15 @@ class UniversalStream:
                 await emit(self._on_event, STTEvent("start_of_turn"))
             self._started = False
         if m.get("end_of_turn"):
-            self._turn, self._old, self._partial = None, max(self._old, order), ""
+            said, self._turn, self._old, self._partial = self._partial, None, max(self._old, order), ""
             words = _words(m)
+            if not text and said:
+                # The turn's words came in its in-between messages and its end came empty: 8 s of talking after the
+                # wake word ended as "no words", and the chat closed without an answer (the robot, 2026-12-10:
+                # three messages with words, then the end without any). What was heard is what they said.
+                self._seen["empty_end_after_words"] = self._seen.get("empty_end_after_words", 0) + 1
+                await emit(self._on_event, STTEvent("end_of_turn", text=said, cut_off=True))
+                return
             # no words (a cough): an empty end, so the session stops waiting for them. Its formatted words end
             # without a full stop or question mark when only max_turn_silence ended them ("So then what did they",
             # "I asked you to"; the robot, 2026-11-02): cut off

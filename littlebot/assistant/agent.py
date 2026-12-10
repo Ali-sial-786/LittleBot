@@ -39,6 +39,7 @@ import collections
 import contextlib
 import dataclasses
 import inspect
+import json
 import logging
 import re
 import time
@@ -795,9 +796,24 @@ class Brain:
         question = care.scrub(self.ctx, question)
         shown: list[str] = []
 
+        cleared: list[bool] = []
+
         async def run_tool(name: str, arguments: Any = None) -> str:
             if name != "show_on_screen" or shown or not still():
                 return "error: no card now"
+            asked = arguments
+            if isinstance(asked, str):
+                with contextlib.suppress(ValueError):
+                    asked = json.loads(asked)
+            kind = str((asked.get("card") or asked.get("kind") or "") if isinstance(asked, dict) else "")
+            if kind.strip().lower() in ("clear", "none"):
+                # it asked for a card called "clear" instead of replying with the word: the old answer's card stayed
+                # up under the next subject ("unknown card 'clear'"; the robot, 2026-12-10)
+                if kind.strip().lower() == "clear" and showing and clear is not None and not cleared:
+                    cleared.append(True)
+                    clear()
+                    log.info("assistant: the card on the screen was about something else; taken off")
+                return "ok"
             shown.append(str(await toolbox.run(name, arguments)))
             this = asyncio.current_task()
             if this is not None:
@@ -820,7 +836,8 @@ class Brain:
         try:
             reply = await task
             said = str(getattr(reply, "text", "") or "").strip().lower()
-            if not shown and showing and clear is not None and said.strip(" .!\"'").startswith("clear") and still():
+            if not shown and not cleared and showing and clear is not None \
+                    and said.strip(" .!\"'").startswith("clear") and still():
                 clear()
                 log.info("assistant: the card on the screen was about something else; taken off")
         except asyncio.CancelledError:

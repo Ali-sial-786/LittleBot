@@ -38,6 +38,19 @@ def test_the_familys_world_in_order_after_the_fixed_words():
         ctx.db.close()
 
 
+def test_everyday_words_are_never_listened_harder_for():
+    """A WhatsApp contact called "Mom": speech-to-text, listening for it, heard "Mom." in a sigh over an answer,
+    which dropped the answer and offered to call her (the robot, 2026-12-10)."""
+    ctx = _ctx()
+    ctx.skills = Hub(["WhatsApp", "Mom", "Dad", "Auntie Noor"])
+    try:
+        terms = hearing_terms(ctx, [])
+        assert "Mom" not in terms and "Dad" not in terms
+        assert "WhatsApp" in terms and "Auntie Noor" in terms and "Sana" in terms
+    finally:
+        ctx.db.close()
+
+
 def test_nothing_personal_when_switched_off_and_no_child_name_unless_shared():
     ctx = _ctx(assistant={"personal_keyterms": False})
     try:

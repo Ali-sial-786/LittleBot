@@ -132,7 +132,10 @@ def hearing_terms(ctx: Any, history: Sequence[dict[str, Any]] = ()) -> list[str]
     fixed = [ctx.config.robot_name, *getattr(a, "deepgram_keyterms", ())]
     if not getattr(a, "personal_keyterms", True):
         return fit(fixed)
-    return fit([*fixed, *_people(ctx), *fit(_skills(ctx))[:MAX_SKILL_TERMS], *recent_names(history)])
+    # Everyday words are never listened harder for, whoever is called that: a contact called "Mom" made speech-to-text
+    # hear "Mom." in a sigh over an answer, which dropped the answer and offered to call her (the robot, 2026-12-10).
+    personal = [t for t in (*_people(ctx), *fit(_skills(ctx))[:MAX_SKILL_TERMS]) if _clean(t).lower() not in _COMMON]
+    return fit([*fixed, *personal, *recent_names(history)])
 
 
 __all__ = ["MAX_CHARS", "MAX_TERMS", "fit", "hearing_terms", "recent_names"]

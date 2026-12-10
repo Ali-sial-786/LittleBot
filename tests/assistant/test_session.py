@@ -1563,6 +1563,42 @@ async def test_a_yeah_said_over_its_voice_lets_it_talk_on() -> None:
     await svc.stop_session("test")
 
 
+async def test_a_word_speech_to_text_was_unsure_of_over_its_voice_is_a_noise() -> None:
+    """A sound over the right answer about Alexander the Great came back as "Mom." (a contact's name), which
+    speech-to-text itself wasn't sure of: the answer was dropped and it offered to call Mom (the robot, 2026-12-10).
+    A word or two like that is a noise: the held voice plays on. A word it was sure of is theirs."""
+    brain = Scripted(["One. ", "Two. ", "Three."], ["Because."])
+    svc, stt, _, audio = _service(brain, follow_up_seconds=5)
+    svc._tts = SlowTTS()
+    await svc.start()
+    await svc.start_session()
+    await _wait(lambda: stt.stream is not None)
+    stt.say("count to three")
+    session = svc._session
+    await _wait(lambda: session._voice is not None and bool(session._voice.heard))
+    voice = session._voice
+    audio.interrupted = audio.voice_held = True
+    audio.on_change("interrupted", {})
+    stt.event("start_of_turn")
+    stt.event("partial", "Mom.")
+    await asyncio.sleep(0.1)
+    assert audio.heard_words == [] and audio.voice_held  # one word so far: the turn's end decides
+    stt.event("end_of_turn", "Mom.", unsure=("Mom.",))
+    await _wait(lambda: audio.asides == ["Mom."])
+    assert not audio.interrupted and len(brain.questions) == 1 and session._voice is voice and voice.more_to_say
+    audio.interrupted = audio.voice_held = True
+    audio.on_change("interrupted", {})
+    stt.event("start_of_turn")
+    stt.event("partial", "Why?")
+    await asyncio.sleep(0.1)
+    assert audio.heard_words == [] and audio.voice_held
+    stt.event("end_of_turn", "Why?")  # sure of it: theirs, and answered
+    await _wait(lambda: audio.heard_words == [("Why?", True)])
+    await _wait(lambda: len(brain.questions) == 2)
+    assert brain.questions[-1] == "Why?"
+    await svc.stop_session("test")
+
+
 async def test_a_question_that_stops_on_and_waits_for_the_rest() -> None:
     """ "Can you tell me the difference between Kublai Khan and" was answered after 0.8 s with a card about Kublai
     Khan alone (the robot, 2026-11-02): a turn ending on a word like "and" waits for them longer."""
