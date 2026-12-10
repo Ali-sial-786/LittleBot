@@ -298,15 +298,19 @@ def find_chat_script(name: str) -> str:
     return ("((want) => { const SEL = " + _sel_json() + ";" + _HELPERS + r"""
   const norm = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
   want = norm(want);
-  const scope = H.q('chat_list') || document;
   const exact = [], starts = [];
-  for (const el of scope.querySelectorAll('[title], span[dir="auto"]')) {
-    if (!H.vis(el)) continue;
-    const t = norm(el.getAttribute('title')) || (el.childElementCount ? '' : norm(el.textContent));
-    if (!t || t.length > 80) continue;
-    const row = el.closest('[role="listitem"],[role="row"],[data-testid="cell-frame-container"],[role="gridcell"]') || el;
-    if (t === want) exact.push(row);
-    else if (t.startsWith(want + ' ') && !starts.includes(row)) starts.push(row);
+  // the chat list first; then the whole page outside an open chat (the search's results aren't always inside what
+  // LittleBot knows as the list)
+  for (const scope of [H.q('chat_list'), document]) {
+    if (!scope || exact.length || starts.length) continue;
+    for (const el of scope.querySelectorAll('[title], span[dir="auto"]')) {
+      if (!H.vis(el) || el.closest('#main')) continue;
+      const t = norm(el.getAttribute('title')) || norm(el.textContent);
+      if (!t || t.length > 80) continue;
+      const row = el.closest('[role="listitem"],[role="row"],[data-testid="cell-frame-container"],[role="gridcell"]') || el;
+      if (t === want) exact.push(row);
+      else if (t.startsWith(want + ' ') && !starts.includes(row)) starts.push(row);
+    }
   }
   const row = exact[0] || (starts.length === 1 ? starts[0] : null);
   if (!row) return {found: false};
@@ -314,6 +318,20 @@ def find_chat_script(name: str) -> str:
   const r = row.getBoundingClientRect();
   return {found: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2)};
 })(""" + json.dumps(str(name)) + ")")
+
+
+def search_report_script() -> str:
+    """Why a chat wasn't found, in numbers only (nothing of the page's words): how many characters the search box
+    holds, whether it has the focus, how many rows and how many named things the page shows outside an open chat."""
+    return ("(() => { const SEL = " + _sel_json() + ";" + _HELPERS + r"""
+  const box = H.q('search_box');
+  const typed = box ? String(box.value || box.textContent || '').trim().length : -1;
+  const out = (el) => H.vis(el) && !el.closest('#main');
+  const rows = [...document.querySelectorAll('[role="listitem"],[role="row"]')].filter(out).length;
+  const named = [...document.querySelectorAll('[title], span[dir="auto"]')].filter(out).length;
+  return {box: !!box, typed, focused: !!box && (document.activeElement === box || box.contains(document.activeElement)),
+          list: !!H.q('chat_list'), rows, named};
+})()""")
 
 
 def header_script(name: str) -> str:

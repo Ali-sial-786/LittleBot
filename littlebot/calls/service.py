@@ -1009,6 +1009,9 @@ class CallsService(Service):
         row = await self._until(s, lambda: self._eval(s, scripts.find_chat_script(name)),
                                 lambda v: isinstance(v, dict) and v.get("found"), CHAT_WAIT_S)
         if row is None:
+            report = await self._quietly(self._eval(s, scripts.search_report_script()))
+            log.info("calls: the chat wasn't found after searching for %d characters (the page: %s)", len(name),
+                     ", ".join(f"{k}={v}" for k, v in sorted((report or {}).items())) or "no answer")
             return "contact"
         await self._click(s, row)
         # the chat that opened must be the one asked for (never a call to somebody else)
