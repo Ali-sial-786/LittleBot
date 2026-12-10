@@ -246,4 +246,6 @@ def spotify_skill(ctx: Any, fake: FakeSpotify, *, connect: bool = True, **kw: An
     if not ctx.config.is_offline:
         ctx.privacy.set(cloud_enabled=True)
     kw.setdefault("receiver_dir", path.parent / "no-soloist-here")  # never this computer's own Soloist
+    if Path(ctx.config.data_path).resolve() == (Path(__file__).resolve().parents[2] / "data"):
+        ctx.config.data_dir = str(path.parent / "data")  # the volume files: never the project's own data folder
     return Spotify(ctx, transport=fake.transport(), token_path=path, **kw)

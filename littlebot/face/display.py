@@ -451,6 +451,7 @@ class DisplayLoop:
         self.brightness = self._make_brightness()
         self.edges = self._make_edges()
         self._edge_tap: tuple[float, Callable[[], None]] | None = None
+        self._edge_said = float("-inf")  # when a refused edge touch was last logged
         self._level_news: collections.deque[tuple[str, Any]] = collections.deque(maxlen=16)
         self._levels_sub: Any = None
         self._off_lock = threading.Lock()
@@ -1215,14 +1216,23 @@ class DisplayLoop:
 
     def edges_allowed(self) -> bool:
         """Only the default face: no game, info card, setup banner, hidden face or full-screen activity (video)."""
-        if self._games() is not None or self._screens() is not None or self.setup_banner is not None:
-            return False
+        return self.edges_blocked_by() is None
+
+    def edges_blocked_by(self) -> str | None:
+        """What keeps the edge swipes off right now (a fixed word, for the log), or None."""
+        if self._games() is not None:
+            return "a game"
+        if self._screens() is not None:
+            return "a card on the screen"
+        if self.setup_banner is not None:
+            return "the setup banner"
         if self.face_hidden():
-            return False
+            return "the face is hidden"
         try:
-            return not self.ctx.arbiter.snapshot().get("screen")
+            holder = self.ctx.arbiter.snapshot().get("screen")
         except Exception:  # noqa: BLE001
-            return True
+            return None
+        return f"the screen is taken ({str(holder)[:30]})" if holder else None
 
     def _edge_moved(self, pos: tuple[int, int]) -> bool:
         """Feed a move to the edge gesture. True while it slides a level (the move is used up)."""
@@ -1580,9 +1590,15 @@ class DisplayLoop:
             return
         if button != 1:
             return
-        if self.edges_allowed() and self.edges.press(nx, ny):
+        blocked = self.edges_blocked_by()
+        if blocked is None and self.edges.press(nx, ny):
             self._edge_tap = (time.monotonic(), lambda: self._face_press(nx, ny, shift))
             return  # maybe a slide: the usual reaction waits for the release (or a resting finger)
+        if self.edges.zone_at(nx) is not None and time.monotonic() - self._edge_said >= 5.0:
+            # ("the edge swipe for volume and brightness is not working", the owner, 2026-12-10: say why here)
+            self._edge_said = time.monotonic()
+            log.info("edge swipe: a touch on the %s edge didn't start one (%s)", self.edges.zone_at(nx),
+                     blocked or "the level couldn't be read")
         self.edges.cancel()
         self._face_press(nx, ny, shift)
 

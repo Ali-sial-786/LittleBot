@@ -33,8 +33,9 @@ from spotify_fakes import ACCESS, CLIENT_ID, DEVICE, JAZZ, PHONE, QUEEN, REFRESH
 
 
 @pytest.fixture
-def ctx():
+def ctx(tmp_path):
     c = make_test_context()
+    c.config.data_dir = str(tmp_path / "data")  # (the music volume they chose is kept in a file there)
     yield c
     c.db.close()
 
@@ -525,7 +526,8 @@ async def test_a_wake_word_without_a_session_doesnt_stay_quiet(ctx, fake: FakeSp
     await sp.stop()
 
 
-async def test_music_started_while_talking_starts_quietly(ctx, fake: FakeSpotify):
+async def test_music_started_while_talking_starts_quietly(ctx, fake: FakeSpotify, tmp_path):
+    ctx.config.data_dir = str(tmp_path)
     sp = spotify_skill(ctx, fake)
     await sp.start()
     ctx.bus.publish("assistant.session", {"active": True})
@@ -534,7 +536,7 @@ async def test_music_started_while_talking_starts_quietly(ctx, fake: FakeSpotify
     assert volumes(fake)[:1] == ["20"] and sp.status()["ducked"]
     ctx.bus.publish("assistant.session", {"active": False})
     await settle()
-    assert volumes(fake)[-1] == "60" and not sp.status()["ducked"]
+    assert volumes(fake)[-1] == "100" and not sp.status()["ducked"]
     await sp.stop()
 
 
@@ -555,7 +557,7 @@ async def test_a_song_asked_for_by_voice_comes_up_to_full_volume_when_the_chat_e
     ctx.bus.publish("assistant.session", {"active": False, "reason": "music started"})
     await settle()
     await settle()
-    assert volumes(fake)[-1] == "60" and not sp.status()["ducked"]
+    assert volumes(fake)[-1] == "100" and not sp.status()["ducked"]
     await sp.stop()
 
 
@@ -693,6 +695,6 @@ async def test_a_restart_while_turned_down_does_not_leave_the_music_quiet(ctx, f
     await again.play_choice(Choice("artist", "Queen", context_uri="spotify:artist:Queen"), show_card=False)
     await asyncio.sleep(0.7)
     await settle()
-    assert volumes(fake)[-1] == "60" and not again.status()["ducked"]
+    assert volumes(fake)[-1] == "100" and not again.status()["ducked"]
     assert not (tmp_path / "spotify_duck.json").exists()
     await again.stop()

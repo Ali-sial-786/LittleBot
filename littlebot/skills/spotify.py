@@ -778,17 +778,16 @@ class Spotify(Skill):
         dev_id = str(dev["id"])
         duck = self._duck_level()
         vol = _int(dev.get("volume_percent"))
-        left = self._left_down(vol)
-        if left is not None:  # still quiet from a chat before a restart: it comes back up (now, or after this chat)
+        self._left_down(vol)  # (a level kept from before a restart is no longer needed: see the next lines)
+        target = self._target_volume()
+        if vol is not None and self._duck_kept is None and abs(vol - target) > 2:
+            # Music starts at the volume they asked LittleBot for ("music volume 70"), and at full when they never
+            # did. The receiver's own level was whatever it was left at: its start-up 60 %, the level it is turned
+            # down to for the voice, a level a chat forgot to bring back. "The audio of the music on Spotify is
+            # still low. I don't know what the hell's going on" (the owner, 2026-12-10).
             self._duck_to = vol
-            self._duck_from = left
-            log.info("spotify: the music was left turned down (%d%%); back to %d%%", vol, left)
-        elif vol is not None and self._duck_kept is None and abs(vol - duck) <= 2 and self._chosen_volume() != vol:
-            # At exactly the level it is turned down to for the voice, with nothing kept to bring it back and nobody
-            # having asked for that level: an earlier chat left it there (_restore's stale reading). Full again.
-            self._duck_to = vol
-            self._duck_from = FULL_VOLUME
-            log.info("spotify: the music was left at the quiet level (%d%%); back to %d%%", vol, FULL_VOLUME)
+            self._duck_from = target
+            log.info("spotify: the receiver was at %d%%; the music plays at %d%%", vol, target)
         quiet = self._voice and vol is not None and vol > duck
         if quiet:  # a voice session is on: start quietly, and come back up when it ends
             if self._duck_from is None:
@@ -809,7 +808,9 @@ class Spotify(Skill):
             await self._try_volume(duck, dev_id)
         elif self._duck_from is not None and not self._voice:  # still down from a chat (it was paused then)
             self._later(self._restore_soon())
-        log.info("spotify: playing a %s on %s", choice.what, self.device_name())
+        log.info("spotify: playing a %s on %s (the receiver's volume %s%%%s)", choice.what, self.device_name(),
+                 "?" if vol is None else (duck if quiet else vol),
+                 f", {self._duck_from}% once the chat is over" if self._duck_from is not None else "")
         self.last_error = None
         self._state = {"title": choice.first_title or choice.title, "artist": choice.first_by or choice.by,
                        "album": choice.album, "image_url": choice.image_url, "uri": choice.offset_uri or "",
@@ -1005,6 +1006,12 @@ class Spotify(Skill):
             return int(json.loads(self._volume_file().read_text(encoding="utf-8"))["chosen"])
         except (OSError, ValueError, KeyError, TypeError):
             return None
+
+    def _target_volume(self) -> int:
+        """The receiver's volume for music: what they asked LittleBot for, else full (LittleBot's own volume, the
+        dashboard's, then sets how loud it is)."""
+        chosen = self._chosen_volume()
+        return FULL_VOLUME if chosen is None else max(0, min(100, chosen))
 
     def _duck_level(self) -> int:
         try:
