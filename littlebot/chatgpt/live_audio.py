@@ -149,6 +149,7 @@ FADE_S = 0.05  # the voice fades out (and back in) over this long
 HOLD_MAX_S = 4.0  # the voice is held (not dropped) up to this long while deciding (FALSE_ALARM_MAX_S)
 STILL_TALKING_S = 0.3  # loud this recently: they are still talking (a false alarm waits for them)
 FALSE_ALARM_MAX_S = 4.0  # but no longer than this
+HELD_TURN_MAX_S = 10.0  # ... or, while speech-to-text has their turn open (setup_barge_in's turn_open), this
 # Nothing loud once the voice was held (after its last sound and the room's echo of it had died away): it was the
 # voice's own echo leaking through, or a bump, not someone talking (they go on). It carries on after ECHO_HOLD_S, not
 # false_alarm_s: on the robot (2026-10-31, the speaker at full volume) such a false alarm held the answer 2.5 s.
@@ -360,9 +361,10 @@ class BargeInDetector:
         frames = max(1.0, (now - run.onset) / FRAME_S)
         need = FAST_SPEECH_S if run.grown_up else self.s.speech_s
         # only while they are still loud: a short "mm" ends, and the gap after it doesn't count as speech
-        # With a floor holder, frames at other pitches don't count against them: over the voice the pitch estimate
-        # often lands on what is left of the voice itself (8 frames theirs, 5 not, in the owner's own sentence).
-        theirs = run.adult > run.child or (self.floor_band is not None and not run.other_voice)
+        # More of it at their pitch than at any other. (For a day, with a floor holder, frames at other pitches did
+        # not count against them: LittleBot's own voice coming back then passed whenever a quarter of it read at
+        # their pitch, and it paused itself four times in one answer; the robot, 2026-12-10.)
+        theirs = run.adult > run.child
         if loud and now - run.onset + 1e-6 >= need and run.adult >= ADULT_SHARE * frames and theirs:
             self.fired, self.run = run, None
             return True
@@ -617,6 +619,7 @@ class LiveAudio:
         self._talking_with: Callable[[], Any] | None = None  # the call's current grown-up (optional)
         self._floor_band: Callable[[], tuple[float, float] | None] | None = None  # the voice being answered's pitch
         self._same_voice: Callable[..., Any] | None = None  # async: is it the voice being answered? (voiceprint)
+        self._turn_open: Callable[[], bool] | None = None  # speech-to-text is in the middle of their turn
         self._voice_said: Callable[[], str] | None = None  # the voice's words lately (optional)
         self._on_barge: Callable[[str, dict[str, Any]], None] | None = None
         self._stop_words: Any = None  # littlebot/chatgpt/stop_words.StopWords (optional)
@@ -718,7 +721,8 @@ class LiveAudio:
                        talking_with: Callable[[], Any] | None = None, stop_words: Any = None,
                        voice_said: Callable[[], str] | None = None,
                        floor_band: Callable[[], tuple[float, float] | None] | None = None,
-                       same_voice: Callable[..., Any] | None = None) -> None:
+                       same_voice: Callable[..., Any] | None = None,
+                       turn_open: Callable[[], bool] | None = None) -> None:
         """The call's hooks: ``identify(samples, rate)`` (ctx.voices, optional) and ``on_change(what, info)``
         with what = "interrupted" (the voice stopped for them), "heard" (ChatGPT has their words) or
         "carried_on" (a false alarm: the voice plays on). ``talking_with()``: the person_id of the grown-up
@@ -730,6 +734,7 @@ class LiveAudio:
         child isn't turned down for being a child). Called in the event loop."""
         self._floor_band = floor_band if callable(floor_band) else None
         self._same_voice = same_voice if callable(same_voice) else None
+        self._turn_open = turn_open if callable(turn_open) else None
         self._identify = identify if callable(identify) else None
         self._on_barge = on_change
         self._talking_with = talking_with if callable(talking_with) else None
@@ -1322,11 +1327,24 @@ class LiveAudio:
         sooner when it went quiet the moment the voice did (ECHO_HOLD_S: its own echo, not a person)."""
         held = now - self._barge_at
         still = now - self._user_loud_at < STILL_TALKING_S
+        if held < HELD_TURN_MAX_S and self._turn_is_open():
+            # Speech-to-text is in the middle of their turn: its words come when the turn ends, a moment after they
+            # stop. The hold used to give up 0.3 s after they stopped, just before the words: "it quiets but doesn't
+            # stop", and the answer talked on over their question (the robot, 2026-12-10).
+            return
         if ECHO_HOLD_S <= held < self.barge.false_alarm_s and self._user_loud_at <= self._barge_at + ECHO_GONE_S:
             self._carry_on(f"quiet as soon as the voice stopped: its own echo, {held:.1f} s")
             return
         if held >= self.barge.false_alarm_s and (not still or held >= max(FALSE_ALARM_MAX_S, self.barge.false_alarm_s)):
             self._carry_on(f"no words within {held:.1f} s")
+
+    def _turn_is_open(self) -> bool:
+        if self._turn_open is None:
+            return False
+        try:
+            return bool(self._turn_open())
+        except Exception:  # noqa: BLE001 - optional: the hold's own timing decides
+            return False
 
     def _carry_on(self, reason: str) -> None:
         """A false alarm: let the held voice play on and shut the gate again."""

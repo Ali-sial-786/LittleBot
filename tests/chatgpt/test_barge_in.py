@@ -1248,3 +1248,23 @@ async def test_a_raised_voice_stops_it_but_its_own_voice_coming_back_does_not(ca
         assert "barge-in taken: by=raised_voice" in caplog.text
     finally:
         audio.close()
+
+
+async def test_the_voice_stays_held_while_speech_to_text_is_in_their_turn(call):
+    """They cut in with a whole sentence; its words come from speech-to-text when the turn ends, a moment after
+    they stop. The hold gave up 0.3 s after they stopped: "it quiets but doesn't stop" (the robot, 2026-12-10)."""
+    audio, c = call()
+    turn = {"open": True}
+    audio.setup_barge_in(on_change=lambda what, info: c.events.append(what), turn_open=lambda: turn["open"])
+    try:
+        await c.warm_up()
+        assert await c.talk_over(0.6) is not None
+        for _ in range(175):  # 3.5 s of quiet after them: past the false alarm's 2.5 s
+            await c.tick()
+        assert audio.interrupted and c.events == ["interrupted"]
+        turn["open"] = False  # the turn ended without words: a false alarm after all
+        for _ in range(10):
+            await c.tick()
+        assert not audio.interrupted and c.events == ["interrupted", "carried_on"]
+    finally:
+        audio.close()

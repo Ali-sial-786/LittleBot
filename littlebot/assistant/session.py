@@ -691,7 +691,9 @@ class VoiceSession:
             self._partial, self._busy_end_at = "", None
             # (in a game anyone may answer: the floor's "only the one who asked" doesn't hold; and their own voice,
             # said over LittleBot's, often reads as someone else's)
-            if not game_on and self._floor_ignores(text):
+            # ... and whoever the call audio stopped the voice for is heard out: over LittleBot's own voice their
+            # pitch and voiceprint read as someone else's, so the one who asked was "left out" and it talked on.
+            if not game_on and not getattr(audio, "interrupted", False) and self._floor_ignores(text):
                 return
             if text and self._aside(text):
                 return
@@ -1806,6 +1808,7 @@ class VoiceSession:
             except Exception:  # noqa: BLE001 - stop words are optional
                 log.debug("assistant: no stop words", exc_info=True)
         hooks["voice_said"] = lambda: " ".join((self._voice.heard if self._voice is not None else [])[-2:])
+        hooks["turn_open"] = lambda: self._hearing_since is not None  # their words come when this turn ends
         if self.floor is not None:  # only the voice it is answering talks over it (floor.py)
             hooks["floor_band"] = self._floor_band
             hooks["same_voice"] = self._floor_same_voice
@@ -1814,6 +1817,7 @@ class VoiceSession:
         except TypeError:  # call audio without the floor's hooks (an older stand-in)
             hooks.pop("floor_band", None)
             hooks.pop("same_voice", None)
+            hooks.pop("turn_open", None)
             with contextlib.suppress(TypeError):
                 setup(**hooks)
 
