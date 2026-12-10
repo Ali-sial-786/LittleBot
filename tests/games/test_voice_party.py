@@ -491,7 +491,8 @@ def test_score_words_name_the_winner():
 @pytest.mark.parametrize("text, n", [
     ("one", 1), ("just me", 1), ("by myself", 1), ("only one", 1), ("three", 3), ("2 players", 2),
     ("there are four of us", 4), ("the two of us", 2), ("Ali, Sara and Dad", None), ("me and Dad", None),
-    ("start", None), ("what time is it", None),
+    ("start", None), ("what time is it", None), ("we have two players", 2), ("two people are playing", 2),
+    ("there's two of us", 2), ("to", 2), ("too", 2), ("I think two", 2), ("it's just me", 1),
 ])
 def test_how_many_players(text, n):
     from littlebot.games.voice.party import player_count
@@ -524,3 +525,14 @@ async def test_a_group_game_asks_how_many_then_the_names(ctx):
     await sk.handle_utterance("stop the game")
     r = await sk.handle_utterance("let's play hangman")  # not a group game: straight in
     assert r.say.startswith("Hangman!")
+
+
+async def test_the_lobby_reads_names_said_in_a_sentence_and_asks_again_when_it_cant(ctx):
+    sk = VoiceGames(ctx, rng=rng(), model=False)
+    await sk.handle_utterance("let's play trivia")
+    assert (await sk.handle_utterance("the green one over there")).say == "Sorry, I didn't catch that. How many players?"
+    assert (await sk.handle_utterance("we have two players")).say == "2 players. What are your names?"
+    r = await sk.handle_utterance("I'm Ali and this is Sara")
+    g = sk.active
+    assert g.phase == "play" and [p.name for p in g.players] == ["Ali", "Sara"]
+    assert "Ali" in r.say and r.card["turn"] == "Ali"  # the first question says whose it is, and the card shows it

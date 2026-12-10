@@ -240,3 +240,27 @@ async def test_a_tap_answers(ctx):
     r = g.tap(g.current.answer)
     assert r is not None and g.score == 10 and g.version > v and r.card["number"] == 2
     assert g.tap(7) is None and g.tap("x") is None  # type: ignore[arg-type]
+
+
+async def test_i_said_d_takes_a_wrong_mark_back_when_d_was_right(ctx):
+    """Speech-to-text heard "the answer is D" as B: marked wrong, with the right answer D ("I said D, what the
+    hell?", the owner, 2026-12-10). Saying so gives the point back; the question now waiting is asked again."""
+    from voice_game_helpers import right_letter, wrong_letter
+
+    g = Trivia(store=store(ctx), rng=rng(), questions=5)
+    await g.start()
+    right = right_letter(g)
+    assert "it's" in g.handle(wrong_letter(g)).say.lower() and g.score == 0 and g.right_count == 0
+    r = g.handle(f"I said {right}, what the heck")
+    assert r.say.startswith(f"Sorry, I misheard you! {right} is right") and "Question 2" in r.say
+    assert g.right_count == 1 and g.score > 0 and g.streak == 1 and g.number == 2
+    assert g.handle(f"I said {right}") is None  # once
+    # what they say they said was wrong too: no point, told what was heard
+    heard = wrong_letter(g)
+    g.handle(heard)
+    other = next(x for x in "ABCD" if x not in (heard, "ABCD"[g._last_wrong["answer"]]))
+    r = g.handle(f"no, I said {other}")
+    assert r.say.startswith(f"I heard {heard}, and the answer was") and g.right_count == 1
+    # a right answer leaves nothing to take back
+    g.handle(right_letter(g))
+    assert g.handle("I said A") is None or g._last_wrong is None

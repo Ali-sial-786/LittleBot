@@ -155,6 +155,7 @@ class AssistantService(Service):
         self._tts_factory = tts_factory
         self._tts: Any = None
         self._singer: Any = None  # singer(): made when first asked for
+        self._said_gen = 0  # counts the lines that replace what is being said (_announce)
         self._stt: Any = None
         self._bg: set[asyncio.Task[Any]] = set()
         self._preloading: asyncio.Task[Any] | None = None
@@ -766,7 +767,7 @@ class AssistantService(Service):
             log.info("assistant: a backup card for a dashboard answer: %s", shown.split(":")[0])
 
     # ------------------------------------------------------------ speaking outside a session
-    async def speak(self, text: str) -> bool:
+    async def speak(self, text: str, *, still: Any = None) -> bool:
         """Say ``text`` with the assistant's voice through the speaker (no session needed). Falls back to the
         robot's own text-to-speech."""
         audio = self.ctx.audio
@@ -778,6 +779,8 @@ class AssistantService(Service):
                 from littlebot.assistant.sentences import units_aloud  # noqa: PLC0415
 
                 chunks = [np.asarray(c, dtype=np.float32) async for c in self.tts().stream(units_aloud(text))]
+                if still is not None and not still():
+                    return False  # something newer replaced it while the voice was being made
                 if chunks:
                     return bool(await play(np.concatenate(chunks), int(getattr(self.tts(), "sample_rate", 48000)),
                                            text))
@@ -794,7 +797,8 @@ class AssistantService(Service):
         if event.get("kind") == "alarm":
             self._wake_for_alarm()
         with contextlib.suppress(RuntimeError):
-            loop.call_soon_threadsafe(lambda: self._background(self._announce(text, card)))
+            replace = bool(event.get("replace"))
+            loop.call_soon_threadsafe(lambda: self._background(self._announce(text, card, replace)))
 
     def _wake_for_alarm(self) -> None:
         """An alarm ("wake me at 7") wakes LittleBot up if it was asleep, so its face and card show."""
@@ -825,13 +829,20 @@ class AssistantService(Service):
         with contextlib.suppress(RuntimeError):
             self._loop.call_soon_threadsafe(session.announce, f"Ding! {line}")
 
-    async def _announce(self, text: str, card: Any = None) -> None:
+    async def _announce(self, text: str, card: Any = None, replace: bool = False) -> None:
         if isinstance(card, dict) and getattr(self.ctx, "screens", None) is not None:
             with contextlib.suppress(Exception):
                 await self.ctx.screens.show(card, source="assistant")
         session = self._session
         if session is not None and not session.ended:
-            session.announce(text)
+            session.announce(text, now=replace)
+            return
+        if replace:  # no chat on: the speaker's queue is emptied, and an older line still being made is dropped
+            self._said_gen += 1
+            gen = self._said_gen
+            with contextlib.suppress(Exception):
+                self.ctx.audio.stop_output()
+            await self.speak(text, still=lambda: self._said_gen == gen)
             return
         live = getattr(self.ctx, "live", None)
         if live is not None and _active(live) and hasattr(live, "_to_call"):

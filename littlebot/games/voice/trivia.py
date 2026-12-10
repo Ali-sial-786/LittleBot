@@ -26,6 +26,7 @@ game ends.
 
 from __future__ import annotations
 
+import re
 import asyncio
 import json
 import logging
@@ -379,6 +380,7 @@ class Trivia(PartyGame):
         self.reveal: dict[str, Any] | None = None  # the last answer, for the card's flash
         self.stealer: Player | None = None  # the player answering a missed question
         self.call = ""  # how the current player was called ("Sara, you're up!")
+        self._last_wrong: dict[str, Any] | None = None  # the answer just marked wrong (_misheard)
         self._pools: dict[tuple[str, str], _Pool] = {}
         self._asked_keys: set[str] = set()
         self._seen_list: list[tuple[str, str]] | None = None
@@ -646,10 +648,45 @@ class Trivia(PartyGame):
         q = self.current
         if q is None:
             return None
+        fixed = self._misheard(text)
+        if fixed is not None:
+            return fixed
         i = answers.match_choice(text, q.options)
         if i is None or i in self.removed:
             return None
         return self._answer(i)
+
+    def _misheard(self, text: str) -> Reply | None:
+        """ "I said D!" after an answer was marked wrong: speech-to-text mixes up the letters that rhyme (D heard
+        as B: "I said D, what the hell?", the owner, 2026-12-10). When what they say they said is the right answer,
+        the point is theirs after all; either way the question now waiting is asked again (they talked over it)."""
+        last = self._last_wrong
+        m = _SAID_CUE.search(answers.normalize(text))
+        if last is None or m is None:
+            return None
+        claimed = answers.match_choice(m.group("w"), last["options"])
+        if claimed is None:
+            return None
+        self._last_wrong = None
+        right = LETTERS[last["answer"]]
+        if claimed != last["answer"]:
+            return Reply(f"I heard {LETTERS[last['chosen']]}, and the answer was {right}. {self._ask_text()}")
+        p = last["player"]
+        self.right_count += 1
+        if p is None:
+            self.score += POINTS
+            self.streak = last["streak"] + 1
+            self.best_streak = max(self.best_streak, self.streak)
+        else:
+            p.score += POINTS
+            p.right += 1
+            p.streak = last["streak"] + 1
+            p.best_streak = max(p.best_streak, p.streak)
+            self.score = self.top_score()
+        if self.reveal and self.reveal.get("id") == last["id"]:
+            self.reveal = {**self.reveal, "chosen": last["answer"], "right": True}
+        return Reply(f"Sorry, I misheard you! {right} is right, so that point is yours. {self._ask_text()}",
+                     sound="success")
 
     def tap(self, index: int) -> Reply | None:
         if self.over or self.phase != "play" or self.current is None or not isinstance(index, int) \
@@ -667,6 +704,10 @@ class Trivia(PartyGame):
         good = i == q.answer
         letter = LETTERS[q.answer]
         p = self.current_player()
+        self._last_wrong = None
+        if not good:  # (kept for "I said D!": _misheard)
+            self._last_wrong = {"id": self.number, "options": list(q.options), "answer": q.answer, "chosen": i,
+                                "player": p, "streak": self.streak if p is None else p.streak}
         if good:
             points = (POINTS // 2 if self.removed else POINTS)
             self.right_count += 1
@@ -699,6 +740,7 @@ class Trivia(PartyGame):
                 if self.steals and len(left) >= 2:  # the next player may steal it
                     self.removed = sorted({*self.removed, i})
                     self.stealer = self._next_player(p)
+                    self._last_wrong = None  # (a steal is on: no going back)
                     return Reply(f"{self.rng.choice(WRONG_CALLS)} Not {LETTERS[i]}. {self._ask_text()}",
                                  sound="uhoh")
                 said = f"{self.rng.choice(WRONG_CALLS)} It's {letter}, {q.right_text}."
@@ -958,6 +1000,11 @@ class Trivia(PartyGame):
         return {**super().status(), "number": self.number, "total": self.total, "right": self.right_count,
                 "category": self.category, "topics": list(self.topics), "level": self.level,
                 "model_questions": self.used_model}
+
+
+_SAID_CUE = re.compile(r"\b(?:i (?:just )?(?:said|meant|chose|picked|answered|did say|was saying)|my answer was|"
+                       r"(?:the )?(?:right |correct )?answer was|it was|i guess(?:ed)?(?: the)?(?: right| correct)?"
+                       r"(?: answer)?(?: was)?)\s+(?P<w>.+?)(?:\s+(?:what|not|you|though|actually|so)\b.*)?$")
 
 
 def plural_q(n: int) -> str:

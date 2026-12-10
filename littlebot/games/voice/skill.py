@@ -570,7 +570,9 @@ class VoiceGames(Skill):
         reply = await self._play_if_starting(g, reply)
         await self._after(g, reply)
         self._sound(reply.sound)
-        self.announce(reply.say, kind="game", card=reply.card)
+        # instead of what it was saying: a tap answers the question while it is still being read out, and the voice
+        # used to read on, falling a question or two behind the screen (the robot, 2026-12-10)
+        self.announce(reply.say, kind="game", card=reply.card, replace=True)
 
     def _sound(self, name: str | None) -> None:
         if not name or not getattr(self._cfg(), "sounds", True):

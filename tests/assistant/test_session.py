@@ -1695,3 +1695,40 @@ async def test_told_to_stop_while_whatsapp_is_on_it_stays_awake() -> None:
     stt.say("stop talking")
     await _wait(lambda: not svc.status()["active"])
     assert len(audio.cues) == 1 and svc.ctx.state.state == RobotState.IDLE
+
+
+async def test_an_announcement_said_now_replaces_what_is_being_said_and_what_waits() -> None:
+    """A tap answers a trivia question while it is still being read: the verdict is said at once, and the lines
+    queued before it are never said (the voice fell a question or two behind the screen; the robot, 2026-12-10)."""
+    svc, stt, tts, _ = _service(Scripted(), follow_up_seconds=3)
+    await svc.start()
+    await svc.start_session()
+    await _wait(lambda: stt.stream is not None)
+    session = svc._session
+    session.announce("Question one, a long one.")
+    session.announce("Question two, waiting.")
+    session.announce("Nailed it.", now=True)
+    await _wait(lambda: "Nailed it." in tts.said)
+    await asyncio.sleep(0.2)
+    assert "Question two, waiting." not in tts.said and session._unsaid == []
+    await svc.stop_session("test")
+
+
+async def test_the_chat_stays_open_while_a_game_waits_for_an_answer() -> None:
+    from littlebot.assistant import session as session_mod
+    from littlebot.games.voice.skill import VoiceGames
+    from littlebot.skills.hub import SkillHub
+
+    svc, stt, tts, _ = _service(Scripted(), follow_up_seconds=0.3)
+    games = VoiceGames(svc.ctx)
+    games.ask_players = False
+    svc.ctx.skills = SkillHub(svc.ctx, [games])
+    await svc.ctx.skills.start()
+    await svc.start()
+    await svc.start_session()
+    await _wait(lambda: stt.stream is not None)
+    stt.say("let's play trivia")
+    await _wait(lambda: len(tts.said) >= 1)
+    await asyncio.sleep(1.0)  # well past the follow-up window: still listening for the answer
+    assert svc.status()["active"] and session_mod.GAME_FOLLOW_UP_S >= 30
+    await svc.stop_session("test")

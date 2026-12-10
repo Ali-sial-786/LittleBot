@@ -539,6 +539,15 @@ _COUNT = re.compile(r"^(?:(?:there (?:are|is)|we are|we re|were|its|it s|just|on
                     r"(?:\s+(?:of us|players?|people|persons?|kids|of them|teams?|playing))*$")
 
 
+_COUNT_SOUNDS = {"to": 2, "too": 2, "tu": 2, "for": 4, "fore": 4, "won": 1, "tree": 3, "ate": 8, "sex": 6}
+_COUNT_IN = re.compile(r"\b(?P<n>\d{1,2}|" + "|".join(sorted((w for w in _COUNT_WORDS if " " not in w), key=len,
+                                                              reverse=True)) + r")\b")
+
+
+_COUNT_TALK = re.compile(r"\b(?:players?|people|persons?|of us|playing|we|were|there s|there are|there is|think|guess|maybe|just|only|"
+                         r"us|kids|its|it s)\b")
+
+
 def player_count(text: str) -> int | None:
     """How many players a lobby answer says ("three", "2 players", "there are four of us", "just me"), or None
     when it isn't a count (names, "start", anything else)."""
@@ -547,12 +556,30 @@ def player_count(text: str) -> int | None:
         return None
     if _ALONE.search(s) and not re.search(r"\band\b", s):
         return 1
+    if s in _COUNT_SOUNDS:  # the whole answer, as speech-to-text hears a bare number ("to" for two)
+        return _COUNT_SOUNDS[s]
     m = _COUNT.match(s)
+    if not m and len(s.split()) <= 8 and not re.search(r"\b(?:and|with|plus)\b", s) and _COUNT_TALK.search(s):
+        # a sentence around it, about who is playing: "we have two players", "I think there's three of us", "two
+        # people are playing" (not any sentence with a number in it: "the green one over there")
+        m = _COUNT_IN.search(s)
     if not m:
         return None
     n = m.group("n")
     count = int(n) if n.isdigit() else _COUNT_WORDS[n]
     return count if 1 <= count <= 20 else None
+
+
+_NAME_LEADS = re.compile(r"\b(?:(?:our|the|their|my)\s+names?\s+(?:are|is)|my name s|we\s+are|we re|it s|its|it is|"
+                         r"this is|that s|that is|i m|im|i am|she s|he s|she is|he is|they are|there s|there is|"
+                         r"playing(?:\s+(?:are|is))?|the players are|players are)\b", re.IGNORECASE)
+
+
+def names_only(text: str) -> str:
+    """A lobby answer to "What are your names?" without its lead-ins ("our names are Ali and Sara", "I'm Ali and
+    this is Sara" -> "Ali and Sara"), for the names' reader."""
+    s = re.sub(r"[’']", " ", str(text or ""))
+    return " ".join(_NAME_LEADS.sub(" ", s).split())
 
 
 def is_self(p: Player | str) -> bool:
@@ -769,7 +796,11 @@ class PartyGame(VoiceGame):
                 self.expected = min(n, MAX_PLAYERS)
                 return Reply(f"{self.expected} players. What are your names?")
         setup = self._parse(text, playing=False)
+        if setup is None and self.expected:  # "our names are Ali and Sara", "I'm Ali and this is Sara"
+            setup = self._parse(names_only(text), playing=False)
         if setup is None:
+            if self.expected or not self.players:  # the question stands: asked again, not handed to the brain
+                return Reply(f"Sorry, I didn't catch that. {self.ready_words()}")
             return None
         said = self.apply_setup(setup)
         if setup.start:

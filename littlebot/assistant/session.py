@@ -58,6 +58,9 @@ POLL_S = 0.05
 THINKING_AFTER_S = 0.9  # a tool still running after this long: the soft thinking sound (again every REPEAT)
 THINKING_REPEAT_S = 2.2
 QUESTION_FOLLOW_UP_S = 10.0  # LittleBot asked them something: wait at least this long for the answer
+# A voice game is waiting for an answer (trivia, hangman ...): thinking takes longer than a follow-up does, and the chat
+# used to end after 8 s with the question still on the screen; nothing then heard the answer (the robot, 2026-12-10).
+GAME_FOLLOW_UP_S = 45.0
 CHILD_FOLLOW_UP_S = 15.0  # ... and a child that long: they take their time to answer
 MET_FRESH_S = 20.0  # "you last talked with Sam a week ago" is told this long after they are first recognised
 HEARD_KEEP_S = 12.0  # the microphone kept (in memory only) to recognise whose voice a turn was
@@ -253,6 +256,7 @@ class VoiceSession:
         self._mouths: list[VoiceOut] = []  # every VoiceOut made in this session (only the newest may talk)
         self.mouth_frames = 0  # lip-sync frames sent to the face in the current turn (its log line says how many)
         self._unsaid: list[str] = []  # announcements not said yet (busy until they are)
+        self._say_tasks: set[asyncio.Task[Any]] = set()  # the announcements being said or waiting (drop_unsaid)
         self._saying = False
         # Who is talking (voice recognition, opt-in) and who is in view (face recognition, opt-in): for the brain.
         self.who: Any = None  # assistant.who.WhoTracker, made when voice or face recognition can be used
@@ -1025,6 +1029,8 @@ class VoiceSession:
         follow = float(self.cfg.follow_up_seconds)
         if heard.rstrip().endswith("?"):
             follow = max(follow, CHILD_FOLLOW_UP_S if self._talking_to_child() else QUESTION_FOLLOW_UP_S)
+        if follow > 0 and self._game_waiting():
+            follow = max(follow, GAME_FOLLOW_UP_S)
         if follow <= 0:
             self.end("one question per wake word")
             return
@@ -1546,16 +1552,29 @@ class VoiceSession:
             return False
         return True
 
-    def announce(self, text: str) -> None:
-        """Say ``text`` now in this session (a reminder rang, a game's tap was judged): after what is being said.
+    def announce(self, text: str, *, now: bool = False) -> None:
+        """Say ``text`` in this session (a reminder rang, a game's tap was judged): after what is being said, or
+        with ``now`` instead of it and of anything else waiting (a tap answered the question still being read).
         Still unsaid when the session ends: the service says it with the speaker (never lost)."""
         if not text.strip():
             return
         if self._ended.is_set():
             self.svc.speak_later(text)
             return
+        if now:
+            self.drop_unsaid()
+            self._cut_answer(silence=True)
         self._unsaid.append(text)
-        self._spawn(self._say_now(text))
+        task = self._spawn(self._say_now(text))
+        self._say_tasks.add(task)
+        task.add_done_callback(self._say_tasks.discard)
+
+    def drop_unsaid(self) -> None:
+        """Nothing more of what was waiting to be said, or is being said by itself, is said."""
+        for task in list(self._say_tasks):
+            task.cancel()
+        self._say_tasks.clear()
+        self._unsaid.clear()
 
     async def _say_now(self, text: str) -> None:
         while self._answering():
@@ -1569,10 +1588,20 @@ class VoiceSession:
                 voice.say(s)
             voice.close()
             await voice.done()
+        except asyncio.CancelledError:
+            voice.cancel()
+            raise
         finally:
             self._saying = False
         self.svc.history.add("(LittleBot spoke up by itself)", text)
-        self._deadline = max(self._deadline, self._now() + max(4.0, float(self.cfg.follow_up_seconds)))
+        wait = GAME_FOLLOW_UP_S if self._game_waiting() else max(4.0, float(self.cfg.follow_up_seconds))
+        self._deadline = max(self._deadline, self._now() + wait)
+
+    def _game_waiting(self) -> bool:
+        """A voice game is on and waiting for a move."""
+        hub = getattr(self.ctx, "skills", None)
+        games = hub.get("voice_games") if hub is not None and hasattr(hub, "get") else None
+        return games is not None and _safe(lambda: games.active) is not None
 
     def _record_cut(self) -> None:
         """They cut in: the answer's words heard so far, and what its tools did, go into the history (on the robot,
@@ -1782,13 +1811,15 @@ class VoiceSession:
             self.barge_ins += 1
             self._cut_in_at = self._now()
             self._record_cut()
+            self.drop_unsaid()
             self._cut_answer()
             with contextlib.suppress(Exception):
                 self.audio.drop_voice()
             self._publish(ev.INTERRUPTED, {"stop": True})
             if said in PAUSE_WORDS:  # "wait", "hold on": quiet, and listening for what they say next
                 self._cut_in_turn = True
-                self._deadline = self._now() + max(2.0, float(self.cfg.follow_up_seconds))
+                wait = GAME_FOLLOW_UP_S if self._game_waiting() else max(2.0, float(self.cfg.follow_up_seconds))
+                self._deadline = self._now() + wait
                 self._set_phase("listening")
                 log.info("assistant: '%s': quiet now, listening", said)
             else:  # "stop", "be quiet", "enough": quiet, and the conversation is over
@@ -1900,6 +1931,12 @@ class VoiceSession:
         waiting_s = self._held_n / float(STT_RATE)  # (speech-to-text never took it)
         self._held_audio, self._held_n = [], 0
         unsaid, self._unsaid = self._unsaid, []
+        if self._told_to_stop:
+            # told to stop: nothing waiting is said after all, and whatever the speaker has queued goes too ("I kept
+            # asking it to stop talking, but it kept talking", the owner, 2026-12-10)
+            unsaid = []
+            with contextlib.suppress(Exception):
+                self.ctx.audio.stop_output()
         for text in unsaid:  # an announcement that came as it ended: the speaker says it now
             self.svc.speak_later(text)
         self.end_reason = self.end_reason or ("failed" if self.error else "ended")
