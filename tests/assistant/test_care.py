@@ -166,3 +166,12 @@ def test_an_old_local_config_with_the_removed_keys_still_loads(caplog) -> None:
         cfg = load_config(environ={}, use_dotenv=False, include_local=False, overrides=old)
     assert cfg.ai.max_words == 40 and not hasattr(cfg.ai, "provider")
     assert "ai.provider" in caplog.text and "ai.daily_budget_usd" in caplog.text
+
+
+def test_told_it_misheard_it_answers_the_question_again_and_never_argues() -> None:
+    """Asked about Genghis Khan and Alexander the Great, it heard "Jackass and Telegram" and answered that; told
+    "I said Alexander the Great and Genghis Khan", it said "No, I wasn't talking about them. I answered your
+    question about Jackass" (the robot, 2026-12-10)."""
+    system = Brain(make_test_context(), provider=ScriptedProvider([])).system_prompt()
+    assert "you misheard them, and they are right" in system
+    assert "Never defend or explain your earlier answer" in system
