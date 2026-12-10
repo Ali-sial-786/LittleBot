@@ -829,3 +829,8 @@ video.pv-media { width: 100%; height: 100%; background: #000; }
 .arm-btn svg { width: 20px; height: 20px; }
 .arm-btn:active, .arm-btn:focus-visible { background: var(--surface-3); outline: 2px solid var(--border-strong); }
 @media (max-width: 380px) { .arm-btn { min-width: 64px; } .arm-btn span { display: none; } }
+
+/* LittleBot's own screen, live (screen_panel.js): the robot's 1024 x 600 picture, as wide as the card */
+.screen-live { margin-bottom: 10px; }
+.screen-live-img { display: block; width: 100%; height: auto; background: #000; border-radius: 12px; }
+.screen-live-img[hidden] { display: none; }

@@ -13,6 +13,7 @@ import { doorbellPanel } from './doorbell_panel.js';
 import { doorcamPanel } from './doorcam_panel.js';
 import { mirrorPanel } from './mirror_panel.js';
 import { nanitPanel } from './nanit_panel.js';
+import { screenPanel } from './screen_panel.js';
 import { homecamsPanel } from './homecams_panel.js';
 import { voiceSetupPanel } from './voice_setup_panel.js';
 import { wakeClipsPanel } from './wake_clips_panel.js';
@@ -490,6 +491,7 @@ export default {
     const stopBtn = button('Stop', { kind: 'soft', iconName: 'stop', onClick: () => app.act(() => post('/assistant/session/stop'), 'Stopped.') });
 
     // ---------- Spotify
+    const screen = screenPanel(); // LittleBot's own screen, live, above the chat (screen_panel.js)
     const setup = voiceSetupPanel(app); // what listens, compares, thinks and speaks; the Cartesia voice
     const ai = aiPanel(app); // what the AI may know, ChatGPT, GPT-Live and the wake word, camera looks (ai_panel.js)
     const spotify = spotifySection(app);
@@ -548,6 +550,7 @@ export default {
     view.append(
       pageHead('Assistant', 'Talk to LittleBot from here, send it messages, and see what it remembers.'),
       h('div', { class: 'stack' },
+        screen.el,
         h('section', { class: 'card' },
           h('div', { class: 'card-head' }, h('h2', {}, icon('sparkles'), 'Ask LittleBot')),
           log, h('div', { class: 'row gap' }, input, micBtn, sendBtn), fileIn, micHelp, speakRow,
@@ -612,6 +615,6 @@ export default {
     }
     refresh();
     timer = setInterval(refresh, 4000);
-    return { destroy() { endConvo(); clearInterval(timer); setup.destroy(); ai.destroy(); doorbell.destroy(); doorcam.destroy(); calendars.destroy(); mirror.destroy(); nanit.destroy(); homecams.destroy(); android.destroy(); calls.destroy(); wakeClips.destroy(); } };
+    return { destroy() { endConvo(); clearInterval(timer); screen.destroy(); setup.destroy(); ai.destroy(); doorbell.destroy(); doorcam.destroy(); calendars.destroy(); mirror.destroy(); nanit.destroy(); homecams.destroy(); android.destroy(); calls.destroy(); wakeClips.destroy(); } };
   },
 };

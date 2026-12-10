@@ -405,6 +405,7 @@ class DisplayLoop:
         self.demo: DemoSequence | None = DemoSequence(self.face, loop=True) if demo else None
         self.max_frames = max_frames
         self.window: Any = None
+        self._cast: Any = None  # the dashboard's view of this screen (screencast.ScreenCast), made on first use
         self.face_rect: Any = None
         self.panel_rect: Any = None
         self.panel: Any = None
@@ -674,6 +675,7 @@ class DisplayLoop:
                     self._work_ms.append((time.perf_counter() - t0) * 1000.0)
                     pg.display.flip()
                     self._frame_stamps.append(time.monotonic())
+                self._cast_frame()
                 self._errors = 0
             except pg.error as e:
                 if "not initialized" in str(e) or "video system" in str(e).lower():
@@ -688,6 +690,25 @@ class DisplayLoop:
             if self.max_frames is not None and self.frames >= self.max_frames:
                 return "max_frames"
             clock.tick(self.target_fps())
+
+    def _cast_frame(self) -> None:
+        """The frame just drawn goes to the dashboard's view of this screen, while a page is watching
+        (littlebot/face/screencast.py). Never breaks a frame."""
+        try:
+            cast = self._cast
+            if cast is None:
+                from littlebot.face.screencast import get_screencast  # noqa: PLC0415
+
+                cast = self._cast = get_screencast(self.ctx)
+            dark = bool(self.screen_dark)
+            cast.set_dark(dark)
+            if not dark and cast.wanted:
+                win, rect = self.window, getattr(self, "face_rect", None)
+                # the robot's screen only (in a desk window the simulator's panel is beside it)
+                whole = rect is None or tuple(rect.size) == tuple(win.get_size())
+                cast.offer(self._pg, win if whole else win.subsurface(rect))
+        except Exception:  # noqa: BLE001
+            log.debug("screen cast frame failed", exc_info=True)
 
     def _count_error(self) -> bool:
         self._errors += 1

@@ -157,6 +157,11 @@ with its usual speech-to-text and answers sentence by sentence; the phone listen
 **Spoken answer** (under the box) chooses who says the answer: LittleBot, this phone, both, or nobody (text only).
 The phone uses its own built-in voice, so it sounds different from LittleBot.
 
+**LittleBot's screen, live.** At the top of the Assistant page, **Show LittleBot's screen** shows what the robot
+is showing right now (its face, a card, a game), a few pictures a second, so you can talk to it from the phone and
+see its answer. Pictures are only made while the panel is open. A video, the browser or a mirrored phone are other
+windows on the robot's screen and aren't in it. (`/api/screencast`, `littlebot/face/screencast.py`.)
+
 A browser only gives a page the microphone on a secure address: over Tailscale (docs/REMOTE.md, https) the Talk
 button records straight away. On the plain home-Wi-Fi address (http://...) the phone's own recorder opens instead:
 record, then choose the recording. The microphone key on the phone's keyboard also works for dictating into the box.
