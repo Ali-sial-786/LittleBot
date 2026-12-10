@@ -155,8 +155,14 @@ word. The face goes from speaking to listening at once.
   still interrupt it.
 
 **A raised voice** ("STOP!" said loudly) interrupts at once, however short and whatever its pitch: a sound far
-louder than the voice's echo for a tenth of a second, voiced, and below a baby's squeal. LittleBot goes quiet
-and listens (as for "wait"); the log says `barge-in taken: by=raised_voice`.
+louder than the voice's echo for a tenth of a second, voiced, and below a baby's squeal. The voice is held like
+any cut-in (it talks on if no words follow); the log says `barge-in taken: by=raised_voice`.
+
+**Its own voice coming back** never interrupts. At loud syllables echo cancelling can let the voice through as
+loud as a shout, at any pitch. It is a copy of what the speaker played a moment ago, so its pitch follows the
+speaker's frame for frame at one delay, and a person's does not: a sound like that is left alone
+(`barge-in not taken: why=own_voice`). Every `taken` and `not taken` line says how alike it was: `own` of
+`own_of` voiced frames matched the speaker's pitch, `own_lag_ms` after it was played.
 
 **Without echo cancelling** (until you run the script, or with `chatgpt.live_barge_in: off`) it
 is one at a time, as before: if the microphone stayed open, ChatGPT would hear its own voice and

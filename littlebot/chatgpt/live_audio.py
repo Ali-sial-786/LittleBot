@@ -138,7 +138,25 @@ VOICE_FILLERS = frozenset({"wait", "wait a second", "wait a minute", "hold on", 
 # sure: its own echo leaking through. On the robot (2026-10-31) OpenAI's voice (about 200 Hz, under
 # live_barge_in_max_pitch_hz) stopped itself mid-answer: "no stop" heard at 200 Hz, nobody talking.
 OWN_PITCH_NEAR = 0.12
-OWN_PITCH_KEEP = 300  # speaker blocks kept for it (about 3 s at 10 ms)
+OWN_PITCH_KEEP = 600  # speaker blocks kept for it (about 6 s at 10 ms)
+# Its own voice coming back. Echo cancelling lets go for a moment at the voice's loud syllables, and what comes
+# through is as loud as a shout (up to 0.78 with nobody talking; the owner's own "stop" 0.31-0.87) and, read through
+# the microphone, at the pitch of whoever it is answering: neither level nor pitch band can tell it from a person, and
+# it paused or cut three answers in a minute (the robot, 2026-12-10). But it is a copy of what the speaker played a
+# moment ago, so its pitch follows the speaker's frame for frame at one delay; a person's doesn't. Tried on that
+# owner's recorded voice (about 136 Hz) against LittleBot's (about 248 Hz): a person's 0.3 s was taken for its own
+# voice 0-1 % of the time, a copy of its own voice 9 times in 10.
+OWN_TOL = 0.03  # a frame's pitch within this share of what the speaker played then
+OWN_SHARE = 0.8  # this share of the run's voiced frames like that, at one delay: its own voice
+OWN_MIN_VOICED = 3  # fewer voiced frames than this can't be judged (it interrupts as before)
+OWN_ALL_UNDER = 6  # ... and fewer than this: every one of them
+OWN_LAG_S = (-0.1, 1.0)  # the delays tried: speaker to microphone, through both sound paths
+OWN_RUN_S = 0.6  # the last this much of the run is compared
+OWN_HOP_S = 0.01  # the speaker's pitch is read this often
+# A run taken for its own voice is looked at again after this many more loud frames, then twice as many, up to
+# OWN_RECHECK_MAX (each look reads the pitch of 1.7 s of the speaker's audio: not something to do every frame).
+OWN_RECHECK = 3
+OWN_RECHECK_MAX = 12
 # Said with no voice at all, so their "pitch" is noise (the robot measured a parent's "shh" at 579 Hz and turned it
 # down, 2026-10-31): never judged by pitch. The voice saying one itself is still caught (_said_it_itself).
 UNVOICED_STOPS = frozenset({"shh", "shush", "hush"})
@@ -237,6 +255,11 @@ class _Run:
     voice: str | None = None  # their name, from voice recognition
     asked: bool = False
     raised: bool = False  # it interrupted as a raised voice (RAISED_*), not by its length and pitch
+    track: list[tuple[int, float]] = dataclasses.field(default_factory=list)  # (frame number, pitch), voiced frames
+    own_voice: bool = False  # it followed the pitch the speaker played (OWN_*): LittleBot's own voice coming back
+    own: tuple[int, int, int] = (0, 0, 0)  # (frames like the speaker's, voiced frames, at which delay in ms)
+    recheck: int = 0  # nothing interrupts before this many loud frames (after it was taken for its own voice)
+    own_checks: int = 0  # how often it was taken for its own voice
     loudest_played: float = 0.0  # the loudest the speaker played while it went on (echo_ref)
     peak: float = 0.0  # its loudest frame (RMS), and what a frame had to reach when it began: for the log only
     threshold: float = 0.0
@@ -272,6 +295,7 @@ class BargeInDetector:
         self._room: collections.deque[float] = collections.deque(maxlen=round(ROOM_S / FRAME_S))  # (_room_floor)
         self.threshold = 0.0
         self.level = 0.0
+        self.frames = 0  # frames seen (a run's ``track`` counts in these)
         self.run: _Run | None = None
         # the runs that ended lately: a stop word is recognised a moment (on the robot, over a second) after it
         self.recent: collections.deque[_Run] = collections.deque(maxlen=8)
@@ -288,6 +312,14 @@ class BargeInDetector:
     def reset_run(self) -> None:
         self.run = None
 
+    def not_theirs(self, run: _Run) -> None:
+        """The run that just interrupted was the voice's own echo (LiveAudio._own_voice): it goes on as a run, and
+        is looked at again once OWN_RECHECK more loud frames are in (someone may be talking by then)."""
+        run.raised, run.own_voice = False, True
+        run.recheck = run.loud + min(OWN_RECHECK_MAX, OWN_RECHECK << run.own_checks)
+        run.own_checks += 1
+        self.run, self.fired = run, None
+
     def step(self, frame: np.ndarray, echo_ref: float, now: float, *, voice_on: bool, guard: bool = False) -> bool:
         """One 20 ms frame (int16 or float, 48 kHz). ``echo_ref``: the loudest the speaker played lately (RMS after
         the volume), ``voice_on``: the voice is audible, ``guard``: its first words after a silence (ONSET_GUARD_S:
@@ -295,6 +327,7 @@ class BargeInDetector:
         x = frame.astype(np.float32)
         if frame.dtype == np.int16:
             x = x / 32768.0
+        self.frames += 1
         level = self.level = float(np.sqrt(np.mean(x * x))) if len(x) else 0.0
         self._room_floor(level, voice_on)
         floor = self.floor if self.floor is not None else 0.0
@@ -338,6 +371,7 @@ class BargeInDetector:
             f0, voicing = estimate_pitch(window, PITCH_RATE)
             band = self.floor_band
             if voicing >= VOICED_R and f0 > 0:
+                run.track.append((self.frames, f0))
                 if band is not None:  # the voice it is answering (theirs) or anyone else's
                     if band[0] <= f0 <= band[1]:
                         run.adult += 1
@@ -356,7 +390,7 @@ class BargeInDetector:
             self.recent.append(run)
             self._missed(run)
             return False
-        if run is None or run.vetoed or self.voice_s < WARMUP_S:
+        if run is None or run.vetoed or self.voice_s < WARMUP_S or run.loud < run.recheck:
             return False
         frames = max(1.0, (now - run.onset) / FRAME_S)
         need = FAST_SPEECH_S if run.grown_up else self.s.speech_s
@@ -396,6 +430,8 @@ class BargeInDetector:
             why = "the voice's own echo wasn't measured yet"
         elif run.vetoed:
             why = "voice recognition says it was a child"
+        elif run.own_voice:
+            return  # LittleBot's own voice coming back: nobody talked (the numbers are in "barge-in not taken")
         elif speech + 1e-6 < (FAST_SPEECH_S if run.grown_up else self.s.speech_s):
             why = f"too short: a pause longer than {GAP_S:.2f} s ended it"
         elif run.adult < ADULT_SHARE * frames:
@@ -415,6 +451,8 @@ class BargeInDetector:
             why = "not_measured"
         elif run.vetoed:
             why = "other_voice" if run.other_voice else "child_by_voice"
+        elif run.own_voice:
+            why = "own_voice"
         elif speech + 1e-6 < (FAST_SPEECH_S if run.grown_up else self.s.speech_s):
             why = "short"
         elif run.adult + run.child == 0:
@@ -430,9 +468,10 @@ class BargeInDetector:
         if self._not_taken_lines > NOT_TAKEN_LINES:
             return
         log.info("live voice: barge-in not taken: why=%s speech_ms=%d loud=%d in_band=%d above=%d pitch_hz=%d "
-                 "peak=%.3f threshold=%.3f echo_ref=%.3f coupling=%.3f floor=%.3f measured_ms=%d", why,
+                 "peak=%.3f threshold=%.3f echo_ref=%.3f coupling=%.3f floor=%.3f measured_ms=%d own=%d own_of=%d "
+                 "own_lag_ms=%d", why,
                  int(speech * 1000), run.loud, run.adult, run.child, round(self.pitch_of(run)), run.peak,
-                 run.threshold, run.echo_ref, self.coupling, self.floor or 0.0, int(self.voice_s * 1000))
+                 run.threshold, run.echo_ref, self.coupling, self.floor or 0.0, int(self.voice_s * 1000), *run.own)
 
     def _room_floor(self, level: float, voice_on: bool) -> None:
         """The room's noise is at least the quietest it has been in the last ROOM_S (while the voice is quiet).
@@ -992,6 +1031,9 @@ class LiveAudio:
                 guard = now - self._voice_onset < ONSET_GUARD_S
                 det.floor_band = self._floor_band_now()
                 fired = det.step(out, self._echo_ref(now), now, voice_on=True, guard=guard)
+                if fired and det.fired is not None and self._own_voice(det.fired, now):
+                    det.not_theirs(det.fired)  # its own voice coming back: nobody is talking
+                    fired = False
                 self._watched(out, det, guard)
                 if fired or self._stop_word(out, now):
                     self._interrupt(now)
@@ -1166,6 +1208,54 @@ class LiveAudio:
                 f0s.append(f0)
         return float(np.median(f0s)) if f0s else 0.0
 
+    def _own_voice(self, run: _Run, now: float) -> bool:
+        """Is this run LittleBot's own voice coming back (OWN_*)? The pitch of its voiced frames beside the pitch of
+        what the speaker played, at every delay in OWN_LAG_S: its own voice follows it at one of them. The count is
+        left in ``run.own`` for the log, whatever the answer."""
+        det = self._detector
+        chunks = list(self._played_low)  # appended by PortAudio's thread; copying a deque holds the GIL
+        last = OWN_RUN_S / FRAME_S
+        mine = [(n, f0) for n, f0 in run.track if det is not None and det.frames - n < last]
+        run.own = (0, len(mine), 0)
+        if det is None or len(mine) < OWN_MIN_VOICED or not chunks:
+            return False
+        rate = chunks[-1][2]
+        need = int((OWN_LAG_S[1] + OWN_RUN_S + 0.1) * rate)
+        parts: list[np.ndarray] = []
+        have = 0
+        for _, c, r in reversed(chunks):
+            if r != rate or have >= need:
+                break
+            parts.append(c)
+            have += len(c)
+        x = np.concatenate(parts[::-1])
+        win, hop = max(16, int(0.04 * rate)), max(1, int(OWN_HOP_S * rate))
+        if len(x) < win:
+            return False
+        played = np.zeros((len(x) - win) // hop + 1)
+        for k in range(len(played)):
+            f0, voicing = estimate_pitch(x[k * hop:k * hop + win], int(rate))
+            if voicing >= VOICED_R and f0 > 0:
+                played[k] = f0
+        # window k of the speaker's audio ends ``first + k * step`` (when it is heard); frame n of the microphone's
+        # ended ``now - (det.frames - n) * FRAME_S``
+        step = hop / rate
+        first = chunks[-1][0] + len(chunks[-1][1]) / rate - (len(x) - win) / rate
+        at = np.array([now - (det.frames - n) * FRAME_S for n, _ in mine])
+        f0s = np.array([f0 for _, f0 in mine])
+        best, best_lag = 0, 0.0
+        for lag in np.arange(OWN_LAG_S[0], OWN_LAG_S[1], OWN_HOP_S):
+            k = np.rint((at - lag - first) / step).astype(int)
+            inside = (k >= 0) & (k < len(played))
+            theirs = played[np.clip(k, 0, len(played) - 1)]
+            like = inside & (theirs > 0) & (np.abs(f0s - theirs) <= OWN_TOL * np.maximum(theirs, 1.0))
+            n_like = int(np.count_nonzero(like))
+            if n_like > best:
+                best, best_lag = n_like, float(lag)
+        run.own = (best, len(mine), int(round(best_lag * 1000)))
+        need_like = len(mine) if len(mine) < OWN_ALL_UNDER else math.ceil(OWN_SHARE * len(mine))
+        return best >= need_like
+
     def _said_it_itself(self, said: str) -> bool:
         """The stop word is in the voice's own words lately: what was heard is its echo."""
         if self._voice_said is None:
@@ -1303,11 +1393,12 @@ class LiveAudio:
         stop, self._stop_said = self._stop_said, None
         if run is not None and det is not None:  # in numbers (never the sound): what cut in, and what it had to reach
             log.info("live voice: barge-in taken: by=%s speech_ms=%d loud=%d in_band=%d above=%d pitch_hz=%d "
-                     "peak=%.3f threshold=%.3f echo_ref=%.3f coupling=%.3f floor=%.3f queued_ms=%d",
+                     "peak=%.3f threshold=%.3f echo_ref=%.3f coupling=%.3f floor=%.3f queued_ms=%d own=%d own_of=%d "
+                     "own_lag_ms=%d",
                      "stop_word" if stop is not None else "raised_voice" if run.raised else "speech",
                      int((now - onset) * 1000), run.loud, run.adult,
                      run.child, round(pitch), run.peak, run.threshold, run.echo_ref, det.coupling, det.floor or 0.0,
-                     int(self.queued_s * 1000))
+                     int(self.queued_s * 1000), *run.own)
         if stop is not None:
             log.info("live voice: interrupted: they said '%s' (recognised in %d ms, %.2f sure; %.1f s of speech, pitch "
                      "%d Hz, the voice's own %d Hz%s)", stop[0], stop[1], stop[2], now - onset, round(pitch),

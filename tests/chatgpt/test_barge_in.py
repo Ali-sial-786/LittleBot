@@ -1250,6 +1250,79 @@ async def test_a_raised_voice_stops_it_but_its_own_voice_coming_back_does_not(ca
         audio.close()
 
 
+def melodic(secs: float, level: float, *, seed: int = 31) -> np.ndarray:
+    """A voice whose pitch moves as speech does (180-300 Hz, a new target every 0.15 s), at ``level`` RMS."""
+    rng = np.random.default_rng(seed)
+    n = int(secs * RATE)
+    knots = rng.uniform(180, 300, n // int(0.15 * RATE) + 2)
+    f = np.interp(np.arange(n), np.arange(len(knots)) * int(0.15 * RATE), knots)
+    ph = 2 * np.pi * np.cumsum(f) / RATE
+    x = sum((0.6 ** k) * np.sin((k + 1) * ph) for k in range(8)) + 0.05 * rng.standard_normal(n)
+    return (x / np.sqrt(np.mean(x * x)) * level).astype(np.float32)
+
+
+def _speaks_melodically(c) -> None:
+    c.voice = [np.clip(f * 32768, -32768, 32767).astype(np.int16) for f in frames_of(melodic(30.0, 0.25))]
+
+
+async def _own_voice_back(c, frames: int, *, late: int = 20, gain: float = 4.0, over: np.ndarray | None = None):
+    """Echo cancelling lets go: what the speaker played ``late`` frames ago comes back ``gain`` times as loud."""
+    extra = frames_of(over) if over is not None else []
+    for i in range(frames):
+        back = gain * c.played[-late]
+        await c.tick(user=back + extra[i] if i < len(extra) else back)
+
+
+async def test_its_own_voice_let_through_as_loud_as_a_shout_does_not_pause_it(call, caplog, monkeypatch):
+    """At its loud syllables echo cancelling let its own voice through at 0.4-0.8, as loud as the owner's "stop":
+    three answers in a minute were paused or cut with nobody talking (the robot, 2026-12-10). It follows the pitch
+    of what the speaker played a moment ago, frame for frame; a person's voice doesn't."""
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    _speaks_melodically(c)
+    try:
+        await c.warm_up()
+        await _own_voice_back(c, 25)  # half a second of it, 0.4 s late
+        for _ in range(20):
+            await c.tick()
+        assert not audio.interrupted and c.events == []
+        line = next(n for n in _numbers(caplog, "not taken") if n["why"] == "own_voice")
+        assert int(line["own"]) >= 0.8 * int(line["own_of"]) and 350 <= int(line["own_lag_ms"]) <= 450
+        # ... and it is that check that kept it talking: without it, this interrupts as a raised voice
+        monkeypatch.setattr(LiveAudio, "_own_voice", lambda self, run, now: False)
+        await _own_voice_back(c, 25)
+        assert audio.interrupted and "barge-in taken: by=raised_voice" in caplog.text
+    finally:
+        audio.close()
+
+
+async def test_someone_talking_while_its_own_voice_comes_back_still_stops_it(call):
+    audio, c = call()
+    _speaks_melodically(c)
+    try:
+        await c.warm_up()
+        await _own_voice_back(c, 15)
+        assert not audio.interrupted
+        await _own_voice_back(c, 30, gain=1.0, over=voiced(140, 0.6, 0.6, seed=21))  # "hey, stop", over it
+        assert audio.interrupted and c.events == ["interrupted"]
+    finally:
+        audio.close()
+
+
+@pytest.mark.parametrize("seed", [41, 42, 43, 44, 45, 46])
+async def test_a_person_pitched_like_the_voice_still_stops_it(call, seed):
+    """Their pitch is in the voice's own range, moving in its own way (not a copy of what was played): theirs."""
+    audio, c = call()
+    _speaks_melodically(c)
+    try:
+        await c.warm_up()
+        for u in frames_of(melodic(0.5, 0.5, seed=seed)):
+            await c.tick(user=u)
+        assert audio.interrupted and c.events == ["interrupted"]
+    finally:
+        audio.close()
+
+
 async def test_the_voice_stays_held_while_speech_to_text_is_in_their_turn(call):
     """They cut in with a whole sentence; its words come from speech-to-text when the turn ends, a moment after
     they stop. The hold gave up 0.3 s after they stopped: "it quiets but doesn't stop" (the robot, 2026-12-10)."""
