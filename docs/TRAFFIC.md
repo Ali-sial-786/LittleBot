@@ -79,10 +79,12 @@ Only do this if you want Google's own traffic and are happy to put a card on a G
 1. Open <https://console.cloud.google.com/> and sign in with a Google account. Make a new project (the name doesn't
    matter, "LittleBot" is fine).
 2. Open **Billing** and link a billing account to the project. This is where Google asks for a card.
-3. Open **APIs & Services → Library**, search for **Routes API**, open it and press **Enable**.
+3. Open **APIs & Services → Library**, search for **Routes API**, open it and press **Enable**. Do the same for
+   **Maps Static API**: it draws the route on a map for the traffic card. Without it the card shows the words
+   alone, and the log says `traffic: map picture result=refused`.
 4. Open **APIs & Services → Credentials**, press **Create credentials → API key**, and copy the key.
-5. Still on the key's page, under **API restrictions**, choose **Restrict key** and tick only **Routes API**. Then the
-   key can do nothing else if it ever leaks.
+5. Still on the key's page, under **API restrictions**, choose **Restrict key** and tick only **Routes API** and
+   **Maps Static API**. Then the key can do nothing else if it ever leaks.
 6. On LittleBot's dashboard, **More → Keys**, find **Google Maps**, paste the key and press **Save**. LittleBot tries
    it with one small request: a drive between two fixed public points near Google's offices, without traffic. That
    counts as one of the 10,000 free plain route requests of the month.
@@ -90,6 +92,10 @@ Only do this if you want Google's own traffic and are happy to put a card on a G
    dollar) with an email alert. A budget warns you. It does not stop the charges by itself.
 
 If the Keys page says Google refused the key for the Routes API, one of steps 2, 3 or 5 is missing.
+
+The map: each traffic answer from Google also asks for one map picture (Maps Static API has its own free monthly
+allowance; check Google's pricing page). The route is drawn in green, amber or red for the traffic on the whole
+drive. With TomTom the card stays words only.
 
 The other two places for the key work here too: `GOOGLE_MAPS_API_KEY=your-key` in `.env`, or
 `.venv/bin/python scripts/set_key.py google_maps`.

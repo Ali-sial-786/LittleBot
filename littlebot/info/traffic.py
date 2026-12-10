@@ -53,7 +53,17 @@ from littlebot.info.weather import Place, get_weather, parse_coordinates, temper
 log = logging.getLogger("littlebot.info.traffic")
 
 GOOGLE_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
-GOOGLE_FIELDS = "routes.duration,routes.staticDuration,routes.distanceMeters,routes.description,geocodingResults"
+GOOGLE_FIELDS = ("routes.duration,routes.staticDuration,routes.distanceMeters,routes.description,"
+                 "routes.polyline.encodedPolyline,geocodingResults")
+# The route on a map, for the traffic card: Google's Maps Static API draws it (one picture; "Maps Static API" has to
+# be switched on for the same key, docs/TRAFFIC.md). The line is the route's overview from the same Routes answer, in
+# the colour of the traffic on it; the picture is asked for after the answer, so nothing waits for it.
+STATIC_MAP_URL = "https://maps.googleapis.com/maps/api/staticmap"
+MAP_SIZE = (516, 402)  # px, the card's right side (littlebot/screens/cards/traffic.py); Google's limit is 640
+MAP_LINE_MAX = 7000  # characters of route line in the picture's address (Google takes 16,384 in all)
+MAP_KEEP = 4  # pictures kept in memory (the newest)
+MAP_LINE_COLORS = {"clear": "0x1e9e5aff", "quicker": "0x1e9e5aff", "a little slow": "0xf28c1eff",
+                   "slow": "0xf28c1eff", "heavy": "0xd9363eff", "unknown": "0x1a73e8ff"}
 TOMTOM_SEARCH_URL = "https://api.tomtom.com/search/2/search/{query}.json"
 TOMTOM_ROUTE_URL = "https://api.tomtom.com/routing/1/calculateRoute/{points}/json"
 MAPS_DIRECTIONS_URL = "https://www.google.com/maps/dir/"
@@ -154,6 +164,7 @@ class Route:
     usual_seconds: int | None = None  # the same drive on a usual day (None: the service didn't say)
     meters: int | None = None
     via: str = ""  # the main road ("ON-403 E"), "" when the service gave none
+    line: str = ""  # the route as Google's encoded polyline (an overview), "" when the service gave none
 
 
 @dataclass(frozen=True)
@@ -279,6 +290,34 @@ class Answer:
                 "minutes": self.minutes, "time": short_minutes(self.minutes), "delay": note, "level": self.level,
                 "usual": f"Usually {short_minutes(self.usual_minutes)}" if self.usual_minutes else "",
                 "via": self.route.via, "distance": self.distance, "source": self.source}
+
+
+def decode_line(line: str) -> list[tuple[float, float]]:
+    """Google's encoded polyline as (latitude, longitude) points; [] for one that can't be read."""
+    out: list[tuple[float, float]] = []
+    lat = lon = i = 0
+    try:
+        while i < len(line):
+            for which in (0, 1):
+                shift = value = 0
+                while True:
+                    b = ord(line[i]) - 63
+                    i += 1
+                    if not 0 <= b < 64:
+                        return []
+                    value |= (b & 0x1F) << shift
+                    shift += 5
+                    if b < 0x20:
+                        break
+                delta = ~(value >> 1) if value & 1 else value >> 1
+                if which == 0:
+                    lat += delta
+                else:
+                    lon += delta
+            out.append((lat / 1e5, lon / 1e5))
+    except IndexError:
+        return []
+    return out
 
 
 # ---------------------------------------------------------------- words and numbers
@@ -411,6 +450,7 @@ class GoogleRoutes(Provider):
         body: dict[str, Any] = {
             "origin": self._waypoint(trip.origin), "destination": self._waypoint(trip.destination),
             "travelMode": "DRIVE", "routingPreference": "TRAFFIC_AWARE", "languageCode": "en",
+            "polylineQuality": "OVERVIEW",
         }
         region = (near.country_code if near is not None else "").lower()
         if region:  # which country a bare name is in ("Toledo"); Google writes the UK as "uk"
@@ -428,8 +468,10 @@ class GoogleRoutes(Provider):
             if which:
                 raise TrafficError("not_found", which, provider=self.name)
             raise TrafficError("no_route" if first is None else "bad_response", provider=self.name)
+        line = first.get("polyline") if isinstance(first.get("polyline"), dict) else {}
+        encoded = line.get("encodedPolyline")
         return Route(self.name, seconds, _seconds(first.get("staticDuration")), _whole(first.get("distanceMeters")),
-                     _road(first.get("description")))
+                     _road(first.get("description")), encoded if isinstance(encoded, str) else "")
 
     @staticmethod
     def _not_found(results: Any) -> str | None:
@@ -571,6 +613,10 @@ class TrafficService:
         self._found: dict[str, tuple[float, tuple[float, float]]] = {}
         self._note = ""
         self.last: dict[str, Any] | None = None  # {provider, result, ms, at}: for the dashboard, no places
+        self._maps: dict[str, bytes | None] = {}  # token -> the route's picture (start_map), newest last
+        self._map_n = 0
+        self._map_tasks: set[asyncio.Task[None]] = set()
+        self.map_state: str | None = None  # how the last picture went: ok | refused | limited | failed | ...
 
     @property
     def cfg(self) -> Any:
@@ -806,6 +852,60 @@ class TrafficService:
         note = f" detail={self._note}" if self._note and result != "ok" else ""
         log.info("traffic: provider=%s result=%s ms=%d%s", provider, result, ms, note)
 
+    # ------------------------------------------------------------ the route on a map (the traffic card)
+    def start_map(self, answer: Answer, size: tuple[int, int] = MAP_SIZE) -> str | None:
+        """Ask Google for a picture of ``answer``'s route, in the background. A token for ``map_picture`` (it is
+        all the card's spec holds: no address, no key), or None when there can be no picture (no Google key, no
+        route line, no event loop)."""
+        key, line = self._key("google"), answer.route.line
+        points = decode_line(line) if line and len(line) <= MAP_LINE_MAX else []
+        if not key or len(points) < 2 or self.blocked_reason():
+            return None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        self._map_n += 1
+        token = f"map{self._map_n}"
+        self._maps[token] = None
+        while len(self._maps) > MAP_KEEP:
+            self._maps.pop(next(iter(self._maps)))
+        task = loop.create_task(self._fetch_map(token, key, line, points, answer.level, size))
+        self._map_tasks.add(task)
+        task.add_done_callback(self._map_tasks.discard)
+        return token
+
+    def map_picture(self, token: Any) -> bytes | None:
+        """The picture for ``token`` (PNG), or None: not there yet, refused, or forgotten."""
+        return self._maps.get(str(token or ""))
+
+    async def _fetch_map(self, token: str, key: str, line: str, points: list[tuple[float, float]], level: str,
+                         size: tuple[int, int]) -> None:
+        a, b = points[0], points[-1]
+        params = [("size", f"{int(size[0])}x{int(size[1])}"), ("scale", "1"), ("maptype", "roadmap"),
+                  ("path", f"color:{MAP_LINE_COLORS.get(level, MAP_LINE_COLORS['unknown'])}|weight:6|enc:{line}"),
+                  ("markers", f"size:mid|color:0x1a73e8|{a[0]:.5f},{a[1]:.5f}"),
+                  ("markers", f"color:0xd9363e|{b[0]:.5f},{b[1]:.5f}"), ("key", key)]
+        t0 = self._now()
+        try:  # (httpx's own messages hold the address asked, with the key: none of them is kept or logged)
+            resp = await self._http().get(STATIC_MAP_URL, params=params, headers={"Accept": "image/png"})
+        except httpx.TimeoutException:
+            result = "timeout"
+        except httpx.HTTPError:
+            result = "network"
+        else:
+            kind = resp.headers.get("content-type", "")
+            if resp.status_code == 200 and kind.startswith("image/") and token in self._maps:
+                self._maps[token] = resp.content
+                result = "ok"
+            else:  # 403: "Maps Static API" isn't switched on for the key (or the key is restricted to other APIs)
+                result = "refused" if resp.status_code in (401, 403) else "limited" if resp.status_code == 429 \
+                    else "failed"
+        self.map_state = result
+        log.info("traffic: map picture result=%s ms=%d%s", result, int((self._now() - t0) * 1000),
+                 " (switch on 'Maps Static API' for the Google Maps key: docs/TRAFFIC.md)" if result == "refused"
+                 else "")
+
     def log_map(self, result: str) -> None:
         """The skill's map fallback, in the same shape: provider=map result=ok|<the browser's error code>."""
         self.last = {"provider": "map", "result": result, "ms": 0, "at": self._wall()}
@@ -836,6 +936,7 @@ class TrafficService:
                           for name in self.cfg.providers if name in self._providers],
             "answers_with": ready[0] if ready else ("map" if self.map_possible() else "none"),
             "map_fallback": self.map_possible(),
+            "map_picture": self.map_state,  # the route's picture on the card: ok | refused | ... (None: not asked)
             "places": [{"name": k, "address": v} for k, v in self.places().items()],
             "home_saved": "home" in self.places(),
             "max_places": MAX_PLACES,
@@ -854,5 +955,5 @@ def get_traffic(ctx: Any) -> TrafficService:
     return svc
 
 
-__all__ = ["ERRORS", "MAP_INSTEAD", "Answer", "Route", "Spot", "TrafficError", "TrafficService", "Trip",
+__all__ = ["ERRORS", "MAP_INSTEAD", "MAP_SIZE", "Answer", "Route", "Spot", "TrafficError", "TrafficService", "Trip",
            "clean_places", "distance_text", "get_traffic", "place_name", "say_minutes", "short_minutes"]

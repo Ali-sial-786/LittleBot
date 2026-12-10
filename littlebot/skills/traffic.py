@@ -124,7 +124,11 @@ class Traffic(Skill):
                           "your screen; never guess a driving time.")
             return err(f"{e}. {NO_GUESS}")
         out = answer.for_model()
-        if await self.show(answer.card()):
+        spec = answer.card()
+        picture = svc.start_map(answer)  # the route on a map, asked for in the background (Google only)
+        if picture is not None:
+            spec["map"] = picture
+        if await self.show(spec):
             out["on_screen"] = "the traffic card is up (the time now, the delay, the road): don't call show_on_screen"
         return as_json(out)
 

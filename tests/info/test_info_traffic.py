@@ -4,7 +4,9 @@ addresses and keys stay out of the logs."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 
 import httpx
 import pytest
@@ -61,10 +63,12 @@ async def test_google_answers_with_the_time_now_the_usual_time_and_the_road(onli
     assert req.method == "POST" and str(req.url) == "https://routes.googleapis.com/directions/v2:computeRoutes"
     assert req.headers["x-goog-api-key"] == GOOGLE_KEY and GOOGLE_KEY not in str(req.url)
     assert req.headers["x-goog-fieldmask"] == ("routes.duration,routes.staticDuration,routes.distanceMeters,"
-                                               "routes.description,geocodingResults")
+                                               "routes.description,routes.polyline.encodedPolyline,"
+                                               "geocodingResults")
     assert roads.google_body() == {
         "origin": {"address": HOME_ADDRESS}, "destination": {"address": WORK_ADDRESS}, "travelMode": "DRIVE",
-        "routingPreference": "TRAFFIC_AWARE", "languageCode": "en", "regionCode": "ca"}
+        "routingPreference": "TRAFFIC_AWARE", "languageCode": "en", "polylineQuality": "OVERVIEW",
+        "regionCode": "ca"}
     assert answer.route == Route("google", 1924, 1452, 21050, "ON-403 E")
     assert (answer.minutes, answer.usual_minutes, answer.delay_minutes, answer.level) == (32, 24, 8, "slow")
     assert answer.spoken() == ("The drive to work takes about 32 minutes right now, 8 minutes more than usual. "
@@ -460,3 +464,58 @@ def test_the_cards_spec():
     assert _answer(1440, 1452).card()["delay"] == "No delay"
     assert _answer(1200, 1452).card()["delay"] == "Quicker than usual"
     assert _answer(1924, None).card()["delay"] == "" and _answer(1924, None).card()["usual"] == ""
+
+
+# ---------------------------------------------------------------- the route on a map (the traffic card)
+LINE = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"  # Google's own example: (38.5, -120.2), (40.7, -120.95), (43.252, -126.453)
+PNG = bytes.fromhex("89504e470d0a1a0a") + b"picture"
+
+
+def test_the_route_line_is_decoded():
+    from littlebot.info.traffic import decode_line
+
+    assert decode_line(LINE) == [(38.5, -120.2), (40.7, -120.95), (43.252, -126.453)]
+    assert decode_line("") == [] and decode_line("_p~iF~ps|U_ul") == [] and decode_line("\x01\x02") == []
+
+
+async def test_the_routes_picture_is_asked_for_after_the_answer_and_never_logged(online, caplog):
+    """With a Google key the route is drawn on a map for the card: one picture from Maps Static API, asked for in
+    the background, with the route's own line in the traffic's colour. The card's spec holds a token only."""
+    caplog.set_level(logging.DEBUG, logger="littlebot")  # (httpx's own logger is kept quiet: logging_setup.py)
+    answer_body = google_route()
+    answer_body["routes"][0]["polyline"] = {"encodedPolyline": LINE}
+    roads = FakeRoads(google=answer_body)
+    roads.pictures = httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
+    svc = service(online, roads, google=True)
+    answer = await svc.travel("", "work")
+    assert answer.route.line == LINE
+    token = svc.start_map(answer)
+    assert token and svc.map_picture(token) is None  # not there yet: nothing waits for it
+    await asyncio.sleep(0.05)
+    assert svc.map_picture(token) == PNG and svc.status()["map_picture"] == "ok"
+    req = roads.requests[-1]
+    assert req.url.host == "maps.googleapis.com" and req.url.path == "/maps/api/staticmap"
+    q = req.url.params
+    assert q["size"] == "516x402" and q["path"] == f"color:0xf28c1eff|weight:6|enc:{LINE}" and q["key"] == GOOGLE_KEY
+    assert q.get_list("markers") == ["size:mid|color:0x1a73e8|38.50000,-120.20000",
+                                     "color:0xd9363e|43.25200,-126.45300"]
+    assert "traffic: map picture result=ok" in caplog.text
+    mine = " ".join(r.getMessage() for r in caplog.records if r.name.startswith("littlebot"))
+    assert GOOGLE_KEY not in mine and "Zebrawood" not in mine and "enc:" not in mine
+    # refused (Maps Static API isn't switched on for the key): no picture, and the log says what to switch on
+    roads.pictures = httpx.Response(403, content=b"The Google Maps Platform server rejected your request.")
+    token = svc.start_map(answer)
+    await asyncio.sleep(0.05)
+    assert svc.map_picture(token) is None and svc.status()["map_picture"] == "refused"
+    assert "switch on 'Maps Static API'" in caplog.text
+    await svc.aclose()
+
+
+async def test_no_picture_without_a_google_key_or_a_route_line(online):
+    roads = FakeRoads()
+    svc = service(online, roads, google=True)
+    assert svc.start_map(await svc.travel("", "work")) is None  # Google gave no line
+    await svc.aclose()
+    svc = service(online, FakeRoads(), tomtom=True)
+    assert svc.start_map(await svc.travel("", "work")) is None  # TomTom: the words alone
+    await svc.aclose()

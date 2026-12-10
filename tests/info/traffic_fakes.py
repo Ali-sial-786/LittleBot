@@ -145,6 +145,8 @@ class FakeRoads:
         host, path = request.url.host, request.url.path
         if host == GOOGLE_HOST and path == "/directions/v2:computeRoutes" and request.method == "POST":
             return self._answer(self.google, request)
+        if host == "maps.googleapis.com" and path == "/maps/api/staticmap" and request.method == "GET":
+            return self._answer(getattr(self, "pictures", (404, {})), request)
         if host == TOMTOM_HOST and path.startswith("/search/2/search/") and request.method == "GET":
             if self.tomtom_search is not None:
                 return self._answer(self.tomtom_search, request)

@@ -84,3 +84,37 @@ def test_every_level_has_a_colour_and_the_layout_fits():
     assert len(long_road._rows()[0][1]) <= 2
     for line in long_road._rows()[0][1]:
         assert kit.text_w(line, base.BODY_PX) <= traffic_card.RIGHT.w
+
+
+async def test_with_a_map_the_route_takes_the_right_side_once_the_picture_is_there():
+    """The spec's "map" is a token; the picture comes from the traffic service a moment after the card went up."""
+    import io
+
+    import pygame
+
+    from littlebot.info.traffic import get_traffic
+
+    ctx = make_test_context()
+    try:
+        svc = get_traffic(ctx)
+        svc._maps["map1"] = None
+        card = await base.build({**_spec(), "map": "map1"}, ctx, base.RecordingHost())
+        assert isinstance(card, TrafficCard) and card.map is None
+        preview.surface(card, seconds=0.5)  # no picture yet: the words alone
+        assert card.map is None
+        pic = pygame.Surface((516, 402))
+        pic.fill((120, 180, 120))
+        out = io.BytesIO()
+        pygame.image.save(pic, out, "map.png")
+        svc._maps["map1"] = out.getvalue()
+        shot = preview.surface(card, seconds=1.0)
+        assert card.map is not None and card.map.get_size() == traffic_card.MAP.size
+        assert tuple(shot.get_at(traffic_card.MAP.center))[:3] == (120, 180, 120)
+        assert card._side_lines() == ["Along ON-403 E", "21 km · usually 24 min"]
+        assert "map" not in card.describe() and card.title == "Traffic"
+        junk = await base.build({**_spec(), "map": "map2"}, ctx, base.RecordingHost())
+        svc._maps["map2"] = b"not a picture"
+        preview.surface(junk, seconds=0.5)
+        assert junk.map is None  # unreadable: the words alone
+    finally:
+        ctx.db.close()

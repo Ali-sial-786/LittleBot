@@ -5,13 +5,19 @@ the heading ("To work"), the time now big, a chip saying how that compares with 
 a little slow, red: heavy), then the main road, the usual time with the distance, and which service answered. Lingers
 like any card; a tap closes it.
 
+With a Google Maps key the route is also drawn on a map (the spec's ``map``: a token for the picture the traffic
+service fetches in the background, littlebot/info/traffic.py ``start_map``). Once it is there the map takes the right
+side and the road, the usual time and the distance move under the time on the left; until then, and when Google
+gives no picture, the card is the words alone.
+
 Never offered to the AI's show_on_screen: the numbers come from the traffic service, not from the brain. The card's
 ``title`` (which the screen service logs) is always "Traffic": a place's name is only ever drawn.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import io
+from typing import Any, Callable
 
 import pygame
 
@@ -25,6 +31,14 @@ LEFT = pygame.Rect(INNER.x, INNER.y, 440, INNER.h)  # the time now and the delay
 RIGHT = pygame.Rect(LEFT.right + 2 * kit.GUTTER, INNER.y, INNER.right - LEFT.right - 2 * kit.GUTTER, INNER.h)
 CHIP_PX = 32
 GAP = 20
+# With the route's map: the map on the right (the size the traffic service asks Google for), the numbers on the left.
+MAP_W, MAP_H = 516, INNER.h
+MAP = pygame.Rect(INNER.right - MAP_W, INNER.y, MAP_W, MAP_H)
+SIDE = pygame.Rect(INNER.x, INNER.y, MAP.x - kit.GUTTER - INNER.x, INNER.h)  # 400 wide
+MAP_RADIUS = 14
+MAP_WAIT_S = 10.0  # no picture this long after the card went up: it stays the words alone
+MAP_POLL_S = 0.2
+SIDE_TIME_SIZES = (128, 108, 92, 76, 64)
 
 # The chip's colour for each traffic level (littlebot/info/traffic.py Answer.level).
 LEVEL_COLORS: dict[str, art.Color] = {
@@ -48,12 +62,34 @@ def _line() -> pygame.Surface:
     return art.cached(("traffic_line", h, color), make)
 
 
+def _map_sprite(data: bytes) -> pygame.Surface | None:
+    """The map's PNG as the card's picture: the MAP box's size, rounded corners, a thin border. None: unreadable."""
+    try:
+        img = pygame.image.load(io.BytesIO(data))
+    except Exception:  # noqa: BLE001 - not a picture after all
+        return None
+    if img.get_size() != MAP.size:
+        img = pygame.transform.smoothscale(img, MAP.size)
+    out = pygame.Surface(MAP.size, pygame.SRCALPHA)
+    out.blit(img, (0, 0))
+    mask = pygame.Surface(MAP.size, pygame.SRCALPHA)
+    pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=MAP_RADIUS)
+    out.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+    pygame.draw.rect(out, (*kit.PANEL_BORDER[:3], 255), out.get_rect(), 2, border_radius=MAP_RADIUS)
+    return out
+
+
 class TrafficCard(Card):
     kind = "traffic"
 
-    def __init__(self, spec: dict[str, Any], host: CardHost | None = None) -> None:
+    def __init__(self, spec: dict[str, Any], host: CardHost | None = None, *,
+                 picture: Callable[[], bytes | None] | None = None) -> None:
         super().__init__(spec, host)
         self.title = "Traffic"  # (logged by the screen service: never a place)
+        self._picture = picture  # gives the map's PNG once it has arrived (None: no map for this drive)
+        self._asked = 0.0
+        self.map: pygame.Surface | None = None
+        self._map_at = 0.0
         self.to = kit.clean(spec.get("to"), 60)
         self.start = kit.clean(spec.get("from"), 60)
         self.time = kit.clean(spec.get("time"), 20)
@@ -72,28 +108,62 @@ class TrafficCard(Card):
             return f"{self.start} {self.to[0].lower()}{self.to[1:]}"  # "From Hamilton to the airport"
         return self.to or "Traffic"
 
+    def update(self, dt: float) -> None:
+        super().update(dt)
+        if self._picture is None or self.t - self._asked < MAP_POLL_S:
+            return
+        self._asked = self.t
+        try:
+            data = self._picture()
+        except Exception:  # noqa: BLE001 - the words alone
+            data = None
+            self._picture = None
+        if data:
+            self._picture = None
+            self.map = _map_sprite(data)
+            self._map_at = self.t
+        elif self.t >= MAP_WAIT_S:
+            self._picture = None
+
     def draw(self, surf: pygame.Surface) -> None:
         kit.background(surf, seed=53)
         kit.header_title(surf, self._heading())
         kit.panel(surf)
-        self._draw_time(surf)
+        if self.map is not None:
+            self._draw_time(surf, SIDE, SIDE_TIME_SIZES, self._side_lines())
+            kit.blit_alpha(surf, self.map, MAP.topleft, kit.appear(self.t - self._map_at, 0.0, 0.35))
+            return
+        self._draw_time(surf, LEFT, TIME_SIZES, [])
         surf.blit(_line(), (LEFT.right + kit.GUTTER - 1, INNER.y + 8))
         self._draw_details(surf)
 
-    def _draw_time(self, surf: pygame.Surface) -> None:
-        size = next((s for s in TIME_SIZES if kit.text_w(self.time, s) <= LEFT.w), TIME_SIZES[-1])
+    def _side_lines(self) -> list[str]:
+        """Beside a map: the road, then the distance and the usual time, each on one line."""
+        rest = " · ".join(p for p in (self.distance, self.usual[:1].lower() + self.usual[1:] if self.usual else "")
+                          if p)
+        lines = [f"Along {self.via}" if self.via else "", rest]
+        return [kit.ellipsize(line, SMALL_PX, SIDE.w) for line in lines if line]
+
+    def _draw_time(self, surf: pygame.Surface, box: pygame.Rect, sizes: tuple[int, ...], under: list[str]) -> None:
+        size = next((s for s in sizes if kit.text_w(self.time, s) <= box.w), sizes[-1])
         big = art.text(self.time, size, art.INK)
         label = art.text("right now", BODY_PX, kit.TEXT_SOFT)
         chip = kit.chip(self.delay, LEVEL_COLORS[self.level], size=CHIP_PX) if self.delay else None
-        total = big.get_height() + 4 + label.get_height() + (GAP + chip.get_height() if chip is not None else 0)
-        y = LEFT.y + max(0, (LEFT.h - total) // 2)
+        notes = [art.text(line, SMALL_PX, kit.TEXT_SOFT) for line in under]
+        total = big.get_height() + 4 + label.get_height() + (GAP + chip.get_height() if chip is not None else 0) \
+            + (GAP + sum(n.get_height() + 4 for n in notes) if notes else 0)
+        y = box.y + max(0, (box.h - total) // 2)
         k = art.ease_out_back(kit.appear(self.t, 0.0, 0.45))
-        art.blit_center(surf, art.scaled(big, max(0.05, k)), (LEFT.centerx, y + big.get_height() // 2))
+        art.blit_center(surf, art.scaled(big, max(0.05, k)), (box.centerx, y + big.get_height() // 2))
         y += big.get_height() + 4
-        surf.blit(label, label.get_rect(midtop=(LEFT.centerx, y)))
+        surf.blit(label, label.get_rect(midtop=(box.centerx, y)))
         y += label.get_height() + GAP
         if chip is not None:
-            kit.blit_alpha(surf, chip, chip.get_rect(midtop=(LEFT.centerx, y)).topleft, kit.appear(self.t, 0.25))
+            kit.blit_alpha(surf, chip, chip.get_rect(midtop=(box.centerx, y)).topleft, kit.appear(self.t, 0.25))
+            y += chip.get_height() + GAP
+        for note in notes:
+            surf.blit(note, note.get_rect(midtop=(box.centerx, y)))
+            y += note.get_height() + 4
 
     def _rows(self) -> list[tuple[str, tuple[str, ...]]]:
         """(a small heading, its lines) for the right half: the road, the usual time and the distance."""
@@ -138,7 +208,14 @@ class TrafficCard(Card):
 async def _build(spec: dict[str, Any], ctx: Any, host: CardHost) -> Card | None:
     if not kit.clean(spec.get("time"), 20):
         return None
-    return TrafficCard(spec, host)
+    token = spec.get("map")
+    picture = None
+    if token and ctx is not None:
+        from littlebot.info.traffic import get_traffic  # noqa: PLC0415
+
+        svc = get_traffic(ctx)
+        picture = lambda: svc.map_picture(token)  # noqa: E731
+    return TrafficCard(spec, host, picture=picture)
 
 
 register(CardType(
