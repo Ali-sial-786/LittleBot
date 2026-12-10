@@ -189,9 +189,10 @@ class Music(Skill):
         if spotify:
             play = ("Play music on LittleBot: a song, an artist, an album, a genre or mood, a playlist or a "
                     "radio-style mix, or the user's own Spotify music (kind liked_songs, my_playlist with its name, "
-                    "my_favorites for 'something I like'). It plays from Spotify by default (YouTube when Spotify can't); set "
-                    "service only when they name one ('play it on YouTube'). It starts as soon as you have finished "
-                    "speaking, so say one short line ('Here's some jazz!').")
+                    "my_favorites for 'something I like'). It plays from Spotify (sound only). Never for anything "
+                    "'on YouTube', a video, a show, a cartoon or a channel ('play Miss Rachel on YouTube'): that is "
+                    "play_youtube. It starts as soon as you have finished speaking, so say one short line ('Here's "
+                    "some jazz!').")
             kinds = list(KINDS + LIBRARY_KINDS)
             kind_help = ("song (one track), artist (their best songs), album, genre (a style or mood), playlist, radio "
                          "(a radio-style mix); their own Spotify: liked_songs, my_playlist (query: its name, e.g. "
@@ -209,7 +210,8 @@ class Music(Skill):
             "kind": {"type": "string", "enum": kinds, "description": kind_help}}
         if spotify:
             props["service"] = {"type": "string", "enum": list(SERVICES),
-                                "description": "only when they said where: 'on YouTube' or 'on Spotify'"}
+                                "description": "spotify when they said 'on Spotify'. Anything 'on YouTube' is not "
+                                               "this tool: call play_youtube"}
         actions = list(ALL_ACTIONS) if spotify else [*ACTIONS, "set_volume"]
         return [
             tool("play_music", play, props, ("query",)),
@@ -229,12 +231,15 @@ class Music(Skill):
                     "relaxing' call play_music (with kind); it plays from the user's Spotify unless they ask for "
                     "YouTube. 'Play my liked songs' / 'play my Discover Weekly' / 'play something I like': kind "
                     "liked_songs / my_playlist / my_favorites. music_control pauses, resumes, skips (next), goes back "
-                    "(previous), stops, shuffles or turns it up or down; whats_playing says what's on. Use "
-                    "play_youtube only when they want to watch a video.")
+                    "(previous), stops, shuffles or turns it up or down; whats_playing says what's on. 'Stop the "
+                    "music', 'close Spotify', 'turn the music off': music_control stop (it stops and goes off the "
+                    "screen). Whenever they say YouTube or video, or name a show, a cartoon or a channel to watch "
+                    "('play Miss Rachel on YouTube', 'put on a YouTube video of ...'): call play_youtube with their "
+                    "words as the query, never play_music, also when that name is playing on Spotify right now.")
         return ("Music: for 'play some jazz', 'play Bohemian Rhapsody', 'put on Taylor Swift' or 'play something "
                 "relaxing' call play_music (with kind); music_control pauses, resumes, skips (next), stops it or "
-                "turns it up or down; whats_playing says what's on. Use play_youtube only when they want to watch a "
-                "video.")
+                "turns it up or down; whats_playing says what's on. A video, a show, a cartoon or a channel to "
+                "watch ('play Miss Rachel', 'put on a video of ...') is play_youtube, never play_music.")
 
     def context_note(self) -> str:
         if self._starting and any(p.startswith(LABEL) for p in takeover.pending(self.ctx)):
@@ -325,6 +330,13 @@ class Music(Skill):
             service = None
         if not query and kind not in LIBRARY_KINDS:
             return err("say what music to play")
+        if service == "youtube" and self._spotify() is not None and kind not in LIBRARY_KINDS and media is not None:
+            # With Spotify for music, "on YouTube" is something to watch. As music it was searched for as "Miss
+            # Rachel best songs mix" and played somebody's live set on the now-playing page, not the children's show
+            # (the owner, 2026-12-10).
+            log.info("music: asked for on YouTube; handed to play_youtube")
+            return ok(f"not started: 'on YouTube' is a video to watch, not music. Call play_youtube now, in this "
+                      f"same turn, with query {query!r}, and say one short line; don't call play_music for it")
         which, why = await self._provider(service, kind)
         if which is None:
             return err(why)

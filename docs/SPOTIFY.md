@@ -2,7 +2,7 @@
 
 LittleBot can play your Spotify. Say "Hey LittleBot, play some jazz" and it plays from Spotify, on its own
 speaker. Once Spotify is set up, it is where music comes from by default. YouTube is still there when you ask
-for it ("play it on YouTube"), and LittleBot uses it when Spotify can't play.
+for it ("play it on YouTube"), and LittleBot uses it when Spotify can't play. With Spotify connected, anything asked for "on YouTube" plays as a video on the screen (a show, a cartoon, a song's video), not as music. "Stop the music" or "close Spotify" stops it and takes the now-playing card off the screen; "pause" leaves the card up.
 
 The robot also shows up as a speaker called **LittleBot** in the Spotify app on your phone or computer, so you
 can send music to it yourself, like to any Spotify Connect speaker.

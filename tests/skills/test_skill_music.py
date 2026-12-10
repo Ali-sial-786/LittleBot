@@ -242,7 +242,8 @@ async def test_offered_only_with_media_and_search():
         ctx.media.allow_search = True
         assert m.available()
         assert [s["name"] for s in SkillHub(ctx, [m]).specs()] == ["play_music", "music_control", "whats_playing"]
-        assert "play_youtube only when they want to watch" in m.prompt_note()
+        assert "to watch ('play Miss Rachel', 'put on a video of ...') is play_youtube, never play_music" \
+            in m.prompt_note()
     finally:
         ctx.db.close()
     off = make_test_context(skills={"music": False})

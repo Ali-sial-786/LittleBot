@@ -95,6 +95,12 @@ WAKE_TOPIC = "audio.wake_word"  # {phrase} published when a wake phrase was hear
 CALL_ENDED_TOPIC = "live.call_ended"  # littlebot/chatgpt/live.py CALL_ENDED: {reason}
 FOLLOW_UP = "follow-up"  # the "phrase" of a chat started by a follow-up (no wake word)
 MODEL_PHRASE = "hey little bot"  # the phrase of a wake by the trained model (wake.oww_mode primary): all it knows
+# While a video plays the trained model wakes LittleBot too, with echo cancelling (the soundtrack is taken out of the
+# microphone), at this score or more, and only when Vosk heard part of a wake phrase as well (someone watching is
+# always in front of the camera, so a face says nothing then). It used to be left to Vosk's whole phrase at
+# wake.video_min_confidence, each word: "when it's on a YouTube video, it doesn't respond to me anymore" (the owner,
+# 2026-12-10). A starting value, not yet measured on the robot: "wake model:" in the log has the scores.
+VIDEO_MODEL_SCORE = 0.6
 # Calls that ended by themselves (live.py end reasons): a follow-up may come. Not "goodbye", "asked to stop",
 # a safety rule or a hand-over to a video: they meant it to end.
 FOLLOW_UP_AFTER = ("time limit reached", "hung up after", "connection lost")
@@ -912,7 +918,7 @@ class WakeWordService(Service):
                 del block
                 self._note_words(result)
                 video = self._video_on()
-                if not video and self._model_woke(inp, heard, rec.sample_rate, rec):
+                if self._model_woke(inp, heard, rec.sample_rate, rec, video=video):
                     return True
                 early = False
                 if not result and not video and self.cfg.early:
@@ -944,7 +950,7 @@ class WakeWordService(Service):
                     if carry is not None:
                         self._carry_on(inp, rec.sample_rate, carry)
                     return True
-                if not video and self._model_woke(inp, heard, rec.sample_rate, rec, sync=True):
+                if self._model_woke(inp, heard, rec.sample_rate, rec, sync=True, video=video):
                     return True  # Vosk missed it, the model didn't (asked before the sentence is forgotten)
                 heard.decided()  # no wake phrase in that sentence: it is forgotten
             return False
@@ -1089,17 +1095,23 @@ class WakeWordService(Service):
         return heard
 
     def _model_woke(self, inp: Any, heard: PreRoll, rate: int, rec: KeywordRecognizer | None = None, *,
-                    sync: bool = False) -> bool:
+                    sync: bool = False, video: bool = False) -> bool:
         """``wake.oww_mode: primary``: the trained model's score went over ``wake.oww_primary_threshold``: the call
         starts as for Vosk's early wake, with what was said from where the phrase ended (Vosk is the backup).
         ``sync``: first let the model score the sound so far (Vosk is about to forget that sentence).
         ``wake.oww_primary_agree``: only with a second opinion (``_second_opinion``)."""
         if getattr(self.cfg, "oww_mode", "off") != "primary" or self._audio_busy or self._stop.is_set():
             return False
+        if video and not self._echo_cancelled():
+            return False  # the soundtrack is in the microphone: Vosk's whole phrase only (_match)
         if sync:
             self._model("score_now", self.cfg.oww_confirm_wait_seconds)
-        agree = (lambda: self._second_opinion(rec)) if getattr(self.cfg, "oww_primary_agree", True) else None
-        hit = self._model("take_wake", agree=agree)
+        if video:  # VIDEO_MODEL_SCORE: surer, and Vosk heard part of the phrase too
+            hit = self._model("take_wake", agree=lambda: self._second_opinion(rec, face=False),
+                              min_score=max(float(self.cfg.oww_primary_threshold), VIDEO_MODEL_SCORE))
+        else:
+            agree = (lambda: self._second_opinion(rec)) if getattr(self.cfg, "oww_primary_agree", True) else None
+            hit = self._model("take_wake", agree=agree)
         if hit is None:
             return False
         ago, _score, wake_id = hit
@@ -1113,7 +1125,7 @@ class WakeWordService(Service):
         if result:
             self._recent_words.append((time.monotonic(), tuple(_heard_words(result)[0])))
 
-    def _second_opinion(self, rec: KeywordRecognizer | None) -> str | None:
+    def _second_opinion(self, rec: KeywordRecognizer | None, *, face: bool = True) -> str | None:
         """What else says a model wake is real: Vosk heard a word of a wake phrase ("little", "lil", "bot"), sure
         of it or not, in its words so far or in the last AGREE_SECONDS; or someone's face is in front of the camera
         (``wake.short_face_seconds``). None: nothing did. On its own the model woke LittleBot about 50 times in a
@@ -1129,7 +1141,7 @@ class WakeWordService(Service):
         heard += [w for t, toks in self._recent_words if now - t <= AGREE_SECONDS for w in toks]
         if words.intersection(heard):
             return "Vosk"
-        if self._face_seen(self.cfg.short_face_seconds):
+        if face and self._face_seen(self.cfg.short_face_seconds):
             return "a face"
         return None
 

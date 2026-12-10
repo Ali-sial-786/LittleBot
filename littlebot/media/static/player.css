@@ -127,13 +127,22 @@ body.music #stage {
   gap: min(9vw, 15vh);
   animation: np-bob 0.9s ease-in-out infinite;
 }
+/* The eyes as the face draws them (littlebot/face/renderer.py, frame.py): a tall oval in the eye colour with a
+   darker rim inside its outline and a soft top-to-bottom shade, a big near-black pupil (0.30 of the width, a little
+   taller than wide) and two white catchlights, the big one up and to the left, the small one down and to the right.
+   They used to be the first face's flat rounded blocks ("the old style eyes", the owner, 2026-12-10). */
 .np-eye {
+  --w: min(11vw, 18vh);
   display: block;
-  width: min(11vw, 18vh);
-  height: min(16vw, 27vh);
-  border-radius: 42% / 36%;
-  background: radial-gradient(ellipse at 34% 28%, #ffffff 0 9%, transparent 10%), var(--np-eye);
-  box-shadow: 0 0 3.5vmin rgba(90, 210, 255, 0.55);
+  width: var(--w);
+  height: calc(var(--w) * 1.15);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle calc(var(--w) * 0.125) at 30% 30%, #ffffff 0 96%, transparent 100%),
+    radial-gradient(circle calc(var(--w) * 0.058) at 69% 65%, #ffffff 0 94%, transparent 100%),
+    radial-gradient(ellipse calc(var(--w) * 0.30) calc(var(--w) * 0.324) at 50% 51%, #091423 0 97%, transparent 100%),
+    linear-gradient(to bottom, #8fe2ff 0%, var(--np-eye) 45%, #37b4ea 100%);
+  box-shadow: inset 0 0 0 calc(var(--w) * 0.042) #2a82b8, 0 0 3.5vmin rgba(90, 210, 255, 0.55);
   transform-origin: 50% 60%;
   animation: np-blink 5.2s ease-in-out infinite;
 }
@@ -209,7 +218,7 @@ body.music.paused .np-eye { transform: scaleY(0.35); animation: none; opacity: 0
 @media (max-width: 600px) {
   body.music #stage { left: calc((100vw - var(--np-player-w)) / 2); }
   .np-eyes { left: 2vw; top: 2vh; width: 36vw; height: calc(100vh - 5vh - var(--np-player-h) - 4vh); gap: 6vw; }
-  .np-eye { width: 9vw; height: min(13vw, 22vh); }
+  .np-eye { --w: min(9vw, 19vh); }
   .np-info { left: 40vw; right: 3vw; top: 2vh; bottom: auto; height: calc(100vh - 5vh - var(--np-player-h) - 4vh);
              justify-content: center; }
   .np-label, .np-bars { display: none; }

@@ -332,6 +332,46 @@ async def test_primary_mode_the_model_alone_doesnt_wake_it(rig, tmp_path, caplog
     assert "wake model: it woke LittleBot (score 0.80, wake.oww_primary_threshold 0.45; agreed: a face)" in caplog.text
 
 
+async def test_primary_mode_the_model_also_wakes_it_while_a_video_plays(rig, tmp_path, caplog, monkeypatch):
+    """ "When it's on a YouTube video, it doesn't respond to me anymore" (the owner, 2026-12-10): during a video
+    only Vosk's whole phrase counted, every word at wake.video_min_confidence. With echo cancelling the trained
+    model wakes it too: at a higher score than usual, and only when Vosk heard part of the phrase (whoever watches
+    is in front of the camera, so a face says nothing)."""
+    from littlebot.audio.service import AudioService
+    from littlebot.core.state import RobotState
+
+    caplog.set_level(logging.INFO, logger="littlebot.wake")
+    echo = {"on": False}
+    monkeypatch.setattr(AudioService, "echo_cancelling", property(lambda self: echo["on"]))
+    r = await _rig_with_model(rig, tmp_path, 0.1, "primary")
+    r.ctx.vision = type("V", (), {"face_seen_within": staticmethod(lambda _s: True)})()  # someone is watching
+    assert r.ctx.state.transition(RobotState.PLAYING_MEDIA, "test video")
+    await asyncio.sleep(0.3)
+    r.rec.partial_text = "hey little"
+    r.scorer.level = 0.9  # no echo cancelling: the soundtrack is in the microphone, the model isn't asked
+    await asyncio.sleep(0.4)
+    assert r.wake.triggers == 0
+    r.scorer.level = 0.1
+    await asyncio.sleep(0.3)
+    r.wake._model("take_wake")  # (what it scored meanwhile is not waiting for the next step)
+    echo["on"] = True
+    r.scorer.level = 0.5  # enough without a video, not with one
+    await until(lambda: "under the 0.60 it needs while a video plays" in caplog.text, what="the low score turned down")
+    assert r.wake.triggers == 0
+    r.scorer.level = 0.1
+    await asyncio.sleep(0.3)
+    r.rec.partial_text = "the wheels on the bus"
+    r.scorer.level = 0.9  # sure, but Vosk heard nothing of a wake phrase (the face doesn't count)
+    await until(lambda: "not waking" in caplog.text.split("under the 0.60")[-1], what="the lone model turned down")
+    assert r.wake.triggers == 0
+    r.scorer.level = 0.1
+    await asyncio.sleep(0.3)
+    r.rec.partial_text = "hey little"
+    r.scorer.level = 0.8
+    await until(lambda: r.wake.triggers == 1, what="the wake word heard over the video")
+    assert "wake model: it woke LittleBot (score 0.80" in caplog.text
+
+
 async def test_primary_mode_a_word_vosk_heard_just_before_agrees(rig, tmp_path):
     r = await _rig_with_model(rig, tmp_path, 0.1, "primary")
     _nobody_in_view(r)

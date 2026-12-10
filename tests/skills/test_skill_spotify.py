@@ -538,6 +538,74 @@ async def test_music_started_while_talking_starts_quietly(ctx, fake: FakeSpotify
     await sp.stop()
 
 
+async def test_a_song_asked_for_by_voice_comes_up_to_full_volume_when_the_chat_ends(ctx, fake: FakeSpotify,
+                                                                                      monkeypatch, tmp_path):
+    """Down for the voice, play, and the chat ends at once: Spotify still said the old volume and "not playing".
+    The old volume looked like someone's own choice, the real level was forgotten, and the music stayed at the quiet
+    level for good ("the music wasn't at full volume like it should be", the owner, 2026-12-10)."""
+    monkeypatch.setattr(spotify_mod, "RESTORE_EVERY_S", 0.02)
+    ctx.config.data_dir = str(tmp_path)
+    fake.stale_volume_reads, fake.slow_start_reads = 3, 1
+    sp = spotify_skill(ctx, fake)
+    await sp.start()
+    ctx.bus.publish("assistant.session", {"active": True})
+    await settle()
+    await sp.play_choice(Choice("artist", "Queen", context_uri="spotify:artist:Queen"), show_card=False)
+    assert volumes(fake)[:1] == ["20"] and sp.status()["ducked"]
+    ctx.bus.publish("assistant.session", {"active": False, "reason": "music started"})
+    await settle()
+    await settle()
+    assert volumes(fake)[-1] == "60" and not sp.status()["ducked"]
+    await sp.stop()
+
+
+async def test_music_left_at_the_quiet_level_comes_back_to_full_unless_they_chose_it(ctx, fake: FakeSpotify,
+                                                                                    tmp_path):
+    ctx.config.data_dir = str(tmp_path)
+    for d in fake.devices:
+        d["volume_percent"] = 20  # where an earlier chat left it
+    sp = spotify_skill(ctx, fake)
+    await sp.start()
+    await sp.play_choice(Choice("artist", "Queen", context_uri="spotify:artist:Queen"), show_card=False)
+    await asyncio.sleep(0.7)
+    await settle()
+    assert volumes(fake)[-1] == "100" and not sp.status()["ducked"]
+    assert await sp.command("set_volume", 20) == (True, "Music volume 20%.")  # their own choice stays
+    sp._device_at = None
+    await sp.play_choice(Choice("artist", "Queen", context_uri="spotify:artist:Queen"), show_card=False)
+    await asyncio.sleep(0.7)
+    await settle()
+    assert volumes(fake)[-1] == "20" and not sp.status()["ducked"]
+    await sp.stop()
+
+
+class _Screens:
+    def __init__(self, kind: str) -> None:
+        self.current: Any = type("C", (), {"kind": kind})()
+        self.closed: list[str] = []
+
+    def close(self, reason: str = "closed") -> bool:
+        self.closed.append(reason)
+        self.current = None
+        return True
+
+
+async def test_stop_also_takes_the_music_off_the_screen(ctx, fake: FakeSpotify):
+    """ "Close Spotify" paused it and said "Spotify is closed", with the now-playing card still up (the owner,
+    2026-12-10). Pause leaves the card; another card on the screen is never closed."""
+    sp = spotify_skill(ctx, fake)
+    fake.playing_on(DEVICE)
+    ctx.screens = _Screens("music")
+    assert await sp.control("pause") == "Paused." and ctx.screens.closed == []
+    assert await sp.control("stop") == "Stopped, and the music is off the screen."  # paused already: off it goes
+    assert ctx.screens.closed == ["music stopped"] and fake.player["is_playing"] is False
+    assert await sp.control("resume") == "Playing again."
+    ctx.screens = _Screens("weather")
+    assert await sp.control("stop") == "Stopped, and the music is off the screen."
+    assert ctx.screens.closed == [] and fake.player["is_playing"] is False
+    await sp.stop()
+
+
 async def test_stop_all_and_a_video_pause_it(ctx, fake: FakeSpotify):
     sp = spotify_skill(ctx, fake)
     await sp.start()

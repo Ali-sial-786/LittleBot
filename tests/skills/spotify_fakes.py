@@ -80,6 +80,12 @@ class FakeSpotify:
         self.expire_next: bool = False  # the next API call answers 401 once
         self.fail: dict[str, tuple[int, dict[str, Any]]] = {}  # "PUT /me/player/play" -> (status, body), once
         self.premium = True
+        # Spotify behind itself: this many GET /me/player after a volume change still say the old volume, and
+        # this many after a song was started still say it isn't playing
+        self.stale_volume_reads = 0
+        self.slow_start_reads = 0
+        self._old_volume: int | None = None
+        self._stale_left = self._slow_left = 0
 
     # ------------------------------------------------------------ helpers for tests
     def transport(self) -> httpx.MockTransport:
@@ -154,7 +160,16 @@ class FakeSpotify:
         if method == "GET" and path == "/me/player/devices":
             return httpx.Response(200, json={"devices": self.devices})
         if method == "GET" and path == "/me/player":
-            return httpx.Response(204) if self.player is None else httpx.Response(200, json=self.player)
+            if self.player is None:
+                return httpx.Response(204)
+            seen = self.player
+            if self._stale_left > 0 and self._old_volume is not None:  # Spotify still says the volume from before
+                self._stale_left -= 1
+                seen = {**seen, "device": {**seen["device"], "volume_percent": self._old_volume}}
+            if self._slow_left > 0:  # ... and that the song asked for a moment ago isn't playing yet
+                self._slow_left -= 1
+                seen = {**seen, "is_playing": False}
+            return httpx.Response(200, json=seen)
         if method == "GET" and path == "/search":
             for word, answer in self.search.items():
                 if word.lower() in query.get("q", "").lower():
@@ -175,6 +190,7 @@ class FakeSpotify:
         if method == "PUT" and path == "/me/player/play":
             if dev_id and dev is None:
                 return httpx.Response(404, json={"error": {"status": 404, "message": "Device not found"}})
+            self._slow_left = self.slow_start_reads
             if dev is not None:
                 t = QUEEN[0]
                 if body and body.get("uris"):
@@ -199,6 +215,7 @@ class FakeSpotify:
             self.player["progress_ms"] = 0
             return httpx.Response(204)
         if method == "PUT" and path == "/me/player/volume":
+            self._old_volume, self._stale_left = self.player["device"].get("volume_percent"), self.stale_volume_reads
             self.player["device"]["volume_percent"] = int(query["volume_percent"])
             for d in self.devices:
                 if d["id"] == self.player["device"]["id"]:

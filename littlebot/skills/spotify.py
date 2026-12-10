@@ -91,6 +91,10 @@ STATE_TTL_S = 4.0  # now_playing() reuses what it last heard this long
 PLAYING_TRUST_S = 20 * 60.0  # playing() trusts what it last heard this long
 POLL_S = 30.0  # while Spotify plays on LittleBot: check now and then (it ended, paused from a phone)
 WAKE_GRACE_S = 20.0  # a wake word with no voice session after it this long: the volume comes back
+VOLUME_SETTLE_S = 5.0  # Spotify may report the old volume this long after it was changed
+FULL_VOLUME = 100  # the receiver's own volume when nothing says otherwise (LittleBot's volume sets how loud it is)
+RESTORE_TRIES = 8  # after a chat: bringing the volume back is tried this often ...
+RESTORE_EVERY_S = 1.0  # ... this far apart (then the poll goes on trying, every POLL_S)
 VOLUME_STEP = 10
 SEARCH_LIMIT = 8  # Spotify's search takes at most 10 now ("Invalid limit" for 20, 2026-10-31)
 LIBRARY_LIMIT = 50
@@ -303,6 +307,7 @@ class Spotify(Skill):
         self._voice = False  # someone is talking to LittleBot (wake word .. session end)
         self._session_seen = False
         self._duck_kept: int | None = None  # (_duck_from, below)
+        self._volume_asked_at: float | None = None  # when LittleBot last changed the receiver's volume (_restore)
         self._duck_to: int | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subs: list[Any] = []
@@ -778,6 +783,12 @@ class Spotify(Skill):
             self._duck_to = vol
             self._duck_from = left
             log.info("spotify: the music was left turned down (%d%%); back to %d%%", vol, left)
+        elif vol is not None and self._duck_kept is None and abs(vol - duck) <= 2 and self._chosen_volume() != vol:
+            # At exactly the level it is turned down to for the voice, with nothing kept to bring it back and nobody
+            # having asked for that level: an earlier chat left it there (_restore's stale reading). Full again.
+            self._duck_to = vol
+            self._duck_from = FULL_VOLUME
+            log.info("spotify: the music was left at the quiet level (%d%%); back to %d%%", vol, FULL_VOLUME)
         quiet = self._voice and vol is not None and vol > duck
         if quiet:  # a voice session is on: start quietly, and come back up when it ends
             if self._duck_from is None:
@@ -871,16 +882,23 @@ class Spotify(Skill):
                 await self._restore()
             return True, "Playing again."
         if not here:
+            if a == "stop" and self._close_card():
+                return True, "The music is off the screen."
             if st and st.get("playing"):
                 return False, f"Spotify is playing on {st.get('device_name') or 'another device'}, not on me."
             return False, "Spotify isn't playing on me right now."
         params = {"device_id": dev_id} if dev_id else None
         if a in ("pause", "stop"):
-            if not (st and st.get("playing")):
-                return True, "It's paused."
-            await self.api.call("PUT", "/me/player/pause", params=params)
-            self._set_state(playing=False)
-            return True, "Paused." if a == "pause" else "Stopped."
+            was_playing = bool(st and st.get("playing"))
+            if was_playing:
+                await self.api.call("PUT", "/me/player/pause", params=params)
+                self._set_state(playing=False)
+            if a == "stop":
+                # "Close Spotify" paused it and said "Spotify is closed" with the now-playing card still up, paused
+                # (the owner, 2026-12-10): stopping also takes the music off the screen.
+                self._close_card()
+                return True, "Stopped, and the music is off the screen."
+            return True, "Paused." if was_playing else "It's paused."
         if a == "next":
             await self.api.call("POST", "/me/player/next", params=params)
             self._set_state(playing=True, progress_ms=0)
@@ -909,9 +927,22 @@ class Spotify(Skill):
         self._duck_from = self._duck_to = None
         await self.api.call("PUT", "/me/player/volume", params={"volume_percent": new, **(params or {})})
         self._set_state(volume=new)
+        self._chose_volume(new)
         if a == "volume_up" and new == base == 100:
             return True, "That's as loud as it goes."
         return True, f"Music volume {new}%."
+
+    def _close_card(self) -> bool:
+        """Take the now-playing card off the screen, when it is the one showing (the face comes back)."""
+        screens = getattr(self.ctx, "screens", None)
+        card = getattr(screens, "current", None)
+        if card is None or getattr(card, "kind", "") != "music":
+            return False
+        try:
+            return bool(screens.close("music stopped"))
+        except Exception:  # noqa: BLE001 - the music stopped all the same
+            log.debug("spotify: closing the music card failed", exc_info=True)
+            return False
 
     # ------------------------------------------------------------ ducking
     @property
@@ -957,6 +988,24 @@ class Spotify(Skill):
             return None
         return max(0, min(100, back))
 
+    def _volume_file(self) -> Path:
+        return Path(self.ctx.config.data_path) / "spotify_volume.json"
+
+    def _chose_volume(self, percent: int) -> None:
+        """They asked LittleBot for this music volume: it is theirs, also when it is the quiet level."""
+        try:
+            f = self._volume_file()
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"chosen": int(percent)}), encoding="utf-8")
+        except OSError:
+            log.debug("spotify: the chosen volume wasn't saved", exc_info=True)
+
+    def _chosen_volume(self) -> int | None:
+        try:
+            return int(json.loads(self._volume_file().read_text(encoding="utf-8"))["chosen"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
     def _duck_level(self) -> int:
         try:
             return max(0, min(100, int(getattr(self.cfg, "spotify_duck_percent", 20))))
@@ -967,6 +1016,7 @@ class Spotify(Skill):
         try:
             await self.api.call("PUT", "/me/player/volume",
                                 params={"volume_percent": int(percent), **({"device_id": dev_id} if dev_id else {})})
+            self._volume_asked_at = self._clock()
             return True
         except SpotifyError as e:
             log.info("spotify: volume change failed (%s)", e.kind)
@@ -1008,7 +1058,13 @@ class Spotify(Skill):
             return False
         if not st.get("playing"):
             return False  # paused meanwhile: it comes back when the music carries on
-        if isinstance(st.get("volume"), int) and self._duck_to is not None and abs(st["volume"] - self._duck_to) > 2:
+        # Spotify goes on reporting the volume from before for a moment after it was changed: read straight after
+        # the music was turned down (a song asked for by voice: down, play, the chat ends at once), the old level
+        # looked like "someone changed it", the real level was forgotten and the music stayed at the quiet level
+        # for good ("the music wasn't at full volume like it should be", the owner, 2026-12-10).
+        settled = self._volume_asked_at is None or self._clock() - self._volume_asked_at >= VOLUME_SETTLE_S
+        if settled and isinstance(st.get("volume"), int) and self._duck_to is not None \
+                and abs(st["volume"] - self._duck_to) > 2:
             self._duck_from = self._duck_to = None  # someone changed it meanwhile (the phone): their choice wins
             return False
         back = self._duck_from
@@ -1034,7 +1090,17 @@ class Spotify(Skill):
             self._wake_timer.cancel()
             self._wake_timer = None
         if self._duck_from is not None:
-            self._later(self._restore())
+            self._later(self._restore_until_back())
+
+    async def _restore_until_back(self) -> None:
+        """The volume back after the chat, tried again for a while: a song started a moment ago still reads as not
+        playing, and the volume then stayed down until the next look, up to POLL_S later."""
+        for _ in range(RESTORE_TRIES):
+            if self._duck_from is None or self._voice:
+                return
+            if await self._restore():
+                return
+            await asyncio.sleep(RESTORE_EVERY_S)
 
     def _on_wake(self, _event: Any) -> None:
         self._voice_on(session=False)

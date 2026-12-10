@@ -147,7 +147,8 @@ TOOLS: tuple[_Tool, ...] = (
     _Tool("search_youtube", "Search YouTube for videos. Returns video ids, titles, channels and lengths.",
           _obj({"query": {**_STR, "description": "what to look for, e.g. 'baby shark song'"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, ("query",))),
-    _Tool("play_youtube", "Play a YouTube video on LittleBot's screen: give video_id (from search_youtube or "
+    _Tool("play_youtube", "Play a YouTube video on LittleBot's screen (a show, a cartoon, a channel, a song's "
+          "video: whatever they ask for 'on YouTube' or as a video): give video_id (from search_youtube or "
           "list_approved_videos, e.g. 'approved:3') or just a query and the best match plays. It starts once you "
           "have finished speaking.",
           _obj({"video_id": {**_STR, "description": "11-character YouTube id, or approved:<n>"},

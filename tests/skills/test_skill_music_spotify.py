@@ -103,16 +103,22 @@ async def test_the_fallback_never_ends_a_voice_chat_for_spotify(ctx, fake, monke
     assert fake.calls("PUT", "/me/player/play") and ended == []
 
 
-async def test_youtube_when_asked_or_when_the_receiver_isnt_there(ctx, fake):
+async def test_on_youtube_is_a_video_and_youtube_music_only_when_the_receiver_isnt_there(ctx, fake):
+    """ "Play Miss Rachel on YouTube" was searched for as music ("Miss Rachel best songs mix") and played somebody's
+    live set on the now-playing page, not the children's show (the owner, 2026-12-10): with Spotify for music,
+    "on YouTube" is something to watch, and the brain is sent to play_youtube with their words."""
     m = music(ctx)
-    out = await m.run("play_music", {"query": "Bohemian Rhapsody", "kind": "song", "service": "youtube"})
-    assert out.startswith("ok: 'Bohemian Rhapsody' by Queen - Topic starts playing as soon as")  # the YouTube words
-    assert ctx.media.searches[-1][0] == "Bohemian Rhapsody official audio"
-    takeover.claim(ctx)
+    out = await m.run("play_music", {"query": "Miss Rachel", "kind": "artist", "service": "youtube"})
+    assert out.startswith("ok: not started") and "play_youtube" in out and "'Miss Rachel'" in out
+    assert ctx.media.searches == [] and takeover.claim(ctx) == []  # nothing searched for as music, nothing queued
+    note = m.prompt_note()
+    assert "Whenever they say YouTube or video" in note and "never play_music" in note
+    assert "'close Spotify'" in note and "music_control stop" in note
     fake.devices = [dict(PHONE)]  # the receiver isn't running
     ctx.skills.get("spotify")._device_at = None
     out = await m.run("play_music", {"query": "Bohemian Rhapsody", "kind": "song"})
-    assert "on Spotify" not in out and len(ctx.media.searches) == 2
+    assert out.startswith("ok: 'Bohemian Rhapsody' by Queen - Topic starts playing as soon as")  # the YouTube words
+    assert "on Spotify" not in out and ctx.media.searches[-1][0] == "Bohemian Rhapsody official audio"
     takeover.claim(ctx)
     # explicitly on Spotify: it says why it can't at once, not "playing now" and a "sorry" after it (the robot,
     # 2026-10-31)
@@ -209,7 +215,8 @@ async def test_music_control_and_whats_playing_follow_spotify(ctx, fake):
 async def test_youtube_music_playing_is_what_control_steers(ctx, fake):
     m = music(ctx)
     ctx.media.results = list(SONGS)
-    await m.run("play_music", {"query": "Bohemian Rhapsody", "service": "youtube"})
+    ctx.settings.set("music.provider", "youtube")  # (music from YouTube: the owner's setting)
+    await m.run("play_music", {"query": "Bohemian Rhapsody"})
     for c in takeover.claim(ctx):
         await c.run()
     assert await m.run("music_control", {"action": "pause"}) == "ok: paused the music"
@@ -223,7 +230,8 @@ async def test_youtube_music_playing_is_what_control_steers(ctx, fake):
 async def test_spotify_starting_stops_youtube(ctx, fake):
     m = music(ctx)
     ctx.media.results = list(MIXES)
-    await m.run("play_music", {"query": "jazz", "service": "youtube"})
+    ctx.settings.set("music.provider", "youtube")
+    await m.run("play_music", {"query": "jazz"})
     for c in takeover.claim(ctx):
         await c.run()
     assert ctx.media.state == "playing"

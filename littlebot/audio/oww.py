@@ -301,7 +301,8 @@ class WakeModelCheck:
             return self._best(target - span, target)
 
     def take_wake(self, fresh_seconds: float = PRIMARY_FRESH_SECONDS, *,
-                  agree: Callable[[], str | None] | None = None) -> tuple[int, float, int] | None:
+                  agree: Callable[[], str | None] | None = None,
+                  min_score: float | None = None) -> tuple[int, float, int] | None:
         """``primary``: the model's own wake since the last call, as (samples ago, score, the wake's id for
         ``outcome``), or None. One per stretch over ``wake_threshold``; an old one (``fresh_seconds``) is dropped.
         ``agree`` (``wake.oww_primary_agree``): asked once the wake is taken, it names what else says it is real
@@ -321,6 +322,12 @@ class WakeModelCheck:
         wid = int(self._wall() * 1000)
         rec: dict[str, Any] = {"t": _iso(self._wall()), "kind": "model_wake", "id": wid,
                                "model_score": round(hit[1], 3), "mode": self.mode}
+        if min_score is not None and hit[1] < min_score:  # (while a video plays: surer than usual)
+            self.counts["model_blocked"] += 1
+            log.info("wake model: score %.2f, under the %.2f it needs while a video plays: not waking", hit[1],
+                     min_score)
+            self._write({**rec, "blocked": True})
+            return None
         second = agree() if agree is not None else None
         if agree is not None and second is None:
             self.counts["model_blocked"] += 1
