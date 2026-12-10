@@ -330,6 +330,7 @@ class AssistantService(Service):
                           half_duplex=live_cfg.live_half_duplex, echo_tail_s=live_cfg.live_echo_tail_ms / 1000,
                           voice_level=live_cfg.live_voice_level, barge_in=barge)
         audio.stop_words_only = self.cfg.interrupt == "stop_word"
+        audio.listen_through = self.cfg.interrupt == "words"
         return audio
 
     def tts(self) -> Any:

@@ -1391,3 +1391,82 @@ async def test_stop_words_only_without_the_recogniser_is_the_usual_barge_in(call
         assert await c.talk_over(0.6) is not None and c.events == ["interrupted"]
     finally:
         audio.close()
+
+
+# --------------------------------------------------------------------------- it talks on until their words come
+async def test_listening_through_it_talks_on_until_their_words_come_then_stops(call, caplog):
+    # "I also want to ... interrupt it when it's clear that I'm talking to it. It's just a background sound that
+    # I don't want it to [pause for] ... I should be able to just interject and say, can you show me the hourly
+    # forecast?" (the robot's owner, 2026-12-10)
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    audio.listen_through = True
+    try:
+        await c.warm_up()
+        cut = await c.talk_over(0.8)
+        assert cut is not None and audio.voice_held and audio.speaking  # listening, and still talking
+        assert c.events == [] and audio.barge_ins == 0
+        assert all(p.any() for p in c.played[-10:])  # no fade, no pause
+        assert any(s.any() for s in c.sent[-10:])  # what they say goes to speech-to-text meanwhile
+        assert "live voice: barge-in listening: by=speech" in caplog.text
+        audio.barge_in_heard("can you show me", False)
+        assert c.events == ["interrupted", "heard"] and audio.barge_ins == 1 and not audio.speaking
+        for _ in range(8):
+            await c.tick()
+        assert all(not p.any() for p in c.played[-3:])  # quiet now: the rest of that answer is dropped
+    finally:
+        audio.close()
+
+
+async def test_listening_through_a_sound_with_no_words_never_pauses_it(call, caplog):
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    audio.listen_through = True
+    try:
+        await c.warm_up()
+        assert await c.talk_over(0.6) is not None
+        start = len(c.played)
+        for _ in range(int(2.5 / FRAME_S)):  # the far-off voice stopped; speech-to-text made no words of it
+            await c.tick()
+        assert not audio.interrupted and audio.speaking and c.events == ["carried_on"]
+        assert audio.false_alarms == 0 and audio.barge_ins == 0
+        assert all(p.any() for p in c.played[start:])  # it talked the whole time
+        assert not c.sent[-1].any()  # and the gate is shut again
+        assert "not words for it" in caplog.text
+    finally:
+        audio.close()
+
+
+async def test_listening_through_a_stop_word_still_stops_it_at_once(call):
+    audio, c = call()
+    words = FakeStopWords()
+    audio.setup_barge_in(on_change=lambda what, info: c.events.append(what), stop_words=words)
+    audio.listen_through = True
+    try:
+        await c.warm_up()
+        await short_word(c, words)
+        assert c.events == ["interrupted", "stop_word"] and not audio.speaking
+        c.events.clear()
+        audio.drop_voice()
+        for _ in range(SPEECH_START + 5):
+            await c.tick()
+        await c.talk_over(0.5)  # listening to them, the voice still playing...
+        assert audio.voice_held and audio.speaking
+        words.hit = ("stop talking", c.clock.t)  # ... and then they say it
+        for _ in range(3):
+            await c.tick()
+        assert c.events == ["stop_word"]
+    finally:
+        audio.close()
+
+
+async def test_listening_through_only_yeah_said_over_it_changes_nothing(call):
+    audio, c = call()
+    audio.listen_through = True
+    try:
+        await c.warm_up()
+        await c.talk_over(0.5)
+        assert audio.barge_in_heard("yeah", True, aside=True) == "aside"
+        assert not audio.interrupted and audio.speaking and c.events == ["carried_on"] and audio.false_alarms == 0
+    finally:
+        audio.close()

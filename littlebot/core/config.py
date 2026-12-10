@@ -521,10 +521,11 @@ class AssistantConfig(_Section):
     history_turns: int = Field(default=12, ge=0, le=60)  # earlier exchanges sent with each question
     history_minutes: float = Field(default=15.0, ge=0.0, le=240.0)  # kept in memory (RAM only) between sessions
     barge_in: bool = True  # talk over LittleBot to interrupt it (needs echo cancelling, as GPT-Live's)
-    # What interrupts an answer. "stop_word": only "stop", "wait", "hold on", "be quiet" ... (heard on the robot
-    # itself); any other sound, a far-off voice or the TV, is ignored and it talks on. "talk": anyone talking
-    # over it pauses it to listen, as well as the stop words.
-    interrupt: Literal["stop_word", "talk"] = "stop_word"
+    # What interrupts an answer. "words": it talks on while it listens to whoever talks over it, and stops once
+    # speech-to-text has their words ("can you show me the hourly forecast?"); a sound that isn't words to it, a
+    # far-off voice or a noise, never pauses it. "talk": any voice over it pauses it at once to listen (and it
+    # resumes on a false alarm). "stop_word": only "stop", "wait", "hold on" ... The stop words work in all three.
+    interrupt: Literal["words", "stop_word", "talk"] = "words"
     thinking_sound: bool = True  # a soft sound while a slow tool runs
     earcon: bool = True  # a short sound when the wake word is heard (skipped when they keep talking)
     expressions: bool = True  # the brain's [happy] / [curious] tags drive the face sentence by sentence

@@ -180,6 +180,10 @@ DROP_MAX_S = 15.0  # never drop the voice longer than this
 # LiveAudio's barge-in states: watching (the gate as usual), held (they cut in: the voice waits, they are heard),
 # dropping (ChatGPT heard their words: the rest of the turn they cut into is dropped, they are heard).
 _WATCH, _HELD, _DROPPING = "watch", "held", "dropping"
+# assistant.interrupt: words. The voice talks on while speech-to-text listens to a sound over it: for at least
+# SOFT_LISTEN_S, and while the sound goes on up to SOFT_LISTEN_MAX_S; then, with no words, it stops listening.
+SOFT_LISTEN_S = 1.5
+SOFT_LISTEN_MAX_S = 8.0
 
 
 # ---------------------------------------------------------------------------------------------- barge-in
@@ -644,6 +648,11 @@ class LiveAudio:
         # or the TV, no longer pauses it to listen. Without the stop words' recogniser it has no effect.
         self.stop_words_only = False
         self.sounds_talked_through = 0
+        # The voice talks on while speech-to-text listens to whoever talked over it, and stops only once their
+        # words come (assistant.interrupt: words): a sound that isn't words to it, a far-off voice or the TV,
+        # never pauses it. A stop word still stops it at once.
+        self.listen_through = False
+        self._soft = False  # held that way now: listening, the voice still playing
         self._detector: BargeInDetector | None = None
         self._bstate = _WATCH
         self._ring: collections.deque[np.ndarray] = collections.deque(maxlen=int(PREROLL_MAX_S / FRAME_S))
@@ -895,7 +904,7 @@ class LiveAudio:
     @property
     def speaking(self) -> bool:
         """The model's voice is audible now (or was within the echo tail); never while someone cut in."""
-        return self._bstate == _WATCH and self._now() - self._last_loud < self.echo_tail_s
+        return (self._bstate == _WATCH or self._soft) and self._now() - self._last_loud < self.echo_tail_s
 
     @property
     def mic_open(self) -> bool:
@@ -1058,7 +1067,12 @@ class LiveAudio:
             if self._watch.frames and now - self._last_loud >= WATCH_LOG_QUIET_S:
                 self._say_watch()
             return self._send(out)
-        det.step(out, 0.0, now, voice_on=False)  # they cut in: are they still talking?
+        if self._soft and now - self._last_loud < self.echo_tail_s:
+            # the voice is still playing (listen_through): its echo is in the microphone, so "still talking" is
+            # louder than that, and the room's own noise isn't learned from it
+            det.step(out, self._echo_ref(now), now, voice_on=True)
+        else:
+            det.step(out, 0.0, now, voice_on=False)  # they cut in: are they still talking?
         if det.level >= det.threshold:
             self._user_loud_at = now
         if self._bstate == _HELD:
@@ -1388,13 +1402,24 @@ class LiveAudio:
         self._await_final = True
         self._user_final = False
         self._user_loud_at = now
-        self._queue_cap_s = max(MAX_QUEUED_S, HOLD_MAX_S)
-        self._hold = True
-        self._mouths.clear()
-        self._mouth = (0.0, "closed")
+        # listen_through: it talks on while speech-to-text hears them out (_confirm stops it when words come)
+        soft = self._soft = self.listen_through and self._stop_said is None
+        if not soft:
+            self._queue_cap_s = max(MAX_QUEUED_S, HOLD_MAX_S)
+            self._hold = True
+            self._mouths.clear()
+            self._mouth = (0.0, "closed")
         frames = min(len(self._ring), math.ceil((now - onset + PREROLL_LEAD_S) / FRAME_S))
         self._sendq = collections.deque(list(self._ring)[-frames:])
         self._send_pause = 0
+        if soft:
+            self.sounds_talked_through += 1
+            if run is not None and det is not None:
+                log.info("live voice: barge-in listening: by=%s speech_ms=%d loud=%d pitch_hz=%d peak=%.3f "
+                         "threshold=%.3f (the voice talks on until their words come)",
+                         "raised_voice" if run.raised else "speech", int((now - onset) * 1000), run.loud,
+                         round(BargeInDetector.pitch_of(run)), run.peak, run.threshold)
+            return
         self.barge_ins += 1
         self._watch.taken += 1
         self._mark_cut("cut-in", onset)
@@ -1428,6 +1453,11 @@ class LiveAudio:
         sooner when it went quiet the moment the voice did (ECHO_HOLD_S: its own echo, not a person)."""
         held = now - self._barge_at
         still = now - self._user_loud_at < STILL_TALKING_S
+        if self._soft:  # the voice never stopped: nothing to give back, only to stop listening
+            turn = held < HELD_TURN_MAX_S and self._turn_is_open()
+            if not turn and held >= SOFT_LISTEN_S and (not still or held >= SOFT_LISTEN_MAX_S):
+                self._carry_on(f"no words in {held:.1f} s of listening")
+            return
         if held < HELD_TURN_MAX_S and self._turn_is_open():
             # Speech-to-text is in the middle of their turn: its words come when the turn ends, a moment after they
             # stop. The hold used to give up 0.3 s after they stopped, just before the words: "it quiets but doesn't
@@ -1451,6 +1481,7 @@ class LiveAudio:
         """A false alarm: let the held voice play on and shut the gate again."""
         if self._bstate != _HELD:
             return
+        soft, self._soft = self._soft, False
         self._bstate, self._barge_run, self._await_final = _WATCH, None, False
         self._hold = False
         if self._out_queued > 0:
@@ -1458,9 +1489,13 @@ class LiveAudio:
         self._sendq.clear()
         if self._detector is not None:
             self._detector.reset_run()
+        self._cut = None
+        if soft:
+            log.info("live voice: not words for it (%s): it talked on without a pause", reason)
+            self._notify("carried_on", {"reason": reason})
+            return
         self.false_alarms += 1
         self._watch.false_alarms += 1
-        self._cut = None
         log.info("live voice: false alarm (%s), the voice carried on", reason)
         self._notify("carried_on", {"reason": reason})
 
@@ -1490,6 +1525,14 @@ class LiveAudio:
 
     def _confirm(self) -> None:
         now = self._now()
+        if self._soft:  # it was still talking: this is the moment it stops for them
+            self._soft = False
+            self.barge_ins += 1
+            self._watch.taken += 1
+            self._mark_cut("cut-in", self._barge_run.onset if self._barge_run is not None else None)
+            self._mouths.clear()
+            self._mouth = (0.0, "closed")
+            self._notify("interrupted", {"speech_s": round(now - self._barge_at, 2), "pitch_hz": 0, "voice": None})
         self._bstate, self._drop_at = _DROPPING, now
         with self._lock:
             self._out.clear()
@@ -1510,6 +1553,7 @@ class LiveAudio:
             self._out_queued = 0
         self._hold = False
         self._queue_cap_s = MAX_QUEUED_S
+        self._soft = False
         if self._bstate != _WATCH:
             self._bstate, self._barge_run, self._await_final = _WATCH, None, False
             self._sendq.clear()

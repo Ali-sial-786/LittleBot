@@ -72,9 +72,11 @@ wins over both). After an ssh change restart: `systemctl --user restart littlebo
    `[curious]` ...), and a card goes up when seeing helps (the forecast, a recipe, a list, a timer).
 3. It keeps listening for **8 seconds** (`assistant.follow_up_seconds`; 12 s when it asked you something): ask the
    next question without the wake word. Then it goes back to waiting for "Hey LittleBot".
-4. Say "stop" to quiet it at once, or "wait" / "hold on" to quiet it and have it listen. Other sounds over its
-   voice (a far-off voice, the TV) don't pause it: `assistant.interrupt` is `stop_word`. For the older way, where
-   anyone talking over it pauses it to listen (echo cancelling must be on), set it to `talk`:
+4. Talk over it to interrupt ("can you show me the hourly forecast?"). It talks on while it listens to you and
+   stops once speech-to-text has your words, so a sound that isn't words to it (a far-off voice, a noise) never
+   pauses it: `assistant.interrupt` is `words` (echo cancelling must be on). "Stop" quiets it at once; "wait" /
+   "hold on" quiets it and it listens. The other two settings: `talk` (any voice over it pauses it at once, and it
+   resumes after a false alarm) and `stop_word` (only the stop words interrupt). To change it:
    `ssh alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/set_config.py assistant.interrupt talk && systemctl --user restart littlebot"`
    Telling it to stop in any words ("stop talking", "shh", "end the call", "that's all", "can you be quiet")
    ends the conversation **without a word**; "wait" / "hold on" only pauses it and it listens. Words said while
