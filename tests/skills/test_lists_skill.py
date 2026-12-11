@@ -177,3 +177,21 @@ async def test_a_list_named_by_its_items_is_the_list_they_are_on(ls: Lists) -> N
     ls.ctx.screens.shown.clear()
     out = await run(ls, "read_list", list="milk eggs")
     assert "Shopping list, 3 items" in out and ls.ctx.screens.shown == [{"card": "lists", "list": "shopping"}]
+
+
+async def test_a_lists_name_with_a_word_more_is_that_list(ls: Lists) -> None:
+    """The robot, 2026-12-11: "there's nothing on the shopping items list, but there is a shopping list"."""
+    await run(ls, "add_to_list", items=["milk", "eggs"])
+    await run(ls, "add_to_list", items=["socks"], list="packing")
+    for said in ("shopping items", "shopping item", "shopping time", "the shopping stuff", "grocery items"):
+        assert ls.which(said) == "shopping", said
+    assert ls.which("packing stuff") == "packing" and ls.which("todo items") == "to-do"
+    out = await run(ls, "read_list", list="shopping items")
+    assert "Shopping list, 2 items: milk, eggs" in out
+    assert "took milk off the Shopping list" in await run(ls, "remove_from_list", items=["milk"], list="shopping items")
+    assert "cleared the Shopping list" in await run(ls, "clear_list", list="shopping items")
+    # adding still makes a list of the name given
+    await run(ls, "add_to_list", items=["tent"], list="camping")
+    assert items(ls, "camping") == ["tent"]
+    await run(ls, "add_to_list", items=["bread"], list="shopping items")
+    assert items(ls, "shopping") == ["bread"] and "shopping items" not in dict(ls.names())

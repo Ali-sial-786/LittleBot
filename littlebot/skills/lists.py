@@ -211,6 +211,9 @@ class Lists(Skill):
             return key
         parts = [p for p in re.split(r"\s*(?:,|&|\band\b)\s*", key) if p.strip()]
         words = [w for p in parts for w in p.split()]
+        like = self._named_like(key, have)
+        if like:
+            return like
         for candidates in (parts, words):  # "olive oil, eggs" as said, then word by word ("milk eggs")
             for k in have:
                 if candidates and all(self.find(k, c) for c in candidates):
@@ -218,6 +221,17 @@ class Lists(Skill):
         if words and all(looks_grocery(w) for w in words):
             return SHOPPING
         return key
+
+    @staticmethod
+    def _named_like(key: str, have: list[str]) -> str:
+        """The list whose own name is in ``key`` with a word more ("shopping items", "shopping time" misheard,
+        "packing stuff"), or "". It read out an empty "Shopping items list" beside the real shopping list (the
+        robot, 2026-12-11)."""
+        words = re.split(r"[\s,&]+", key)
+        for k in dict.fromkeys([SHOPPING, TODO, *have]):
+            if all(w in words for w in k.split()) or (k == TODO and "todo" in words):
+                return k
+        return SHOPPING if any(w in ("grocery", "groceries") for w in words) else ""
 
     def tick_off(self, name: str, item_id: int) -> str | None:
         """Take one item off (a tap on the card). The item's words, or None if it was already gone."""
@@ -364,6 +378,9 @@ class Lists(Skill):
         key = list_key(raw_list) if raw_list else guess_list(items)
         if not key:
             return err("that list name is empty")
+        have = [k for k, _ in self.names()]
+        if key not in have:  # "the shopping items list" is the shopping list, not a new one
+            key = self._named_like(key, have) or key
         if key not in dict(self.names()) and len(self.names()) >= MAX_LISTS:
             return err(f"there are already {MAX_LISTS} lists; clear one first")
         added, already = self.add(key, items)
@@ -385,7 +402,7 @@ class Lists(Skill):
         items = _as_items(raw_items)[:MAX_PER_CALL]
         if not items:
             return err("give the items to take off")
-        keys = [list_key(raw_list)] if raw_list else [k for k, _ in self.names()]
+        keys = [self.which(raw_list)] if raw_list else [k for k, _ in self.names()]
         if raw_list and not keys[0]:
             return err("that list name is empty")
         removed: list[tuple[str, str]] = []
@@ -441,7 +458,7 @@ class Lists(Skill):
                   + more)
 
     async def _clear(self, raw_list: str | None) -> str:
-        key = list_key(raw_list)
+        key = self.which(raw_list)
         if not key:
             return err("say which list to clear")
         rows = self.items(key)
