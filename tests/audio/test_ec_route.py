@@ -194,3 +194,54 @@ def test_the_command_line_keeps_the_device_names(monkeypatch, capsys):
     assert "--fix" in out
     assert ec_route.main(["--fix"]) == 0
     assert pw.links == _right()
+
+
+# ------------------------------------------------------------------ the copy for the microphone's own chip
+def _both() -> set[tuple[str, str]]:
+    return _right() | {("littlebot_ec_playback:output_FL", f"{MIC_OUT}:playback_FL"),
+                       ("littlebot_ec_playback:output_FR", f"{MIC_OUT}:playback_FR")}
+
+
+def test_with_the_copy_the_canceller_also_plays_on_the_microphones_own_output(tmp_path, caplog, monkeypatch):
+    monkeypatch.setattr(ec_route, "_full_volume", lambda sink: None)
+    monkeypatch.setattr(ec_route, "_copy_to_mic", True)
+    pw = FakePW(_right())
+    with caplog.at_level(logging.WARNING, logger="littlebot.audio.devices"):
+        route = ec_route.ensure(pw, _drop_in(tmp_path))
+    assert route is not None and route.ok and route.mic_out == MIC_OUT
+    assert pw.links == _both()  # the speaker's links stay; the copy is added
+    assert sorted(pw.changes()) == sorted([["littlebot_ec_playback:output_FL", f"{MIC_OUT}:playback_FL"],
+                                           ["littlebot_ec_playback:output_FR", f"{MIC_OUT}:playback_FR"]])
+    assert "the copy for the microphone's own chip" in caplog.text
+    assert ec_route.ensure(pw, _drop_in(tmp_path)).ok and len(pw.changes()) == 2  # right already: nothing more
+
+
+def test_with_the_copy_the_speaker_is_still_put_right(tmp_path, monkeypatch):
+    monkeypatch.setattr(ec_route, "_full_volume", lambda sink: None)
+    monkeypatch.setattr(ec_route, "_copy_to_mic", True)
+    pw = FakePW(_wrong())  # only on the microphone's socket: nobody hears it
+    route = ec_route.ensure(pw, _drop_in(tmp_path))
+    assert route is not None and route.ok and pw.links == _both()
+
+
+def test_switching_the_copy_off_takes_its_links_away(tmp_path, monkeypatch):
+    monkeypatch.setattr(ec_route, "_copy_to_mic", False)
+    pw = FakePW(_both())
+    route = ec_route.ensure(pw, _drop_in(tmp_path))
+    assert route is not None and route.ok and pw.links == _right()
+
+
+def test_the_copy_with_a_microphone_that_has_no_output(tmp_path, caplog, monkeypatch):
+    monkeypatch.setattr(ec_route, "_copy_to_mic", True)
+    pw = FakePW(_right(), sinks=(SPK, HDMI))
+    with caplog.at_level(logging.WARNING, logger="littlebot.audio.devices"):
+        route = ec_route.ensure(pw, _drop_in(tmp_path))
+    assert route is not None and route.ok and pw.changes() == [] and route.mic_out == ""
+    assert "no sound output of its own" in caplog.text
+
+
+def test_the_copy_is_set_from_the_audio_config():
+    ec_route.set_copy_to_mic(True)
+    assert ec_route.copy_to_mic()
+    ec_route.set_copy_to_mic(False)
+    assert not ec_route.copy_to_mic()

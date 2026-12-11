@@ -206,6 +206,12 @@ class BargeInSettings:
     # Only a voice near the robot talks over it: a sound whose loudest moment stays under this (RMS) never does,
     # however long it goes on (a far-off voice, the TV in the next room). 0: any sound over the threshold may.
     near_level: float = 0.0
+    # With a voice being answered, a raised voice interrupts only at that voice's pitch (the fix of 2026-12-11).
+    # False: at any grown-up's pitch, as before it (for comparing the two on the robot).
+    raised_at_their_pitch: bool = True
+    # A sound over the voice is compared with what the speaker has just played (``sound_match``): at this match
+    # or more it is LittleBot's own voice and doesn't interrupt. 0: only measured, for the log (match=...).
+    own_match: float = 0.0
 
     @classmethod
     def from_config(cls, cfg: Any) -> BargeInSettings:
@@ -216,6 +222,72 @@ class BargeInSettings:
                    min_level=float(getattr(cfg, "live_barge_in_min_level", d.min_level)),
                    max_pitch_hz=float(getattr(cfg, "live_barge_in_max_pitch_hz", d.max_pitch_hz)),
                    false_alarm_s=float(getattr(cfg, "live_barge_in_false_alarm_ms", d.false_alarm_s * 1000)) / 1000)
+
+
+# Comparing a sound over the voice with what the speaker played (BargeInSettings.own_match): both as pictures of
+# which tones are strong when (a spectrogram, MATCH_LO_HZ to MATCH_HI_HZ, a column every MATCH_HOP_S, each column's
+# own loudness taken out). Its own voice coming back has the tones of what was played a moment before, in the
+# same order, even clipped (clipping adds overtones, it doesn't move the ones there); someone talking doesn't.
+LIMIT_BLOCK_S = 0.01
+LIMIT_RELEASE_S = 0.12
+LIMIT_VOICED = 0.004  # a block at least this loud (RMS) is the voice, not the pause between words
+LIMIT_LEARN, LIMIT_LEARN_FAST = 0.005, 0.15  # how fast the usual loudness follows (per voiced block)
+MATCH_WIN_S = 0.032
+MATCH_HOP_S = 0.01
+MATCH_LO_HZ, MATCH_HI_HZ = 150.0, 3600.0
+MATCH_MIN_S = 0.25  # of microphone compared at least (shorter says nothing)
+MATCH_MAX_S = 0.7
+MATCH_BACK_S = 1.9  # of the speaker's sound it may be found in (its echo is up to a second late)
+MATCH_FLOOR_DB = -80.0
+MATCH_LOUD_DB = 20.0
+MATCH_SMOOTH_HZ = 400.0  # a column's broad shape: its level averaged over this much around each tone
+
+
+def _tone_picture(x: np.ndarray, rate: float) -> tuple[np.ndarray, np.ndarray]:
+    """((columns, tones), columns): each tone's level every MATCH_HOP_S without the column's broad shape, and how
+    loud each column is in dB."""
+    win, hop = max(16, int(MATCH_WIN_S * rate)), max(1, int(MATCH_HOP_S * rate))
+    n = (len(x) - win) // hop + 1
+    freqs = np.fft.rfftfreq(win, 1.0 / rate)
+    sel = (freqs >= MATCH_LO_HZ) & (freqs <= MATCH_HI_HZ)
+    if n <= 0 or not sel.any():
+        return np.zeros((0, int(sel.sum()))), np.zeros(0)
+    idx = np.arange(win)[None, :] + hop * np.arange(n)[:, None]
+    spec = np.abs(np.fft.rfft(x[idx] * np.hanning(win)[None, :], axis=1))[:, sel] ** 2 / win
+    db = np.maximum(10.0 * np.log10(spec + 1e-14), MATCH_FLOOR_DB)
+    # each column without its broad shape (which every voice shares): what is left is where its tones are
+    k = max(3, int(MATCH_SMOOTH_HZ / (rate / win)) | 1)
+    pad = np.pad(db, ((0, 0), (k // 2, k // 2)), mode="edge")
+    smooth = np.apply_along_axis(lambda row: np.convolve(row, np.ones(k) / k, mode="valid"), 1, pad)
+    return db - smooth, 10.0 * np.log10(spec.sum(axis=1) + 1e-14)
+
+
+def sound_match(mic: np.ndarray, played: np.ndarray, rate: float) -> tuple[float, float]:
+    """How alike ``mic`` (the end of a sound over the voice) is to some stretch of ``played`` (what the speaker
+    played until now), both mono at ``rate``: (-1..1, how long before now that stretch ended, in seconds). The
+    microphone's picture is laid over the speaker's at every delay; the best fit is the match. (0.0, 0.0) when
+    there is too little of either."""
+    m, loud = _tone_picture(np.asarray(mic, dtype=np.float64), rate)
+    p, _ = _tone_picture(np.asarray(played, dtype=np.float64), rate)
+    t = len(m)
+    if t < int(MATCH_MIN_S / MATCH_HOP_S) - 3 or len(p) < t:
+        return 0.0, 0.0
+    quiet = np.abs(p).sum(axis=1) < 1e-9  # the speaker played nothing then: no picture to fit
+    # the sound itself counts, not the quiet before it: columns within MATCH_LOUD_DB of the loudest, the rest less
+    w = np.clip((loud - (loud.max() - MATCH_LOUD_DB)) / MATCH_LOUD_DB, 0.0, 1.0) ** 2
+    mw = m * w[:, None]
+    mn = np.sqrt((mw * m).sum())
+    if mn < 1e-9:
+        return 0.0, 0.0
+    lags = len(p) - t + 1
+    windows = np.lib.stride_tricks.sliding_window_view(p, t, axis=0)  # (lags, tones, t)
+    num = np.einsum("lft,tf->l", windows, mw)
+    pn = np.sqrt(np.einsum("lft,lft,t->l", windows, windows, w))
+    score = np.where(pn > 1e-9, num / np.maximum(pn * mn, 1e-12), 0.0)
+    silent = np.convolve(quiet.astype(float), np.ones(t), mode="valid") > t / 2  # mostly silence there
+    score[silent] = 0.0
+    best = int(np.argmax(score))
+    return float(score[best]), float((lags - 1 - best) * MATCH_HOP_S)
 
 
 def estimate_pitch(x: np.ndarray, rate: int, lo: float = ADULT_MIN_HZ - 5, hi: float = PITCH_MAX_HZ) -> tuple[float, float]:
@@ -268,6 +340,7 @@ class _Run:
     voice: str | None = None  # their name, from voice recognition
     asked: bool = False
     raised: bool = False  # it interrupted as a raised voice (RAISED_*), not by its length and pitch
+    match: tuple[float, int] = (0.0, 0)  # (sound_match with what the speaker played, its delay in ms), for the log
     no_raise: bool = False  # at LittleBot's own pitch: only its length and pitch can interrupt now (not_raised)
     track: list[tuple[int, float]] = dataclasses.field(default_factory=list)  # (frame number, pitch), voiced frames
     own_voice: bool = False  # it followed the pitch the speaker played (OWN_*): LittleBot's own voice coming back
@@ -434,7 +507,8 @@ class BargeInDetector:
         # back past the echo canceller at 0.5 to 0.9 on its loud syllables, far over anything the speaker was asked
         # to play: three answers in a row were cut that way at 254, 264 and 417 Hz, none of it at the owner's pitch
         # (in_band=0; the robot, 2026-12-11). The owner's own cut-ins as a raised voice read at 130 and 170 Hz.
-        if loud and not run.no_raise and (self.floor_band is None or theirs) and self._raised(run):
+        at_their_pitch = self.floor_band is None or theirs or not self.s.raised_at_their_pitch
+        if loud and not run.no_raise and at_their_pitch and self._raised(run):
             run.raised = True
             self.fired, self.run = run, None
             return True
@@ -503,9 +577,10 @@ class BargeInDetector:
             return
         log.info("live voice: barge-in not taken: why=%s speech_ms=%d loud=%d in_band=%d above=%d pitch_hz=%d "
                  "peak=%.3f threshold=%.3f echo_ref=%.3f coupling=%.3f floor=%.3f measured_ms=%d own=%d own_of=%d "
-                 "own_lag_ms=%d", why,
+                 "own_lag_ms=%d match=%.2f match_lag_ms=%d", why,
                  int(speech * 1000), run.loud, run.adult, run.child, round(self.pitch_of(run)), run.peak,
-                 run.threshold, run.echo_ref, self.coupling, self.floor or 0.0, int(self.voice_s * 1000), *run.own)
+                 run.threshold, run.echo_ref, self.coupling, self.floor or 0.0, int(self.voice_s * 1000), *run.own,
+                 *run.match)
 
     def _room_floor(self, level: float, voice_on: bool) -> None:
         """The room's noise is at least the quietest it has been in the last ROOM_S (while the voice is quiet).
@@ -682,6 +757,11 @@ class LiveAudio:
         # words come (assistant.interrupt: words): a sound that isn't words to it, a far-off voice or the TV,
         # never pauses it. A stop word still stops it at once.
         self.listen_through = False
+        # assistant.voice_peak_ratio: the voice's loud syllables kept under this many times its usual loudness
+        # (VoiceLimiter). 0: as it comes.
+        self.voice_peak_ratio = 0.0
+        self._limiter: VoiceLimiter | None = None
+        self.setup_note = ""  # which of the echo fixes are on (scripts/echo_lab.py), said in the log's watch line
         self._soft = False  # held that way now: listening, the voice still playing
         self._detector: BargeInDetector | None = None
         self._bstate = _WATCH
@@ -1075,8 +1155,12 @@ class LiveAudio:
                 det.floor_band = self._floor_band_now()
                 fired = det.step(out, self._echo_ref(now), now, voice_on=True, guard=guard)
                 if fired and det.fired is not None:
+                    like_played = self._own_sound(det.fired, now)  # always measured, for the log
                     if self._own_voice(det.fired, now):
                         det.not_theirs(det.fired)  # its own voice coming back: nobody is talking
+                        fired = False
+                    elif like_played:
+                        det.not_theirs(det.fired)  # the sound of what the speaker has just played
                         fired = False
                     elif self._raised_at_own_pitch(det.fired, now):
                         det.not_raised(det.fired)
@@ -1152,11 +1236,22 @@ class LiveAudio:
         n = float(max(1, w.frames - w.guard))  # (the levels are of the frames that could have cut in)
         log.info("live voice: barge-in watch: voice_s=%.1f guard_s=%.1f measured_s=%.1f coupling=%.3f floor=%.3f "
                  "threshold_avg=%.3f threshold_max=%.3f mic_avg=%.3f mic_peak=%.3f clipped_pct=%.1f over_ms=%d "
-                 "taken=%d false_alarms=%d stop_heard=%d stop_taken=%d not_taken=%s", w.frames * FRAME_S,
+                 "taken=%d false_alarms=%d stop_heard=%d stop_taken=%d not_taken=%s limited_pct=%d limit_lowest=%.2f "
+                 "setup=%s", w.frames * FRAME_S,
                  w.guard * FRAME_S, det.voice_s, det.coupling, det.floor or 0.0, w.threshold / n, w.threshold_max,
                  w.level / n, w.peak, 100.0 * w.clipped / w.frames, int(w.over * FRAME_S * 1000), w.taken,
                  w.false_alarms, w.stop_heard, w.stop_taken,
-                 ",".join(f"{k}:{v}" for k, v in sorted(new.items())) or "-")
+                 ",".join(f"{k}:{v}" for k, v in sorted(new.items())) or "-", *self._limit_stats(),
+                 self.setup_note or "-")
+
+    def _limit_stats(self) -> tuple[int, float]:
+        """(the share of the voice's blocks the limiter turned down, the lowest gain it used) since the last line."""
+        lim = self._limiter
+        if lim is None or not lim.blocks:
+            return 0, 1.0
+        out = (round(100.0 * lim.limited / lim.blocks), lim.lowest)
+        lim.limited, lim.blocks, lim.lowest = 0, 0, 1.0
+        return out
 
     def _mark_cut(self, why: str, first_sound: float | None = None) -> None:
         """The voice is being cut now: remember when, so ``_say_quiet`` can say how soon the speaker was quiet."""
@@ -1265,6 +1360,45 @@ class LiveAudio:
             if voicing >= VOICED_R and f0 > 0:
                 f0s.append(f0)
         return float(np.median(f0s)) if f0s else 0.0
+
+    def _own_sound(self, run: _Run, now: float) -> bool:
+        """Does this run sound like what the speaker has just played (``sound_match``)? The match is left in
+        ``run.match`` for the log; it decides only with ``BargeInSettings.own_match`` over 0."""
+        try:
+            frames = list(self._ring)
+            chunks = list(self._played_low)  # appended by PortAudio's thread; copying a deque holds the GIL
+            if not frames or not chunks:
+                return False
+            want = min(MATCH_MAX_S, max(MATCH_MIN_S, now - run.onset + 0.1))
+            n = max(1, min(len(frames), math.ceil(want / FRAME_S)))
+            mic = np.concatenate(frames[-n:]).astype(np.float32)
+            if frames[-1].dtype == np.int16:
+                mic = mic / 32768.0
+            dec = RATE // PITCH_RATE
+            mic = mic[:len(mic) // dec * dec].reshape(-1, dec).mean(axis=1)
+            rate = chunks[-1][2]
+            need, have, parts = int(MATCH_BACK_S * rate), 0, []
+            for _, c, r in reversed(chunks):
+                if r != rate or have >= need:
+                    break
+                parts.append(c)
+                have += len(c)
+            if abs(rate - PITCH_RATE) > 1 or not parts:
+                return False
+            match, lag = sound_match(mic, np.concatenate(parts[::-1]), float(rate))
+        except Exception:  # noqa: BLE001 - a measure for the log must never break the microphone
+            log.debug("sound match failed", exc_info=True)
+            return False
+        run.match = (round(match, 2), int(lag * 1000))
+        need_match = self.barge.own_match
+        if need_match <= 0 or match < need_match:
+            return False
+        run.own_voice = True
+        log.info("live voice: barge-in not taken: why=own_sound by=%s speech_ms=%d loud=%d pitch_hz=%d peak=%.3f "
+                 "match=%.2f match_lag_ms=%d needed=%.2f", "raised_voice" if run.raised else "speech",
+                 int((now - run.onset) * 1000), run.loud, round(BargeInDetector.pitch_of(run)), run.peak, match,
+                 int(lag * 1000), need_match)
+        return True
 
     def _raised_at_own_pitch(self, run: _Run, now: float) -> bool:
         """A run taken as a raised voice that sounds at the pitch LittleBot's own voice has just had
@@ -1477,11 +1611,11 @@ class LiveAudio:
         if run is not None and det is not None:  # in numbers (never the sound): what cut in, and what it had to reach
             log.info("live voice: barge-in taken: by=%s speech_ms=%d loud=%d in_band=%d above=%d pitch_hz=%d "
                      "peak=%.3f threshold=%.3f echo_ref=%.3f coupling=%.3f floor=%.3f queued_ms=%d own=%d own_of=%d "
-                     "own_lag_ms=%d",
+                     "own_lag_ms=%d match=%.2f match_lag_ms=%d",
                      "stop_word" if stop is not None else "raised_voice" if run.raised else "speech",
                      int((now - onset) * 1000), run.loud, run.adult,
                      run.child, round(pitch), run.peak, run.threshold, run.echo_ref, det.coupling, det.floor or 0.0,
-                     int(self.queued_s * 1000), *run.own)
+                     int(self.queued_s * 1000), *run.own, *run.match)
         if stop is not None:
             log.info("live voice: interrupted: they said '%s' (recognised in %d ms, %.2f sure; %.1f s of speech, pitch "
                      "%d Hz, the voice's own %d Hz%s)", stop[0], stop[1], stop[2], now - onset, round(pitch),
@@ -1661,6 +1795,7 @@ class LiveAudio:
             pcm = f.to_ndarray().reshape(-1).astype(np.float32) / 32768.0
             if self._bstate == _DROPPING and self._dropping(pcm):
                 continue
+            pcm = self._limit(pcm)
             with self._lock:
                 self._out.append(pcm)
                 self._out_queued += len(pcm)
@@ -1669,6 +1804,15 @@ class LiveAudio:
                 while self._out_queued > self._queue_cap_s * self.out_rate and len(self._out) > 1:
                     self._out_queued -= len(self._out.popleft())
         self._frame_at = self._now()
+
+    def _limit(self, pcm: np.ndarray) -> np.ndarray:
+        ratio = float(self.voice_peak_ratio or 0.0)
+        if ratio <= 0:
+            return pcm
+        lim = self._limiter
+        if lim is None or lim.ratio != ratio or lim.rate != float(self.out_rate):
+            lim = self._limiter = VoiceLimiter(ratio, float(self.out_rate))
+        return lim.process(pcm)
 
     def play_pcm(self, samples: np.ndarray, rate: int = RATE) -> None:
         """Queue float32 mono speech (-1..1) at ``rate``: the assistant's text-to-speech (littlebot/assistant), the
@@ -1683,6 +1827,7 @@ class LiveAudio:
             pcm = self._pcm_resampler[1].process(pcm)
         if self._bstate == _DROPPING and self._dropping(pcm):
             return
+        pcm = self._limit(pcm)
         self.frames_out += 1
         with self._lock:
             self._out.append(pcm)
@@ -1810,6 +1955,52 @@ class LiveAudio:
 
 
 THINKING_GAIN = 0.3  # of full scale: a hint, quieter than the voice
+
+
+class VoiceLimiter:
+    """Keeps the voice's loud syllables down (``assistant.voice_peak_ratio``): no LIMIT_BLOCK_S of it is louder
+    than ``ratio`` times its own usual loudness. On the robot its loudest syllables came back past the echo
+    canceller at 0.5 to 0.9 with the microphone clipping (2026-12-11); evened out, there is less to leak. The gain
+    comes down within a block and back up over LIMIT_RELEASE_S; the usual loudness is learned from the voice
+    itself, so the speaker volume and the choice of voice don't matter."""
+
+    def __init__(self, ratio: float, rate: float) -> None:
+        self.ratio, self.rate = float(ratio), float(rate)
+        self.block = max(8, int(LIMIT_BLOCK_S * rate))
+        self.usual = 0.0  # the voice's usual loudness (RMS of its voiced blocks)
+        self.gain = 1.0
+        self.limited = 0  # blocks turned down, and all blocks with sound, for the log
+        self.blocks = 0
+        self.lowest = 1.0
+        self.heard = 0  # blocks with sound since it began (the usual loudness is learned fast from the first)
+
+    def process(self, pcm: np.ndarray) -> np.ndarray:
+        if self.ratio <= 0 or not len(pcm):
+            return pcm
+        out = np.array(pcm, dtype=np.float32, copy=True)
+        up = self.block / max(1.0, LIMIT_RELEASE_S * self.rate)  # how much of the way back up, per block
+        for i in range(0, len(out), self.block):
+            seg = out[i:i + self.block]
+            rms = float(np.sqrt(np.mean(seg * seg)))
+            if rms >= LIMIT_VOICED:
+                self.blocks += 1
+                self.heard += 1
+                learn = LIMIT_LEARN_FAST if self.heard < 20 else LIMIT_LEARN
+                # (a loud syllable counts as no louder than the ceiling: it must not teach it that loud is usual)
+                heard = rms if self.heard < 20 else min(rms, max(1.0, self.ratio) * self.usual)
+                self.usual = rms if self.usual <= 0 else self.usual + learn * (heard - self.usual)
+            want = 1.0
+            ceiling = self.ratio * self.usual
+            if self.usual > 0 and rms > ceiling:
+                want = ceiling / rms
+            before = self.gain
+            self.gain = want if want < self.gain else min(want, self.gain + up * (1.0 - self.gain) + 1e-3)
+            if self.gain < 0.999:
+                seg *= np.linspace(before, self.gain, len(seg), dtype=np.float32)
+                if rms >= LIMIT_VOICED:
+                    self.limited += 1
+                    self.lowest = min(self.lowest, self.gain)
+        return out
 
 
 @functools.lru_cache(maxsize=2)

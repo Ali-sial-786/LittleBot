@@ -183,6 +183,7 @@ class AudioService(Service):
         self._bus = ctx.bus
         self._clock = ctx.clock
         self.reconnect_seconds = 5.0
+        ec_route.set_copy_to_mic(bool(getattr(self.cfg, "reference_to_mic", False)))
         dev.set_echo_cancel(getattr(self.cfg, "echo_cancel", "auto"))  # PipeWire's echo-cancelled devices: auto | on | off
 
         # --- volume / rate / gain (parent settings, clamped) ---

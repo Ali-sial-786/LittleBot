@@ -328,12 +328,26 @@ class AssistantService(Service):
             barge = BargeInSettings(mode="off")
         else:
             barge.near_level = float(self.cfg.interrupt_near_level)
+            barge.raised_at_their_pitch = bool(self.cfg.interrupt_raised_at_their_pitch)
+            barge.own_match = float(self.cfg.interrupt_own_match)
         audio = LiveAudio(mic=a.microphone.device, speaker=a.speaker.device, volume=volume, mic_gain=gain,
                           half_duplex=live_cfg.live_half_duplex, echo_tail_s=live_cfg.live_echo_tail_ms / 1000,
                           voice_level=live_cfg.live_voice_level, barge_in=barge)
         audio.stop_words_only = self.cfg.interrupt == "stop_word"
         audio.listen_through = self.cfg.interrupt == "words"
+        audio.voice_peak_ratio = float(self.cfg.voice_peak_ratio)
+        audio.setup_note = self.setup_note()
         return audio
+
+    def setup_note(self) -> str:
+        """Which of the echo fixes are on, in a few words for the log (scripts/echo_lab.py reads it back)."""
+        from littlebot.audio import ec_route  # noqa: PLC0415
+
+        c = self.cfg
+        gain = self.ctx.settings.get("audio.input_gain", self.ctx.config.audio.microphone.input_gain)
+        return (f"interrupt:{c.interrupt},near:{c.interrupt_near_level:g},raised_pitch:"
+                f"{'on' if c.interrupt_raised_at_their_pitch else 'off'},match:{c.interrupt_own_match:g},"
+                f"limit:{c.voice_peak_ratio:g},copy:{'on' if ec_route.copy_to_mic() else 'off'},gain:{gain}")
 
     def tts(self) -> Any:
         if self._tts is None:

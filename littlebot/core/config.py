@@ -185,6 +185,10 @@ class AudioConfig(_Section):
     # PipeWire's echo-cancelled microphone + speaker (scripts/setup_echo_cancel.sh): auto = use them when both
     # exist (with device: null), on = the same but warn when they're missing, off = always the USB devices.
     echo_cancel: Literal["auto", "on", "off"] = "auto"
+    # Also send everything the echo canceller plays to the microphone board's own sound output (nothing is plugged
+    # into it), so the ReSpeaker Lite's chip has what is being played to cancel against. An experiment: see
+    # scripts/echo_lab.py and docs/ECHO_LAB.md.
+    reference_to_mic: bool = False
     post_speech_mute_seconds: float = 0.4  # keep mic muted briefly after speaking
     store_recordings: bool = False  # never store audio unless explicitly enabled
 
@@ -530,6 +534,15 @@ class AssistantConfig(_Section):
     # next room, quieter than this at the microphone, never pauses it. The owner talking to it from the same
     # room measured 0.17 to 0.45; raise it if far sounds still pause it, lower it if you have to speak up. 0: off.
     interrupt_near_level: float = Field(default=0.1, ge=0.0, le=0.9)
+    # With a voice being answered, a very loud short sound ("STOP!") interrupts only at that voice's pitch (the fix
+    # of 2026-12-11: LittleBot's own voice cut three answers at 254 to 417 Hz). false: at any grown-up's pitch.
+    interrupt_raised_at_their_pitch: bool = True
+    # A sound over the voice is compared with what the speaker has just played: at this match (0..1) or more it is
+    # LittleBot's own voice and doesn't interrupt. 0: only measured (match=... in the log), nothing decided by it.
+    interrupt_own_match: float = Field(default=0.0, ge=0.0, le=1.0)
+    # The voice's loud syllables are kept under this many times its usual loudness (1.5: evened out, a little
+    # flatter), so less of it gets past the echo canceller. 0: as it comes.
+    voice_peak_ratio: float = Field(default=0.0, ge=0.0, le=6.0)
     thinking_sound: bool = True  # a soft sound while a slow tool runs
     earcon: bool = True  # a short sound when the wake word is heard (skipped when they keep talking)
     expressions: bool = True  # the brain's [happy] / [curious] tags drive the face sentence by sentence

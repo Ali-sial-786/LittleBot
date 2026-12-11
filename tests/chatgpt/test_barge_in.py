@@ -1559,3 +1559,134 @@ def test_the_near_level_comes_from_the_assistants_config():
         assert audio.barge.near_level == 0.1 and not audio.listen_through and not audio.stop_words_only
     finally:
         ctx.db.close()
+
+
+# --------------------------------------------------------------------------- compared with what the speaker played
+def _to_8k(x: np.ndarray) -> np.ndarray:
+    n = len(x) // 6 * 6
+    return x[:n].reshape(-1, 6).mean(axis=1)
+
+
+def test_sound_match_knows_what_the_speaker_played_from_another_voice():
+    from littlebot.chatgpt.live_audio import sound_match
+
+    played = _to_8k(melodic(1.9, 0.25, seed=11))
+    n, late = int(0.4 * 8000), int(0.43 * 8000)
+    own = played[len(played) - late - n:len(played) - late] * 2.5
+    match, lag = sound_match(own, played, 8000.0)
+    assert match > 0.9 and abs(lag - 0.43) <= 0.02  # itself, 0.43 s late
+    assert sound_match(np.clip(own * 3, -0.9, 0.9), played, 8000.0)[0] > 0.7  # ... even clipped hard
+    owner = _to_8k(voiced(130, 1.0, 0.3, seed=5))[2000:2000 + n]
+    assert sound_match(owner, played, 8000.0)[0] < 0.3  # someone talking at 130 Hz
+    assert abs(sound_match(0.2 * np.random.default_rng(1).standard_normal(n), played, 8000.0)[0]) < 0.3  # a noise
+    assert sound_match(own[:800], played, 8000.0) == (0.0, 0.0)  # a tenth of a second says nothing
+    assert sound_match(own, np.zeros(len(played)), 8000.0)[0] == 0.0  # the speaker was silent
+
+
+async def test_a_sound_that_matches_what_was_played_does_not_interrupt(call, caplog, monkeypatch):
+    """assistant.interrupt_own_match: with the two older checks out of the way, its own voice coming back loud
+    is known by its sound; someone at 130 Hz still cuts in."""
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    monkeypatch.setattr(LiveAudio, "_own_voice", lambda self, run, now: False)
+    monkeypatch.setattr(LiveAudio, "_raised_at_own_pitch", lambda self, run, now: False)
+    audio, c = call(own_match=0.7)
+    _speaks_melodically(c)
+    try:
+        await c.warm_up()
+        for _ in range(40):
+            await c.tick()
+        await _own_voice_back(c, 20)
+        for _ in range(15):
+            await c.tick()
+        assert not audio.interrupted and c.events == []
+        line = next(n for n in _numbers(caplog, "not taken") if n["why"] == "own_sound")
+        assert float(line["match"]) >= 0.7 and 300 <= int(line["match_lag_ms"]) <= 500
+        cut = await c.talk_over(0.6, 130.0)
+        assert cut is not None and c.events == ["interrupted"]
+        taken = _numbers(caplog, "taken")[-1]
+        assert float(taken["match"]) < 0.7  # measured for them too: that is what the threshold is tuned from
+    finally:
+        audio.close()
+
+
+async def test_the_match_is_only_measured_until_it_is_switched_on(call, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    monkeypatch.setattr(LiveAudio, "_own_voice", lambda self, run, now: False)
+    monkeypatch.setattr(LiveAudio, "_raised_at_own_pitch", lambda self, run, now: False)
+    audio, c = call()  # own_match 0
+    _speaks_melodically(c)
+    try:
+        await c.warm_up()
+        for _ in range(40):
+            await c.tick()
+        await _own_voice_back(c, 20)
+        assert audio.interrupted  # as before: nothing decided by it
+        assert float(_numbers(caplog, "taken")[-1]["match"]) >= 0.7  # ... but the log has the number
+    finally:
+        audio.close()
+
+
+def test_a_shout_at_any_pitch_again_with_the_last_fix_switched_off():
+    dad_band = (130 / 1.4, 130 * 1.4)
+    own = ECHO + NOISE + at(voiced(254, 0.24, 0.8, seed=8, syll=0.5))
+    assert first_fire(own, prepare=_with_floor(dad_band)) is None
+    assert first_fire(own, BargeInSettings(raised_at_their_pitch=False), prepare=_with_floor(dad_band)) is not None
+
+
+# --------------------------------------------------------------------------- the voice's loud syllables kept down
+def _blocks(x: np.ndarray, n: int = 480) -> np.ndarray:
+    m = len(x) // n
+    return np.sqrt(np.mean(x[:m * n].reshape(m, n) ** 2, axis=1))
+
+
+def test_the_limiter_keeps_loud_syllables_near_the_voices_usual_loudness():
+    from littlebot.chatgpt.live_audio import VoiceLimiter
+
+    rate = 48000
+    t = np.arange(rate * 4) / rate
+    voice = (0.1 * np.sin(2 * np.pi * 240 * t)).astype(np.float32)
+    loud = slice(int(2.0 * rate), int(2.3 * rate))
+    voice[loud] *= 5.0  # one syllable five times as loud
+    lim = VoiceLimiter(1.5, rate)
+    out = np.concatenate([lim.process(voice[i:i + 960]) for i in range(0, len(voice), 960)])
+    before, after = _blocks(voice), _blocks(out)
+    usual = float(np.median(before))
+    assert before.max() > 4.5 * usual and after[205:228].max() < 1.8 * usual  # the loud syllable is held down
+    assert abs(after[150] - before[150]) < 1e-4 and abs(after[300] - before[300]) < 0.1 * usual  # the rest as it was
+    assert lim.limited > 0 and lim.lowest < 0.4 and len(out) == len(voice)
+    quiet = np.zeros(4800, dtype=np.float32)
+    assert VoiceLimiter(1.5, rate).process(quiet) is not None and VoiceLimiter(0.0, rate).process(voice) is voice
+
+
+async def test_the_voice_is_limited_only_when_asked(call):
+    audio, c = call()
+    try:
+        x = (0.3 * np.sin(2 * np.pi * 240 * np.arange(4800) / 48000)).astype(np.float32)
+        assert audio._limit(x) is x
+        audio.voice_peak_ratio = 1.5
+        assert audio._limit(x) is not x and audio._limiter is not None
+    finally:
+        audio.close()
+
+
+def test_the_new_switches_come_from_the_config():
+    from littlebot.assistant.service import AssistantService
+    from littlebot.testing import make_test_context
+
+    ctx = make_test_context(assistant={"interrupt_own_match": 0.7, "voice_peak_ratio": 1.5,
+                                       "interrupt_raised_at_their_pitch": False})
+    try:
+        audio = AssistantService(ctx)._default_audio()
+        assert audio.barge.own_match == 0.7 and audio.voice_peak_ratio == 1.5
+        assert audio.barge.raised_at_their_pitch is False
+        assert "match:0.7" in audio.setup_note and "limit:1.5" in audio.setup_note and "copy:off" in audio.setup_note
+        assert "raised_pitch:off" in audio.setup_note and " " not in audio.setup_note
+    finally:
+        ctx.db.close()
+    ctx = make_test_context()
+    try:
+        c = ctx.config
+        assert (c.assistant.interrupt_own_match, c.assistant.voice_peak_ratio, c.audio.reference_to_mic) == (0, 0, False)
+        assert c.assistant.interrupt_raised_at_their_pitch is True
+    finally:
+        ctx.db.close()
