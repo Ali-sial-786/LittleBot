@@ -255,6 +255,8 @@ class ListCard(Card):
             return 1 <= n <= self.pages and self._turn(n - 1)
         if action == "list" and self.skill is not None:
             key = list_key(args.get("name") or args.get("list"))
+            which = getattr(self.skill, "which", None)
+            key = (which(key) or key) if key and callable(which) else key
             if not key:
                 return False
             self.list_name, self.title, self.page, self.ticking = key, title(key), 0, {}
@@ -354,6 +356,12 @@ async def build(spec: dict[str, Any], ctx: Any, host: CardHost) -> ListCard | No
     skill = _skill(ctx)
     key = list_key(spec.get("list"))
     if skill is not None:
+        which = getattr(skill, "which", None)
+        if key and callable(which):  # the AI named the items, not a list ("milk eggs"): the list they are on
+            try:
+                key = which(key) or key
+            except Exception:  # noqa: BLE001
+                log.debug("lists card: which list failed", exc_info=True)
         if not key:
             try:
                 have = [k for k, _ in skill.names()]
@@ -369,8 +377,9 @@ register(CardType(
     kind="lists",
     description="One of the family's lists (shopping, to-do, packing ...) with tick boxes: 'show me the shopping "
                 "list'. The items come from the robot's own lists.",
-    fields={"list": {"type": "string", "description": "Which list: 'shopping', 'to-do' or its name. Optional "
-                                                      "(the shopping list)."}},
+    fields={"list": {"type": "string", "description": "Which list, by the list's own name: 'shopping', 'to-do', "
+                                                      "'packing'. Never the items on it. Optional (the shopping "
+                                                      "list)."}},
     build=build,
     required=(),
     actions={"next": "the next page", "prev": "the page before", "page": "a page: {\"n\": 2}",

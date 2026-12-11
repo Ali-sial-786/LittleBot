@@ -162,3 +162,18 @@ def test_names_and_items() -> None:
     assert guess_list(["call the bank", "email the school"]) == "to-do"
     assert guess_list(["a 2 kg bag of rice"]) == "shopping" and guess_list(["water the plants"]) == "to-do"
     assert guess_list(["sparkling water"]) == "shopping" and guess_list(["something odd"]) == "to-do"
+
+
+async def test_a_list_named_by_its_items_is_the_list_they_are_on(ls: Lists) -> None:
+    """The robot, 2026-12-10: after "add milk and eggs" the screen showed an empty "Milk eggs list"."""
+    await run(ls, "add_to_list", items=["milk", "eggs", "olive oil"])
+    await run(ls, "add_to_list", items=["call the bank"])
+    await run(ls, "add_to_list", items=["socks"], list="packing")
+    assert ls.which("milk eggs") == ls.which("Milk, eggs list") == ls.which("eggs and milk") == "shopping"
+    assert ls.which("olive oil, eggs") == "shopping" and ls.which("socks") == "packing"
+    assert ls.which("packing") == "packing" and ls.which("Grocery list") == "shopping" and ls.which("to do") == "to-do"
+    assert ls.which("bananas bread") == "shopping"  # groceries, though not on it yet
+    assert ls.which("holiday") == "holiday" and ls.which("") == ""  # a new list keeps its name
+    ls.ctx.screens.shown.clear()
+    out = await run(ls, "read_list", list="milk eggs")
+    assert "Shopping list, 3 items" in out and ls.ctx.screens.shown == [{"card": "lists", "list": "shopping"}]

@@ -220,3 +220,11 @@ async def test_readable_and_the_whole_canvas(monkeypatch: pytest.MonkeyPatch) ->
         assert min(drawn_sizes(card, monkeypatch)) >= base.SMALL_PX
         assert not card.rows or card.size >= base.BODY_PX
         assert sum(len(r["lines"]) for r in card.page_rows()) <= base.MAX_LINES
+
+
+async def test_a_card_asked_for_by_the_items_shows_the_list_they_are_on(rig) -> None:
+    ctx, skill = rig
+    skill.add("shopping", ["Milk", "Eggs"])
+    card = await base.build({"card": "lists", "list": "Milk eggs"}, ctx, base.RecordingHost())
+    assert card.list_name == "shopping" and card.title == "Shopping list" and len(card.rows) == 2
+    assert card.command("list", {"name": "eggs, milk"}) and card.list_name == "shopping"

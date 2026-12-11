@@ -198,6 +198,27 @@ class Lists(Skill):
         rows.sort(key=lambda r: (order.get(r["list"], 2), float(r["first"])))
         return [(str(r["list"]), int(r["n"])) for r in rows]
 
+    def which(self, name: Any) -> str:
+        """The list to show for ``name`` as the AI gave it. A list that exists is itself. A name that is no list
+        but is made of a list's items ("milk eggs", after adding them: the screen showed an empty "Milk eggs
+        list"; the robot, 2026-12-10) is that list; of groceries, the shopping list. Else the name's own key
+        (a new, empty list)."""
+        key = list_key(name)
+        if not key:
+            return ""
+        have = [k for k, _ in self.names()]
+        if key in have or key in (SHOPPING, TODO):
+            return key
+        parts = [p for p in re.split(r"\s*(?:,|&|\band\b)\s*", key) if p.strip()]
+        words = [w for p in parts for w in p.split()]
+        for candidates in (parts, words):  # "olive oil, eggs" as said, then word by word ("milk eggs")
+            for k in have:
+                if candidates and all(self.find(k, c) for c in candidates):
+                    return k
+        if words and all(looks_grocery(w) for w in words):
+            return SHOPPING
+        return key
+
     def tick_off(self, name: str, item_id: int) -> str | None:
         """Take one item off (a tap on the card). The item's words, or None if it was already gone."""
         key = list_key(name)
@@ -402,7 +423,7 @@ class Lists(Skill):
 
     async def _read(self, raw_list: str | None) -> str:
         if raw_list:
-            key = list_key(raw_list)
+            key = self.which(raw_list)
         else:
             lists = [k for k, n in self.names()]
             key = SHOPPING if SHOPPING in lists or not lists else lists[0]
