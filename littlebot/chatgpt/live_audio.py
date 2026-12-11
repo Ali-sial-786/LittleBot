@@ -116,7 +116,12 @@ RAISED_OVER = 4.0  # its loudest frame over the threshold when it began
 RAISED_MIN_LEVEL = 0.3  # and at least this loud (RMS; talking at arm's length is about 0.05)
 RAISED_VOICED = 3  # frames with a pitch (a bang has none)
 RAISED_MAX_HZ = 420.0
-NEAR_SPEECH_S = 0.2  # a voice near the robot (BargeInSettings.near_level): this much speech is enough
+# A "raised voice" (RAISED_*) whose pitch is LittleBot's own, within this share, is its own voice leaking past the
+# echo canceller as it gets loud again after a pause: 0.37 at 252 Hz in 0.1 s on the robot (2026-12-11; its voice
+# is about 248 Hz), louder than the level the speaker was asked to play. Someone shouting over it reads at their
+# own pitch (130 and 170 Hz the same evening).
+RAISED_OWN_PITCH = 0.12
+RAISED_OWN_BACK_S = 1.2  # the voice's pitch over this long before now (its echo is up to a second late)
 FAST_SPEECH_S = 0.2  # voice recognition says a grown-up: this much speech is enough
 # A stop word ("stop", "wait" ... littlebot/chatgpt/stop_words.py) quiets the voice however short it was, when the
 # detector heard this many frames louder than the voice's echo in a run that was still going at most STOP_RUN_S
@@ -263,6 +268,7 @@ class _Run:
     voice: str | None = None  # their name, from voice recognition
     asked: bool = False
     raised: bool = False  # it interrupted as a raised voice (RAISED_*), not by its length and pitch
+    no_raise: bool = False  # at LittleBot's own pitch: only its length and pitch can interrupt now (not_raised)
     track: list[tuple[int, float]] = dataclasses.field(default_factory=list)  # (frame number, pitch), voiced frames
     own_voice: bool = False  # it followed the pitch the speaker played (OWN_*): LittleBot's own voice coming back
     own: tuple[int, int, int] = (0, 0, 0)  # (frames like the speaker's, voiced frames, at which delay in ms)
@@ -326,6 +332,14 @@ class BargeInDetector:
         run.raised, run.own_voice = False, True
         run.recheck = run.loud + min(OWN_RECHECK_MAX, OWN_RECHECK << run.own_checks)
         run.own_checks += 1
+        self.run, self.fired = run, None
+
+    def not_raised(self, run: _Run) -> None:
+        """The run that just interrupted as a raised voice is at LittleBot's own pitch (LiveAudio.
+        _raised_at_own_pitch): it goes on as a run, and only 0.3 s of speech at a grown-up's pitch interrupts now
+        (someone who does talk at its pitch still gets through that way)."""
+        run.raised, run.no_raise = False, True
+        run.recheck = run.loud + 1
         self.run, self.fired = run, None
 
     def step(self, frame: np.ndarray, echo_ref: float, now: float, *, voice_on: bool, guard: bool = False) -> bool:
@@ -411,11 +425,12 @@ class BargeInDetector:
         if near > 0:
             if run.peak < near:
                 return False  # far off so far (it may still come nearer: the run goes on)
-            need = min(need, NEAR_SPEECH_S)  # this close and at their pitch: sooner ("can you..." in bursts)
+            # (For an hour a sound this loud needed only 0.2 s of speech. LittleBot's own voice, leaking past the
+            # echo canceller, is as loud as anyone near it: it paused itself; the robot, 2026-12-11.)
         if loud and now - run.onset + 1e-6 >= need and run.adult >= ADULT_SHARE * frames and theirs:
             self.fired, self.run = run, None
             return True
-        if loud and self._raised(run):
+        if loud and not run.no_raise and self._raised(run):
             run.raised = True
             self.fired, self.run = run, None
             return True
@@ -1055,9 +1070,13 @@ class LiveAudio:
                 guard = now - self._voice_onset < ONSET_GUARD_S
                 det.floor_band = self._floor_band_now()
                 fired = det.step(out, self._echo_ref(now), now, voice_on=True, guard=guard)
-                if fired and det.fired is not None and self._own_voice(det.fired, now):
-                    det.not_theirs(det.fired)  # its own voice coming back: nobody is talking
-                    fired = False
+                if fired and det.fired is not None:
+                    if self._own_voice(det.fired, now):
+                        det.not_theirs(det.fired)  # its own voice coming back: nobody is talking
+                        fired = False
+                    elif self._raised_at_own_pitch(det.fired, now):
+                        det.not_raised(det.fired)
+                        fired = False
                 if fired and self.stop_words_only and self._stop_words is not None:
                     fired = False  # it talks on; the sound stays a candidate for a stop word said in it (det.fired)
                     self.sounds_talked_through += 1
@@ -1242,6 +1261,20 @@ class LiveAudio:
             if voicing >= VOICED_R and f0 > 0:
                 f0s.append(f0)
         return float(np.median(f0s)) if f0s else 0.0
+
+    def _raised_at_own_pitch(self, run: _Run, now: float) -> bool:
+        """A run taken as a raised voice that sounds at the pitch LittleBot's own voice has just had
+        (RAISED_OWN_PITCH): its own voice, loud past the echo canceller for a moment. Nobody is talking."""
+        if not run.raised:
+            return False
+        mine = self._own_pitch(run.onset - RAISED_OWN_BACK_S, now)
+        theirs = BargeInDetector.pitch_of(run)
+        if mine <= 0 or theirs <= 0 or abs(theirs - mine) > RAISED_OWN_PITCH * mine:
+            return False
+        log.info("live voice: barge-in not taken: why=own_pitch by=raised_voice speech_ms=%d loud=%d pitch_hz=%d "
+                 "own_pitch_hz=%d peak=%.3f threshold=%.3f echo_ref=%.3f", int((now - run.onset) * 1000), run.loud,
+                 round(theirs), round(mine), run.peak, run.threshold, run.echo_ref)
+        return True
 
     def _own_voice(self, run: _Run, now: float) -> bool:
         """Is this run LittleBot's own voice coming back (OWN_*)? The pitch of its voiced frames beside the pitch of

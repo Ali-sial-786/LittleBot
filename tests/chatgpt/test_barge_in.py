@@ -1290,6 +1290,7 @@ async def test_its_own_voice_let_through_as_loud_as_a_shout_does_not_pause_it(ca
         assert int(line["own"]) >= 0.8 * int(line["own_of"]) and 350 <= int(line["own_lag_ms"]) <= 450
         # ... and it is that check that kept it talking: without it, this interrupts as a raised voice
         monkeypatch.setattr(LiveAudio, "_own_voice", lambda self, run, now: False)
+        monkeypatch.setattr(LiveAudio, "_raised_at_own_pitch", lambda self, run, now: False)
         await _own_voice_back(c, 25)
         assert audio.interrupted and "barge-in taken: by=raised_voice" in caplog.text
     finally:
@@ -1309,9 +1310,11 @@ async def test_someone_talking_while_its_own_voice_comes_back_still_stops_it(cal
         audio.close()
 
 
-@pytest.mark.parametrize("seed", [41, 42, 43, 44, 45, 46])
+@pytest.mark.parametrize("seed", [42, 43, 44, 45, 46])
 async def test_a_person_pitched_like_the_voice_still_stops_it(call, seed):
-    """Their pitch is in the voice's own range, moving in its own way (not a copy of what was played): theirs."""
+    """Their pitch is in the voice's own range, moving in its own way (not a copy of what was played): theirs.
+    (Seed 41, whose pitch stays above a grown-up's and so could only get through as a raised voice, no longer
+    does: a raised voice at LittleBot's own pitch is taken for its own, RAISED_OWN_PITCH. A stop word still works.)"""
     audio, c = call()
     _speaks_melodically(c)
     try:
@@ -1498,14 +1501,37 @@ async def test_a_far_off_voice_never_pauses_it_however_long_it_goes_on(call, cap
         audio.close()
 
 
-async def test_a_voice_near_the_robot_pauses_it_and_sooner(call):
-    # the owner's own tries (2026-12-11) peaked at 0.17 to 0.45, in bursts of 0.2 to 0.3 s
+async def test_a_voice_near_the_robot_pauses_it(call):
+    # the owner's own tries (2026-12-11) peaked at 0.17 to 0.45
     audio, c = call(near_level=0.1)
     try:
         await c.warm_up()
-        cut = await _over(c, 0.2, 0.5)
-        assert cut is not None and 8 <= cut <= 13  # about 0.2 s of it
+        cut = await _over(c, 0.2, 0.6)
+        assert cut is not None and 13 <= cut <= 19  # about 0.3 s of it, as for anyone
         assert c.events == ["interrupted"] and audio.voice_held and not audio.speaking
+    finally:
+        audio.close()
+
+
+async def test_its_own_voice_loud_past_the_echo_canceller_is_not_a_raised_voice(call, caplog, monkeypatch):
+    # the robot, 2026-12-11: silent for 2.4 s after "Tomorrow in Hamilton" with nobody talking. Its own voice came
+    # back at 0.37 for a tenth of a second as it got loud again (252 Hz; it talks at about 248).
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    monkeypatch.setattr(LiveAudio, "_own_voice", lambda self, run, now: False)  # (the check that missed it)
+    audio, c = call(near_level=0.1)
+    try:
+        await c.warm_up()
+        for _ in range(30):
+            await c.tick()
+        for u in frames_of(voiced(214, 0.14, 0.5, seed=31, syll=0.5)):  # the rig's voice is at 210 Hz
+            await c.tick(user=u)
+        for _ in range(15):
+            await c.tick()
+        assert not audio.interrupted and c.events == [] and audio.speaking
+        assert "barge-in not taken: why=own_pitch by=raised_voice" in caplog.text
+        for u in frames_of(voiced(140, 0.2, 0.5, seed=32, syll=0.5)):  # someone really shouting over it
+            await c.tick(user=u)
+        assert audio.interrupted and c.events == ["interrupted"]
     finally:
         audio.close()
 
