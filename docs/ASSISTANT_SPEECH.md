@@ -11,8 +11,8 @@
 >
 > * **Voice Focus** (`assistant.assemblyai_voice_focus`: `near-field`, `far-field` or `""` for off;
 >   `assemblyai_voice_focus_threshold` 0 to 1): AssemblyAI turns down the TV and far-off voices before making words.
->   AssemblyAI describes near-field for a microphone close to the mouth and far-field for one across a room. If
->   LittleBot misses you from a distance with `near-field`, try `far-field`.
+>   AssemblyAI describes near-field for a microphone close to the mouth and far-field for one across a room. LittleBot
+>   uses `far-field`. If the TV still gets through, try `near-field` or raise the threshold.
 > * **Scribe** runs with its background filter and its own end-of-turn judgement on (both off by default there),
 >   and gets the same names to listen for. `assistant.stt_shadow: [elevenlabs]` (the default) has it listen next
 >   to AssemblyAI so the log shows what each heard; that only happens with `assistant.log_words: true` ("Log the

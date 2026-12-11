@@ -449,7 +449,9 @@ class AssistantConfig(_Section):
     # making words. near-field (the stronger; AssemblyAI describes it for a microphone close to the mouth) |
     # far-field (described for a microphone across a room, like LittleBot's) | "" = off. The threshold, 0 to 1
     # (its own default 0.5): higher filters more, and may drop a quiet talker.
-    assemblyai_voice_focus: Literal["", "near-field", "far-field"] = "near-field"
+    # far-field since 2026-12-11: LittleBot's microphone is across the room from whoever talks, which is what
+    # AssemblyAI describes far-field for; near-field is for a headset and may drop a voice from a distance.
+    assemblyai_voice_focus: Literal["", "near-field", "far-field"] = "far-field"
     assemblyai_voice_focus_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     # ElevenLabs Scribe (stt/scribe.py). The background filter is off by default there; on here for the TV.
     elevenlabs_stt_model: str = "scribe_v3_live"
