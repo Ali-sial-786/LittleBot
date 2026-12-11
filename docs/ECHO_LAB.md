@@ -85,6 +85,17 @@ In those lines `match=` is how alike a sound was to what the speaker had just pl
 high, you talking low), `clipped_pct` how often the microphone clipped, `limited_pct` how much of the voice the
 limiter turned down, and `taken=` how often something cut in.
 
+## Everything in one go
+
+```bash
+.venv/bin/python scripts/echo_lab.py sweep
+```
+
+It switches to each sound setup in turn (tonight's, the microphone at 60%, the copy to the chip, the copy with the
+microphone at 60%, the chip alone), restarts LittleBot, measures, and at the end goes back to tonight's setup and
+prints the table. About 5 minutes with the room quiet. `limit` and `match` aren't in it: they act on LittleBot's
+own talking, so they are judged from a conversation's log lines (below).
+
 ## A way through it
 
 1. `preset tonight`, `measure`, and one conversation where you let it talk, then interrupt it once. That is the

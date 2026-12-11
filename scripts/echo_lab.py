@@ -6,6 +6,7 @@
     .venv/bin/python scripts/echo_lab.py set copy=on limit=1.5  # or any switches by hand
     .venv/bin/python scripts/echo_lab.py measure                # play a test voice, say how much the microphone hears
     .venv/bin/python scripts/echo_lab.py results                # every measurement so far, side by side
+    .venv/bin/python scripts/echo_lab.py sweep                  # measure every sound setup in turn (about 5 minutes)
 
 The switches (``set name=value``):
 
@@ -234,6 +235,37 @@ def apply(changes: dict[str, str]) -> int:
     return 1 if failed else 0
 
 
+# ---------------------------------------------------------------- everything in one go
+# What the made-up voice can tell apart: where the sound goes and how loud the microphone is. (limit and match act
+# on LittleBot's own talking, so they are judged from a conversation's log lines, not here.)
+SWEEP: list[tuple[str, dict[str, str]]] = [
+    ("tonight", {"mic_gain": "100"}),
+    ("tonight mic 60", {"mic_gain": "60"}),
+    ("copy", {"copy": "on", "mic_gain": "100"}),
+    ("copy mic 60", {"copy": "on", "mic_gain": "60"}),
+    ("chip alone", {"copy": "on", "software_ec": "off", "mic_gain": "100"}),
+]
+
+
+def sweep(seconds: float, wait: float = 30.0) -> int:
+    """Each setup in SWEEP measured in turn, then everything back as it was tonight, and the table."""
+    print(f"{len(SWEEP)} setups, about {len(SWEEP) * (seconds + wait + 10) / 60:.0f} minutes. Keep the room quiet "
+          "and don't talk to LittleBot until it says it is done.")
+    for n, (label, switches) in enumerate(SWEEP, 1):
+        print(f"\n=== {n} of {len(SWEEP)}: {label} ===")
+        if apply({**TONIGHT, "software_ec": "on", **switches}) != 0:
+            print(f"'{label}' couldn't be switched on: skipped.")
+            continue
+        time.sleep(wait)  # LittleBot and PipeWire settle
+        if measure(seconds, label, None, 0.2) != 0:
+            time.sleep(15.0)
+            measure(seconds, label, None, 0.2)  # once more: it may not have been ready
+    print("\n=== back to tonight's setup ===")
+    apply({**TONIGHT, "software_ec": "on", "mic_gain": "100"})
+    print("\nDone. Every measurement:")
+    return results()
+
+
 # ---------------------------------------------------------------- measuring
 def test_voice(seconds: float, rate: int = 48000, level: float = 0.2, seed: int = 7) -> np.ndarray:
     """A made-up voice at about LittleBot's pitch: phrases of syllables with pauses, some syllables twice as loud
@@ -434,6 +466,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--clip", type=Path, default=None, help="a WAV to play instead of the made-up voice")
     p.add_argument("--level", type=float, default=0.2, help="how loud the made-up voice is (RMS, default 0.2)")
     sub.add_parser("results", help="every measurement so far")
+    p = sub.add_parser("sweep", help="measure every sound setup in turn, then go back to tonight's")
+    p.add_argument("--seconds", type=float, default=20.0)
     args = ap.parse_args(argv)
     if args.cmd == "status":
         print("Now: " + setup_text(current()))
@@ -449,6 +483,8 @@ def main(argv: list[str] | None = None) -> int:
         return apply(changes)
     if args.cmd == "preset":
         return apply({**TONIGHT, **PRESETS[args.name]})
+    if args.cmd == "sweep":
+        return sweep(max(5.0, min(60.0, args.seconds)))
     if args.cmd == "measure":
         return measure(max(5.0, min(120.0, args.seconds)), args.label, args.clip, max(0.02, min(0.5, args.level)))
     return results()
