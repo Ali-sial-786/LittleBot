@@ -91,8 +91,12 @@ async def test_url_header_keyterms_and_100ms_packets():
     parts = urlsplit(url)
     assert f"{parts.scheme}://{parts.netloc}{parts.path}" == "wss://streaming.assemblyai.com/v3/ws"
     q = {k: v[0] for k, v in parse_qs(parts.query).items()}
-    assert q == {"speech_model": "universal-3-6-pro", "encoding": "pcm_s16le", "sample_rate": "16000",
-                 "max_turn_silence": "3000", "keyterms_prompt": '["LittleBot", "Amara"]'}
+    assert q == {"speech_model": "assemblyai-stt-3-7-realtime-agent", "encoding": "pcm_s16le",
+                 "sample_rate": "16000", "max_turn_silence": "3000", "keyterms_prompt": '["LittleBot", "Amara"]'}
+    focus = {k: v[0] for k, v in parse_qs(urlsplit(_aai(conn, voice_focus="near-field", voice_focus_threshold=0.7)
+                                                   .stream_url()).query).items()}
+    assert focus["voice_focus"] == "near-field" and focus["voice_focus_threshold"] == "0.7"
+    assert "voice_focus" not in _aai(conn, voice_focus="loud").stream_url()  # not a mode: left off
     assert headers == {"Authorization": KEY}  # no "Bearer"
     assert KEY not in repr(_aai(conn)) and KEY not in url
     audio = np.full(4000, 0.25, dtype=np.float32)  # 250 ms

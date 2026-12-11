@@ -26,7 +26,7 @@ router = APIRouter(prefix="/api/assistant/setup", tags=["assistant"])
 SETTING = {"pipeline": "assistant.pipeline", "stt": "assistant.stt", "stt_shadow": "assistant.stt_shadow",
            "log_words": "assistant.log_words", "tts": "assistant.tts", "cartesia_voice": "assistant.cartesia_voice",
            "brain": "claude.model", "deep_model": "assistant.deep_model"}
-KEYS = ("deepgram", "cartesia", "assemblyai", "openai", "elevenlabs", "anthropic")
+KEYS = ("cartesia", "assemblyai", "elevenlabs", "fish", "dashscope", "anthropic")
 VOICE_ID = r"^[A-Za-z0-9_-]{6,64}$"
 SAMPLE = "Hi, I'm {name}. This is how I would sound, answering your questions."
 SAY_WHY = {
@@ -47,10 +47,10 @@ _MAX_KEPT = 500
 
 class SetupBody(Body):
     pipeline: Literal["auto", "cascade", "live"] | None = None
-    listen: Literal["deepgram", "cartesia", "assemblyai", "openai", "vosk"] | None = None  # first; the rest behind
-    compare: list[Literal["deepgram", "cartesia", "assemblyai"]] | None = Field(default=None, max_length=3)
+    listen: Literal["assemblyai", "elevenlabs", "vosk"] | None = None  # first; the rest behind
+    compare: list[Literal["assemblyai", "elevenlabs"]] | None = Field(default=None, max_length=2)
     log_words: bool | None = None
-    speak: Literal["cartesia", "elevenlabs", "openai", "local"] | None = None  # first; the rest behind
+    speak: Literal["cartesia", "elevenlabs", "fish", "qwen"] | None = None  # first; the rest behind
     cartesia_voice: str | None = Field(default=None, pattern=VOICE_ID)
     brain: Literal["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-4-5"] | None = None
     deep_model: Literal["off", "claude-sonnet-5-5", "claude-opus-5-5"] | None = None

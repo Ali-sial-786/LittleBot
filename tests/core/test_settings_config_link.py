@@ -32,12 +32,12 @@ def test_a_choice_is_used_after_a_restart_until_it_is_reset(tmp_path, caplog):
     assert "instead of the config file's: assistant.stt_shadow, claude.model" in caplog.text
     ctx.settings.reset("assistant.stt_shadow")
     ctx.settings.reset("claude.model")
-    assert cfg.assistant.stt_shadow == [] and cfg.claude.model == "claude-haiku-5-5"
+    assert cfg.assistant.stt_shadow == ["elevenlabs"] and cfg.claude.model == "claude-haiku-5-5"
     ctx.db.close()
 
-    cfg, ctx = _start(tmp_path, assistant={"stt_shadow": ["cartesia"]})  # the file changed since: it decides
-    assert cfg.assistant.stt_shadow == ["cartesia"] and not ctx.settings.is_stored("assistant.stt_shadow")
-    assert ctx.settings.get("assistant.stt_shadow") == ["cartesia"]
+    cfg, ctx = _start(tmp_path, assistant={"stt_shadow": []})  # the file changed since: it decides
+    assert cfg.assistant.stt_shadow == [] and not ctx.settings.is_stored("assistant.stt_shadow")
+    assert ctx.settings.get("assistant.stt_shadow") == []
     ctx.db.close()
 
 
@@ -47,7 +47,7 @@ def test_choices_are_checked_like_the_config_file(tmp_path):
                      ("assistant.log_words", "maybe"), ("assistant.tts", "loud")):
         with pytest.raises(ValueError):
             ctx.settings.set(key, bad)
-    assert cfg.assistant.stt == ["deepgram", "openai", "vosk"] and not ctx.settings.is_stored("assistant.stt")
+    assert cfg.assistant.stt == ["assemblyai", "elevenlabs", "vosk"] and not ctx.settings.is_stored("assistant.stt")
     ctx.settings.set("assistant.deep_model", None)  # None (off) is kept as a choice too
     assert ctx.settings.is_stored("assistant.deep_model") and cfg.assistant.deep_model is None
     ctx.db.close()
@@ -59,8 +59,19 @@ def test_a_kept_choice_that_no_longer_fits_is_skipped(tmp_path, caplog):
     ctx.db.close()
     with caplog.at_level(logging.WARNING, logger="littlebot.core.settings"):
         cfg, ctx = _start(tmp_path)
-    assert cfg.assistant.stt == ["deepgram", "openai", "vosk"]
+    assert cfg.assistant.stt == ["assemblyai", "elevenlabs", "vosk"]
     assert "the dashboard's assistant.stt no longer fits" in caplog.text
     assert not ctx.settings.is_stored("assistant.stt")  # forgotten
-    assert json.loads(json.dumps(ctx.settings.get("assistant.stt"))) == ["deepgram", "openai", "vosk"]
+    assert json.loads(json.dumps(ctx.settings.get("assistant.stt"))) == ["assemblyai", "elevenlabs", "vosk"]
+    ctx.db.close()
+
+
+def test_a_kept_choice_naming_a_retired_service_still_works(tmp_path):
+    cfg, ctx = _start(tmp_path)
+    ctx.db.kv_set("setting:assistant.stt", ["vosk", "deepgram", "openai"])  # chosen before 2026-12-11
+    ctx.db.kv_set("setting:assistant.tts", ["elevenlabs", "cartesia", "openai", "local"])
+    ctx.db.close()
+    cfg, ctx = _start(tmp_path)
+    assert cfg.assistant.stt == ["assemblyai", "elevenlabs", "vosk"]
+    assert cfg.assistant.tts == ["elevenlabs", "cartesia", "fish", "qwen"]  # ElevenLabs is still the one chosen
     ctx.db.close()

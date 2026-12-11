@@ -70,6 +70,12 @@ KEYS: tuple[KeySpec, ...] = (
     KeySpec("elevenlabs", "elevenlabs_api_key", "ELEVENLABS_API_KEY", "elevenlabs_api_key", "ElevenLabs",
             "A natural voice, used when Cartesia isn't set or doesn't answer.",
             "https://elevenlabs.io/app/settings/api-keys"),
+    KeySpec("fish", "fish_api_key", "FISH_API_KEY", "fish_api_key", "Fish Audio",
+            "A natural voice (S3 Pro), a backup to compare with Cartesia.",
+            "https://fish.audio/app/api-keys/"),
+    KeySpec("qwen", "dashscope_api_key", "DASHSCOPE_API_KEY", "dashscope_api_key", "Qwen (Alibaba Cloud)",
+            "Qwen's voice, a backup to compare with Cartesia (a Model Studio key, international region).",
+            "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key"),
     KeySpec("home_assistant", "home_assistant_token", "HOME_ASSISTANT_TOKEN", "home_assistant_token",
             "Home Assistant", "Turns your lights, plugs and fans on and off (a long-lived access token).",
             "https://www.home-assistant.io/docs/authentication/#your-account-profile"),
@@ -323,6 +329,10 @@ def _request(s: KeySpec, key: str, cfg: Any) -> tuple[str, dict[str, str]]:
         return "https://api.assemblyai.com/v2/transcript?limit=1", {"Authorization": key}
     if s.name == "elevenlabs":
         return "https://api.elevenlabs.io/v1/user", {"xi-api-key": key}
+    if s.name == "fish":  # "any valid key, no scope" (api.fish.audio/openapi.json)
+        return "https://api.fish.audio/apikey/self", {"Authorization": f"Bearer {key}"}
+    if s.name == "qwen":  # the OpenAI-compatible model list of the international endpoint
+        return "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models", {"Authorization": f"Bearer {key}"}
     if s.name == "home_assistant":
         return _home_url(cfg) + "/api/", {"Authorization": f"Bearer {key}"}
     if s.name == "google_maps":  # a POST (``_body``): the key in a header, never in the address

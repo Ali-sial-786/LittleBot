@@ -247,12 +247,21 @@ def build_stt(ctx: Any, *, transport: Any = None, ws_connect: WsConnect | None =
         if name == "cartesia":
             return CartesiaInk(key=key_reader(ctx, "cartesia_api_key"), cloud_ok=ok, model=a.cartesia_stt_model,
                                turn_end_timeout_ms=a.deepgram_eot_timeout_ms, keyterms=keyterms, ws_connect=ws_connect)
+        if name == "elevenlabs":
+            from littlebot.assistant.stt.scribe import ScribeLive  # noqa: PLC0415
+
+            return ScribeLive(key=key_reader(ctx, "elevenlabs_api_key"), cloud_ok=ok, model=a.elevenlabs_stt_model,
+                              language=a.language, turn_silence_ms=a.assemblyai_max_turn_silence_ms,
+                              filter_background=a.elevenlabs_stt_filter_background, keyterms=keyterms,
+                              ws_connect=ws_connect)
         if name == "assemblyai":
             return AssemblyAIUniversal(key=key_reader(ctx, "assemblyai_api_key"), cloud_ok=ok,
                                        model=a.assemblyai_stt_model,
                                        max_turn_silence_ms=a.assemblyai_max_turn_silence_ms,
                                        interruption_delay_ms=a.assemblyai_interruption_delay_ms,
                                        continuous_partials=a.assemblyai_continuous_partials,
+                                       voice_focus=a.assemblyai_voice_focus,
+                                       voice_focus_threshold=a.assemblyai_voice_focus_threshold,
                                        keyterms=keyterms, ws_connect=ws_connect)
         return DeepgramFlux(key=key_reader(ctx, "deepgram_api_key"), cloud_ok=ok, model=a.deepgram_model,
                             eot_threshold=a.deepgram_eot_threshold, eot_timeout_ms=a.deepgram_eot_timeout_ms,
@@ -260,7 +269,7 @@ def build_stt(ctx: Any, *, transport: Any = None, ws_connect: WsConnect | None =
 
     providers: list[STTProvider] = []
     for name in dict.fromkeys(a.stt):
-        if name in ("deepgram", "cartesia", "assemblyai"):
+        if name in ("deepgram", "cartesia", "assemblyai", "elevenlabs"):
             providers.append(streaming(name))
         elif name == "openai":
             providers.append(EndpointedSTT(OpenAITranscriber(key=key_reader(ctx, "openai_api_key"), cloud_ok=ok,

@@ -1,4 +1,9 @@
-"""AssemblyAI Universal-3.6 Pro (cloud): streaming speech-to-text that finds the end of a turn itself, like Flux.
+"""AssemblyAI (cloud): streaming speech-to-text that finds the end of a turn itself, like Flux. Written for
+Universal-3.6 Pro; since 2026-12-11 ``speech_model=assemblyai-stt-3-7-realtime-agent`` (its successor, on the same
+address with the same messages) and Voice Focus: ``voice_focus=near-field|far-field`` turns down background sound
+and far-off voices before the words are made, ``voice_focus_threshold`` 0-1 (https://www.assemblyai.com/docs/
+streaming/voice-focus, read 2026-12-11). A parameter the model doesn't know is ignored; the ``Begin`` message says
+which model answered, and that goes in the log.
 
 API (https://www.assemblyai.com/docs/api-reference/streaming-api/streaming-api, .../streaming/universal-streaming/
 message-sequence, .../streaming/keyterms-prompting and .../streaming/common-session-errors-and-closures, read
@@ -250,7 +255,7 @@ class UniversalStream:
         elif kind == "Begin":
             model = str((m.get("configuration") or {}).get("model") or "") if isinstance(
                 m.get("configuration"), dict) else ""
-            log.debug("assemblyai: connected%s", f" ({model[:40]})" if model else "")
+            log.info("assemblyai: connected%s", f" ({model[:40]})" if model else "")
 
     async def _turn_message(self, m: dict[str, Any]) -> None:
         try:
@@ -301,9 +306,11 @@ class AssemblyAIUniversal:
     streaming = True
     is_cloud = True
 
-    def __init__(self, *, key: Callable[[], str], cloud_ok: CloudOk, model: str = "universal-3-6-pro",
+    def __init__(self, *, key: Callable[[], str], cloud_ok: CloudOk,
+                 model: str = "assemblyai-stt-3-7-realtime-agent",
                  max_turn_silence_ms: int | None = None, interruption_delay_ms: int | None = None,
-                 continuous_partials: bool = False,
+                 continuous_partials: bool = False, voice_focus: str = "",
+                 voice_focus_threshold: float | None = None,
                  keyterms: Sequence[str] | Callable[[], Sequence[str]] = (), url: str = URL,
                  ws_connect: WsConnect | None = None, open_timeout: float = OPEN_TIMEOUT_S) -> None:
         self._key = key
@@ -312,6 +319,8 @@ class AssemblyAIUniversal:
         self.max_turn_silence_ms = max_turn_silence_ms  # None: AssemblyAI's own default
         self.interruption_delay_ms = interruption_delay_ms  # the first words this long after speech starts
         self.continuous_partials = continuous_partials  # words every second or so while they talk on
+        self.voice_focus = voice_focus if voice_focus in ("near-field", "far-field") else ""
+        self.voice_focus_threshold = voice_focus_threshold
         self._keyterms = keyterms
         self.url = url
         self._ws_connect = ws_connect
@@ -354,6 +363,10 @@ class AssemblyAIUniversal:
             params["interruption_delay"] = int(max(0, self.interruption_delay_ms))
         if self.continuous_partials:
             params["continuous_partials"] = "true"
+        if self.voice_focus:
+            params["voice_focus"] = self.voice_focus
+            if self.voice_focus_threshold is not None:
+                params["voice_focus_threshold"] = round(min(1.0, max(0.0, float(self.voice_focus_threshold))), 2)
         terms = self.keyterms if keyterms is None else list(keyterms)
         if terms:
             params["keyterms_prompt"] = json.dumps(terms)

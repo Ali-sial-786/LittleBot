@@ -1,5 +1,35 @@
 # The assistant's ears and voice (speech services)
 
+> **Since 2026-12-11 the services are these.** Everything below about Deepgram Flux, Cartesia Ink and OpenAI's
+> speech describes services LittleBot no longer uses: a config file or dashboard choice that still names one has
+> it dropped when LittleBot starts.
+>
+> | | First | Behind it | Last resort (on the robot) |
+> |---|---|---|---|
+> | Listening (`assistant.stt`) | `assemblyai`: AssemblyAI 3.7 Realtime-Agent, with Voice Focus | `elevenlabs`: Scribe v3 Live | `vosk` |
+> | Speaking (`assistant.tts`) | `cartesia`: Sonic 3.6 | `elevenlabs` (Eleven v4 Turbo), `fish` (Fish Audio S3 Pro), `qwen` (Qwen Audio 3.1 TTS Plus) | the robot's own voice |
+>
+> * **Voice Focus** (`assistant.assemblyai_voice_focus`: `near-field`, `far-field` or `""` for off;
+>   `assemblyai_voice_focus_threshold` 0 to 1): AssemblyAI turns down the TV and far-off voices before making words.
+>   AssemblyAI describes near-field for a microphone close to the mouth and far-field for one across a room. If
+>   LittleBot misses you from a distance with `near-field`, try `far-field`.
+> * **Scribe** runs with its background filter and its own end-of-turn judgement on (both off by default there),
+>   and gets the same names to listen for. `assistant.stt_shadow: [elevenlabs]` (the default) has it listen next
+>   to AssemblyAI so the log shows what each heard; that only happens with `assistant.log_words: true` ("Log the
+>   words" on the Assistant page).
+> * **Eleven v4 Turbo** is documented by ElevenLabs for its "Text to Dialogue" websocket. LittleBot asks for it
+>   with a plain streamed request; if ElevenLabs refuses, the log says so once and Flash v2.5
+>   (`assistant.elevenlabs_fallback_model`) speaks instead.
+> * **Qwen Audio 3.1 TTS Plus** needs `assistant.qwen_workspace_id` (your Model Studio workspace ID) as well as
+>   the key: it is part of the service's address. Its voices are `longanhuan_v3.1` (the default),
+>   `longanlingxin_v3.1`, `longanfengyue_v3.1` and `xunanchuan_v3.1`; the English-named voices (`Emily_v3.1`,
+>   `Luna_v3.1` ...) belong to `qwen_model: qwen-audio-3.1-tts-flash`.
+> * **Keys** (dashboard, Keys page): AssemblyAI, Cartesia, ElevenLabs (one key for its voice and Scribe), Fish
+>   Audio, Qwen (Alibaba Cloud). A service without a key is skipped.
+> * To hear one of the other voices, choose it under "Speaks with" on the Assistant page.
+> * Singing still uses OpenAI's voice when its key is set.
+
+
 The new voice pipeline (`littlebot/assistant`, the "cascade") listens with a **speech-to-text** service and
 answers with a **text-to-speech** voice. Each side is a list of services tried in order; the first one that is
 set up and allowed is used, and if it fails LittleBot quietly moves to the next. Without any new keys it still
@@ -173,7 +203,7 @@ Change them in `config/local.yaml` (or with `scripts/set_config.py`). `pipeline`
 
 | Setting | Default | What it does |
 |---|---|---|
-| `stt` | `[deepgram, openai, vosk]` | the listening services, in order |
+| `stt` | `[assemblyai, elevenlabs, vosk]` | the listening services, in order |
 | `tts` | `[cartesia, elevenlabs, openai, local]` | the voices, in order (local is always added last) |
 | `deepgram_eot_threshold` | 0.6 | how sure Flux must be that you finished (higher: fewer interruptions, a little slower) |
 | `deepgram_eager_eot_threshold` | 0.3 | when the brain (and the voice of its first sentence) starts on "probably done" (null: off) |

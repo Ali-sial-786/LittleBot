@@ -230,7 +230,7 @@ class AssistantService(Service):
     # ------------------------------------------------------------ which pipeline
     def keys(self) -> dict[str, bool]:
         c = self.ctx.config
-        return {name: bool(c.secret(f"{name}_api_key")) for name in ("deepgram", "cartesia", "elevenlabs")} | {
+        return {name: bool(c.secret(f"{name}_api_key")) for name in ("assemblyai", "cartesia", "elevenlabs", "fish", "dashscope")} | {
             "openai": bool(c.openai_api_key and c.openai_api_key.get_secret_value()),
             "anthropic": bool(c.anthropic_api_key and c.anthropic_api_key.get_secret_value())}
 
@@ -275,7 +275,8 @@ class AssistantService(Service):
         if mode == "cascade":
             return True
         k = self.keys()
-        return k["deepgram"] and (k["cartesia"] or k["elevenlabs"])
+        return (k["assemblyai"] or k["elevenlabs"]) and (k["cartesia"] or k["elevenlabs"] or k["fish"]
+                                                         or k["dashscope"])
 
     def ready(self) -> bool:
         """Something can hear (a speech-to-text provider is available): else the wake word keeps using GPT-Live."""
@@ -291,9 +292,13 @@ class AssistantService(Service):
             return f"assistant.pipeline is {mode}"
         k = self.keys()
         if self.use_cascade():
-            return "auto: Deepgram and " + ("Cartesia" if k["cartesia"] else "ElevenLabs") + " keys are set"
-        missing = [n for n, ok in (("DEEPGRAM_API_KEY", k["deepgram"]),
-                                   ("CARTESIA_API_KEY or ELEVENLABS_API_KEY", k["cartesia"] or k["elevenlabs"]))
+            return ("auto: " + ("AssemblyAI" if k["assemblyai"] else "ElevenLabs") + " (listening) and "
+                    + next(n for n, key in (("Cartesia", "cartesia"), ("ElevenLabs", "elevenlabs"),
+                                            ("Fish Audio", "fish"), ("Qwen", "dashscope")) if k[key])
+                    + " (voice) keys are set")
+        missing = [n for n, ok in (("ASSEMBLYAI_API_KEY or ELEVENLABS_API_KEY", k["assemblyai"] or k["elevenlabs"]),
+                                   ("CARTESIA_API_KEY or ELEVENLABS_API_KEY",
+                                    k["cartesia"] or k["elevenlabs"] or k["fish"] or k["dashscope"]))
                    if not ok]
         return "auto: GPT-Live until " + " and ".join(missing) + " are set"
 

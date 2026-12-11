@@ -22,12 +22,14 @@ from littlebot.audio.tts import MockTTS, TTSProvider
 from littlebot.testing import make_test_context
 
 KEYS = {"cartesia_api_key": "sk_car_TESTKEY_cartesia_0001", "elevenlabs_api_key": "xi_TESTKEY_eleven_0002",
-        "openai_api_key": "sk-TESTKEY-openai-0003"}
+        "openai_api_key": "sk-TESTKEY-openai-0003", "fish_api_key": "fish_TESTKEY_0008",
+        "dashscope_api_key": "sk-TESTKEY-dashscope-0009"}
 
 
 def _ctx(cloud: bool = True, keys: dict[str, str] | None = None, **over: Any) -> Any:
     ctx = make_test_context(**over)
-    for name in ("cartesia_api_key", "elevenlabs_api_key", "openai_api_key", "deepgram_api_key"):
+    for name in ("cartesia_api_key", "elevenlabs_api_key", "openai_api_key", "deepgram_api_key", "fish_api_key",
+                 "dashscope_api_key"):
         setattr(ctx.config, name, None)
     for name, value in (KEYS if keys is None else keys).items():
         setattr(ctx.config, name, SecretStr(value))
@@ -160,7 +162,7 @@ async def test_elevenlabs_request_and_24k_resampled_to_48k():
     assert req.headers["xi-api-key"] == KEYS["elevenlabs_api_key"]
     assert "authorization" not in req.headers
     body = json.loads(req.content)
-    assert body == {"text": "Good morning.", "model_id": "eleven_flash_v2_5", "language_code": "en"}
+    assert body == {"text": "Good morning.", "model_id": "eleven_v4_turbo", "language_code": "en"}
     assert chain.sample_rate == OUTPUT_RATE == 48000
     assert abs(len(out) - 24000) <= 2  # 0.5 s, now at 48 kHz
     assert abs(_peak_hz(out, 48000) - 300) < 5
@@ -169,8 +171,10 @@ async def test_elevenlabs_request_and_24k_resampled_to_48k():
 
 async def test_openai_request_pcm_and_instructions():
     rec = Recorder({"api.openai.com": _pcm(_sine(24000, 0.2))})
-    ctx = _ctx(assistant={"tts": ["openai"]})
-    chain = build_tts_chain(ctx, transport=httpx.MockTransport(rec))
+    from littlebot.assistant.tts.openai import OpenAITTS  # the singing voice: no longer in the speaking order
+
+    voice = OpenAITTS(key=lambda: KEYS["openai_api_key"], cloud_ok=lambda: True, transport=httpx.MockTransport(rec))
+    chain = TTSChain([voice], cloud_ok=lambda: True, first_audio_timeout=2.5)
     out = await _collect(chain.stream("Sure, let me check."))
     (req,) = rec.requests
     assert str(req.url) == "https://api.openai.com/v1/audio/speech"
@@ -186,8 +190,8 @@ async def test_openai_request_pcm_and_instructions():
 async def test_resampling_keeps_phase_across_chunks():
     """A 24 kHz sine cut into odd pieces comes out as one smooth 48 kHz sine (no click at a chunk boundary)."""
     src = _sine(24000, 0.4, hz=440)
-    rec = Recorder({"api.openai.com": _pcm(src)})
-    chain = build_tts_chain(_ctx(assistant={"tts": ["openai"]}), transport=httpx.MockTransport(rec))
+    rec = Recorder({"api.elevenlabs.io": _pcm(src)})
+    chain = build_tts_chain(_ctx(assistant={"tts": ["elevenlabs"]}), transport=httpx.MockTransport(rec))
     out = await _collect(chain.stream("Testing."))
     ideal = _sine(48000, 0.4, hz=440)[: len(out)]
     assert np.max(np.abs(out - ideal)) < 0.005
@@ -239,7 +243,7 @@ async def test_missing_key_skips_to_the_next_voice():
     assert rec.hosts() == ["api.elevenlabs.io"]
     assert chain.last_provider == "elevenlabs"
     rows = {r["name"]: r["missing"] for r in chain.describe()["providers"]}
-    assert rows == {"cartesia": "no_key", "elevenlabs": None, "openai": "no_key", "local": None}
+    assert rows == {"cartesia": "no_key", "elevenlabs": None, "fish": "no_key", "qwen": "no_key", "local": None}
 
 
 async def test_failing_voice_hands_the_sentence_on_and_rests():
@@ -468,8 +472,8 @@ async def test_cloud_switched_off_later_is_respected():
 def test_local_is_always_last():
     chain = build_tts_chain(_ctx(assistant={"tts": ["cartesia"]}))
     assert [p.name for p in chain.providers] == ["cartesia", "local"]
-    chain = build_tts_chain(_ctx(assistant={"tts": ["local", "openai"]}))
-    assert [p.name for p in chain.providers] == ["local", "openai"]
+    chain = build_tts_chain(_ctx(assistant={"tts": ["local", "openai"]}))  # an old config: both are retired
+    assert [p.name for p in chain.providers] == ["cartesia", "elevenlabs", "fish", "qwen", "local"]
     assert all(isinstance(p, StreamingTTS) for p in chain.providers)
 
 
@@ -522,7 +526,7 @@ def test_local_voice_from_config():
 # ---------------------------------------------------------------- keys never show
 async def test_no_key_in_logs_errors_or_descriptions(caplog):
     caplog.set_level(logging.DEBUG)
-    rec = Recorder(status={"api.cartesia.ai": 401, "api.elevenlabs.io": 429, "api.openai.com": 500})
+    rec = Recorder(status={"api.cartesia.ai": 401, "api.elevenlabs.io": 429, "api.fish.audio": 500})
     ctx = _ctx()
     chain = build_tts_chain(ctx, transport=httpx.MockTransport(rec))
     await _collect(chain.stream("Hello."))  # every cloud voice fails: the local one speaks
@@ -552,3 +556,95 @@ async def test_words_the_voice_says_wrong_are_respelled_for_it():
 def test_genghis_is_respelled_by_default():
     chain = build_tts_chain(_ctx())
     assert chain._respell("Genghis Khan") == "Jenghis Khan"
+
+
+# ---------------------------------------------------------------- the voices added to compare (2026-12-11)
+async def test_fish_request():
+    rec = Recorder({"api.fish.audio": _pcm(_sine(24000, 0.2))})
+    ctx = _ctx(assistant={"tts": ["fish"], "fish_voice": "abc123voice"})
+    chain = build_tts_chain(ctx, transport=httpx.MockTransport(rec))
+    out = await _collect(chain.stream("Hello."))
+    (req,) = rec.requests
+    assert str(req.url) == "https://api.fish.audio/v1/tts" and req.headers["model"] == "s3-pro"
+    assert req.headers["Authorization"] == "Bearer " + KEYS["fish_api_key"]
+    assert json.loads(req.content) == {"text": "Hello.", "format": "pcm", "sample_rate": 24000,
+                                       "latency": "balanced", "reference_id": "abc123voice"}
+    assert chain.last_provider == "fish" and abs(len(out) - 9600) <= 2
+
+
+def _sse(pcm: bytes, parts: int = 3) -> bytes:
+    import base64
+
+    n = len(pcm) // parts // 2 * 2
+    cuts = [pcm[i:i + n] for i in range(0, len(pcm), n)]
+    lines = [f'data:{json.dumps({"output": {"type": "sentence-synthesis", "audio": {"data": base64.b64encode(c).decode()}}})}\n\n'
+             for c in cuts]
+    lines.append('data:{"output": {"finish_reason": "stop", "audio": {"url": "https://example.invalid/a.wav"}}}\n\n')
+    return "".join(lines).encode()
+
+
+async def test_qwen_audio_plus_needs_the_workspace_and_streams_pcm():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method != "POST":
+            return httpx.Response(405)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content=_sse(_pcm(_sine(24000, 0.2))))
+
+    without = build_tts_chain(_ctx(assistant={"tts": ["qwen"]}), transport=httpx.MockTransport(handler))
+    assert without.describe()["providers"][0]["missing"] == "no_workspace"  # skipped, never a wrong address
+    ctx = _ctx(assistant={"tts": ["qwen"], "qwen_workspace_id": "ws-abc123"})
+    chain = build_tts_chain(ctx, transport=httpx.MockTransport(handler))
+    out = await _collect(chain.stream("Hello."))
+    req = next(r for r in seen if r.method == "POST")
+    assert str(req.url) == ("https://ws-abc123.ap-southeast-1.maas.aliyuncs.com/api/v1/services/audio/tts/"
+                            "SpeechSynthesizer")
+    assert req.headers["Authorization"] == "Bearer " + KEYS["dashscope_api_key"]
+    assert req.headers["X-DashScope-SSE"] == "enable"
+    assert json.loads(req.content) == {"model": "qwen-audio-3.1-tts-plus", "input": {
+        "text": "Hello.", "voice": "longanhuan_v3.1", "format": "pcm", "sample_rate": 24000,
+        "language_hints": ["en"]}}
+    assert chain.last_provider == "qwen" and abs(len(out) - 9600) <= 2
+
+
+async def test_the_older_qwen_model_uses_its_own_address():
+    from littlebot.assistant.tts.qwen import QwenTTS
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, content=b'data:{"code": "InvalidApiKey", "message": "no"}\n\n')
+
+    voice = QwenTTS(key=lambda: "k", cloud_ok=lambda: True, model="qwen3-tts-flash", voice="Cherry",
+                    transport=httpx.MockTransport(handler))
+    with pytest.raises(SpeechError) as e:
+        await _collect(voice.stream("Hi."))
+    assert e.value.kind == "auth"
+    assert str(seen[-1].url) == ("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/"
+                                 "generation")
+    assert json.loads(seen[-1].content)["input"] == {"text": "Hi.", "voice": "Cherry", "language_type": "English"}
+    assert QwenTTS(key=lambda: "k", cloud_ok=lambda: True, workspace="evil.example.com/x").missing() == "no_workspace"
+
+
+async def test_elevenlabs_uses_its_older_model_when_the_new_one_is_refused(caplog):
+    caplog.set_level(logging.WARNING)
+    models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(405)
+        model = json.loads(request.content)["model_id"]
+        models.append(model)
+        if model == "eleven_v4_turbo":
+            return httpx.Response(400, json={"detail": "model not available on this endpoint"})
+        return httpx.Response(200, content=_body(_pieces(_pcm(_sine(24000, 0.2)))))
+
+    chain = build_tts_chain(_ctx(assistant={"tts": ["elevenlabs"]}), transport=httpx.MockTransport(handler))
+    out = await _collect(chain.stream("One."))
+    await _collect(chain.stream("Two."))
+    assert models == ["eleven_v4_turbo", "eleven_flash_v2_5", "eleven_flash_v2_5"]  # asked once, then remembered
+    assert chain.last_provider == "elevenlabs" and len(out) > 0
+    assert caplog.text.count("elevenlabs refused eleven_v4_turbo") == 1

@@ -28,12 +28,20 @@ RATE = 16000
 NO_HTTP = httpx.MockTransport(lambda r: httpx.Response(404))  # never the real network
 DG_KEY = "dg_TESTKEY_deepgram_0004"
 OA_KEY = "sk-TESTKEY-openai-0005"
+AAI_KEY = "aai_TESTKEY_assemblyai_0006"
+EL_KEY = "el_TESTKEY_elevenlabs_0007"
 
 
-def _ctx(cloud: bool = True, deepgram: bool = True, openai: bool = True, **over: Any) -> Any:
+def _ctx(cloud: bool = True, deepgram: bool = True, openai: bool = True, assemblyai: bool = True,
+         elevenlabs: bool = True, **over: Any) -> Any:
     ctx = make_test_context(**over)
-    for name in ("cartesia_api_key", "elevenlabs_api_key", "openai_api_key", "deepgram_api_key"):
+    for name in ("cartesia_api_key", "elevenlabs_api_key", "openai_api_key", "deepgram_api_key",
+                 "assemblyai_api_key"):
         setattr(ctx.config, name, None)
+    if assemblyai:
+        ctx.config.assemblyai_api_key = SecretStr(AAI_KEY)
+    if elevenlabs:
+        ctx.config.elevenlabs_api_key = SecretStr(EL_KEY)
     if deepgram:
         ctx.config.deepgram_api_key = SecretStr(DG_KEY)
     if openai:
@@ -508,15 +516,33 @@ async def test_vosk_model_that_fails_to_load(tmp_path):
 
 
 # ---------------------------------------------------------------- choosing and falling back
+AAI_URL = "wss://streaming.assemblyai.com/v3/ws"
+SCRIBE_URL = "wss://api.elevenlabs.io/v1/speech-to-text/realtime"
+
+
+class Sockets:
+    """A websocket per connection, remembered with the address it was for."""
+
+    def __init__(self) -> None:
+        self.made: list[tuple[str, FakeWS]] = []
+
+    async def __call__(self, url: str, headers: dict[str, str]) -> FakeWS:
+        self.made.append((url.split("?")[0], FakeWS()))
+        return self.made[-1][1]
+
+    def urls(self) -> list[str]:
+        return [u for u, _ in self.made]
+
+
 async def test_build_stt_order_and_choice(tmp_path):
     conn = Connector()
     chain = build_stt(_ctx(), ws_connect=conn, transport=NO_HTTP)
     assert isinstance(chain, STTChain) and isinstance(chain, STTProvider)
-    assert chain.name == "deepgram" and chain.streaming is True
-    assert [p.name for p in chain.providers] == ["deepgram", "openai", "vosk"]
-    assert all(p.streaming is False and isinstance(p, EndpointedSTT) for p in chain.providers[1:])
-    chain = build_stt(_ctx(deepgram=False), ws_connect=conn, transport=NO_HTTP)
-    assert chain is not None and chain.name == "openai" and chain.streaming is False
+    assert chain.name == "assemblyai" and chain.streaming is True
+    assert [p.name for p in chain.providers] == ["assemblyai", "elevenlabs", "vosk"]
+    assert chain.providers[1].streaming is True and isinstance(chain.providers[2], EndpointedSTT)
+    chain = build_stt(_ctx(assemblyai=False), ws_connect=conn, transport=NO_HTTP)
+    assert chain is not None and chain.name == "elevenlabs" and chain.streaming is True
     nothing = _ctx(cloud=False, audio={"stt": {"vosk_model_path": str(tmp_path / "none")}},
                    wake={"model_path": str(tmp_path / "none")})
     assert build_stt(nothing, ws_connect=conn, transport=NO_HTTP) is None
@@ -524,147 +550,137 @@ async def test_build_stt_order_and_choice(tmp_path):
     chain = build_stt(with_model, ws_connect=conn, transport=NO_HTTP)
     if chain is not None:  # vosk is installed here
         assert chain.name == "vosk" and chain.describe()["first"] == "vosk"
-    described = build_stt(_ctx(deepgram=False), ws_connect=conn, transport=NO_HTTP).describe()
+    described = build_stt(_ctx(assemblyai=False), ws_connect=conn, transport=NO_HTTP).describe()
     rows = {r["name"]: r["missing"] for r in described["providers"]}
-    assert rows["deepgram"] == "no_key" and rows["openai"] is None
+    assert rows["assemblyai"] == "no_key" and rows["elevenlabs"] is None
     assert conn.calls == []  # building never connects
 
 
-async def test_cartesia_listens_alongside_to_compare(caplog):
+def test_retired_services_drop_out_of_an_old_config_or_dashboard_choice():
+    from littlebot.core.config import AssistantConfig
+
+    a = AssistantConfig()
+    assert a.stt == ["assemblyai", "elevenlabs", "vosk"] and a.stt_shadow == ["elevenlabs"]
+    assert a.tts == ["cartesia", "elevenlabs", "fish", "qwen"]
+    assert a.assemblyai_stt_model == "assemblyai-stt-3-7-realtime-agent" and a.cartesia_model == "sonic-3.6"
+    # what the dashboard kept when AssemblyAI was chosen ahead of the old order
+    old = AssistantConfig(stt=["assemblyai", "deepgram", "openai", "vosk"], tts=["cartesia", "elevenlabs", "openai",
+                                                                                 "local"])
+    assert old.stt == ["assemblyai", "elevenlabs", "vosk"] and old.tts == ["cartesia", "elevenlabs", "fish", "qwen"]
+    assert AssistantConfig(stt=["deepgram", "openai", "vosk"]).stt == ["assemblyai", "elevenlabs", "vosk"]
+    assert AssistantConfig(stt=["vosk"]).stt == ["vosk"]  # a choice without them is left alone
+    assert AssistantConfig(stt_shadow=["cartesia", "assemblyai", "deepgram"]).stt_shadow == ["assemblyai"]
+    a.stt = ["elevenlabs", "deepgram"]  # set later (the dashboard's kept choice at start-up)
+    assert a.stt == ["elevenlabs", "assemblyai", "vosk"]
+    with pytest.raises(ValueError):
+        AssistantConfig(stt=["siri"])
+
+
+async def test_scribe_listens_alongside_to_compare(caplog):
     from littlebot.assistant.stt import ShadowedStream
 
     caplog.set_level(logging.INFO, logger="littlebot.assistant.stt")
-    ctx = _ctx(assistant={"stt_shadow": "cartesia", "log_words": True})
-    ctx.config.cartesia_api_key = SecretStr("test-cartesia-key")
-    sockets: list[FakeWS] = []
-
-    async def connect(url: str, headers: dict[str, str]) -> FakeWS:
-        sockets.append(FakeWS())
-        return sockets[-1]
-
-    chain = build_stt(ctx, ws_connect=connect, transport=NO_HTTP)
-    assert "cartesia also listens, to compare" in caplog.text
+    sockets = Sockets()
+    chain = build_stt(_ctx(assistant={"log_words": True}), ws_connect=sockets, transport=NO_HTTP)
+    assert "elevenlabs also listens, to compare" in caplog.text  # the default comparison
     events = Events()
     stream = await chain.open(events)
-    assert isinstance(stream, ShadowedStream) and chain.last_provider == "deepgram" and len(sockets) == 2
+    assert isinstance(stream, ShadowedStream) and chain.last_provider == "assemblyai"
+    assert sockets.urls() == [AAI_URL, SCRIBE_URL]
+    main, other = sockets.made[0][1], sockets.made[1][1]
     await stream.feed(tone(200))
-    assert sockets[0].audio() and [m for m in sockets[1].sent if isinstance(m, bytes)]  # both hear the sound
-    sockets[0].turn("StartOfTurn", 0)
-    sockets[0].turn("EndOfTurn", 0, "play eighty music", [("play", 0.9), ("eighty", 0.4), ("music", 0.9)])
-    sockets[1].inbox.put_nowait(json.dumps({"type": "turn.end", "turn_id": "1", "transcript": "Play 80s music."}))
+    assert main.audio() and other.control()  # both hear the sound (Scribe's goes up as JSON)
+    main.push(type="Turn", turn_order=0, end_of_turn=True, turn_is_formatted=True, transcript="Play eighty music.",
+              words=[])
+    other.push(message_type="partial_transcript", text="Play 80s")
+    other.push(message_type="committed_transcript", text="Play 80s music.")
     await settle()
-    assert "assistant stt: compare deepgram 'play eighty music'" in caplog.text
-    assert "assistant stt: compare cartesia 'Play 80s music.'" in caplog.text
+    assert "assistant stt: compare assemblyai 'Play eighty music.'" in caplog.text
+    assert "assistant stt: compare elevenlabs 'Play 80s music.'" in caplog.text
     assert [e.kind for e in events] == ["start_of_turn", "end_of_turn"]  # only the listening one's events
-    sockets[1].inbox.put_nowait(json.dumps({"type": "error", "status_code": 402, "error_code": "quota_exceeded"}))
+    other.push(message_type="quota_exceeded", error="out of credits")
     await settle()
-    assert "cartesia (comparison) stopped (quota)" in caplog.text and chain.last_error is None
+    assert "elevenlabs (comparison) stopped (quota)" in caplog.text and chain.last_error is None
+    main.drop()
     await stream.aclose()
-    assert sockets[0].closed and sockets[1].closed
+    assert main.closed and other.closed
     caplog.clear()
-    quiet = _ctx(assistant={"stt_shadow": "cartesia"})  # without the words there is nothing to compare
-    assert build_stt(quiet, ws_connect=connect, transport=NO_HTTP).shadows == []
+    assert build_stt(_ctx(), ws_connect=sockets, transport=NO_HTTP).shadows == []  # no words, nothing to compare
     assert "needs assistant.log_words: true" in caplog.text
-
-
-async def test_cartesia_and_assemblyai_both_listen_alongside(caplog):
-    from littlebot.assistant.stt import ShadowedStream
-
-    caplog.set_level(logging.INFO, logger="littlebot.assistant.stt")
-    ctx = _ctx(assistant={"stt_shadow": ["cartesia", "assemblyai", "deepgram"], "log_words": True})
-    ctx.config.cartesia_api_key = SecretStr("test-cartesia-key")
-    ctx.config.assemblyai_api_key = SecretStr("test-assemblyai-key")
-    sockets: list[tuple[str, FakeWS]] = []
-
-    async def connect(url: str, headers: dict[str, str]) -> FakeWS:
-        sockets.append((url.split("?")[0], FakeWS()))
-        return sockets[-1][1]
-
-    chain = build_stt(ctx, ws_connect=connect, transport=NO_HTTP)
-    assert "cartesia and assemblyai and deepgram also listen, to compare" in caplog.text
-    stream = await chain.open(Events())  # deepgram listens: it isn't also its own comparison
-    assert isinstance(stream, ShadowedStream) and isinstance(stream.main, ShadowedStream)
-    assert [u for u, _ in sockets] == ["wss://api.deepgram.com/v2/listen", "wss://api.cartesia.ai/stt/turns/websocket",
-                                       "wss://streaming.assemblyai.com/v3/ws"]
-    await stream.feed(tone(200))
-    assert all(ws.audio() for _, ws in sockets)  # all three hear the sound
-    await stream.set_keyterms(["Amara", "Great Wall"])
-    assert sockets[0][1].control()[-1] == {"type": "Configure", "keyterms": ["Amara", "Great Wall"]}
-    assert sockets[2][1].control()[-1] == {"type": "UpdateConfiguration", "keyterms_prompt": ["Amara", "Great Wall"]}
-    sockets[2][1].push(type="Turn", turn_order=0, end_of_turn=True, turn_is_formatted=True,
-                       transcript="Play 80s music.", words=[])
-    await settle()
-    assert "assistant stt: compare assemblyai 'Play 80s music.'" in caplog.text
-    sockets[2][1].push(type="Error", error_code=1008, error="Unauthorized Connection: Insufficient funds")
-    await settle()
-    assert "assemblyai (comparison) stopped (quota)" in caplog.text
-    await stream.aclose()
-    assert all(ws.closed for _, ws in sockets)
 
 
 def test_stt_shadow_takes_one_name_a_list_or_nothing():
     from littlebot.core.config import AssistantConfig
 
-    assert AssistantConfig(stt_shadow="cartesia").stt_shadow == ["cartesia"]
-    assert AssistantConfig(stt_shadow="").stt_shadow == [] and AssistantConfig().stt_shadow == []
-    assert AssistantConfig(stt_shadow=["assemblyai", "cartesia", "assemblyai"]).stt_shadow == ["assemblyai", "cartesia"]
+    assert AssistantConfig(stt_shadow="assemblyai").stt_shadow == ["assemblyai"]
+    assert AssistantConfig(stt_shadow="").stt_shadow == []
+    assert AssistantConfig(stt_shadow=["assemblyai", "elevenlabs", "assemblyai"]).stt_shadow == ["assemblyai",
+                                                                                                 "elevenlabs"]
     with pytest.raises(ValueError):
         AssistantConfig(stt_shadow="whisper")
 
 
-async def test_chain_falls_back_when_deepgram_cannot_connect():
+async def test_chain_falls_back_when_the_first_cannot_connect():
     now = [0.0]
-    conn = Connector(error=OSError("unreachable"))
+
+    class FirstFails(Sockets):
+        fail = True
+
+        async def __call__(self, url: str, headers: dict[str, str]) -> FakeWS:
+            if self.fail and url.startswith(AAI_URL):
+                self.made.append((AAI_URL, FakeWS()))
+                raise OSError("unreachable")
+            return await super().__call__(url, headers)
+
+    conn = FirstFails()
     built = build_stt(_ctx(), ws_connect=conn, transport=NO_HTTP)
     chain = STTChain(built.providers, cloud_ok=lambda: True, clock=lambda: now[0])
     stream = await chain.open(Events())
-    assert isinstance(stream, Endpointer) and chain.last_provider == "openai"
+    assert chain.last_provider == "elevenlabs" and conn.urls() == [AAI_URL, SCRIBE_URL]
     assert chain.describe()["providers"][0]["missing"] == "resting after network"
-    assert chain.name == "openai"
-    await chain.open(Events())
-    assert len(conn.calls) == 1  # resting: not tried again yet
+    assert chain.name == "elevenlabs"
+    await stream.aclose()
+    await (await chain.open(Events())).aclose()
+    assert conn.urls().count(AAI_URL) == 1  # resting: not tried again yet
     now[0] = 25.0
-    conn.error = None
+    conn.fail = False
     stream = await chain.open(Events())
-    assert chain.last_provider == "deepgram" and len(conn.calls) == 2
+    assert chain.last_provider == "assemblyai" and conn.urls().count(AAI_URL) == 2
+    conn.made[-1][1].drop()
     await stream.aclose()
 
 
 async def test_an_error_event_makes_the_next_open_use_the_next_provider():
-    conn = Connector()
+    conn = Sockets()
     built = build_stt(_ctx(), ws_connect=conn, transport=NO_HTTP)
     chain = STTChain(built.providers, cloud_ok=lambda: True)
     events = Events()
     stream = await chain.open(events)
-    conn.ws.drop()
+    conn.made[0][1].drop()
     await settle()
     assert events == [STTEvent("error", detail="network")]
     await stream.aclose()
-    await chain.open(Events())
-    assert chain.last_provider == "openai"
+    await (await chain.open(Events())).aclose()
+    assert chain.last_provider == "elevenlabs"
 
 
 async def test_cloud_off_skips_the_cloud_providers(tmp_path):
     ctx = _ctx(audio={"stt": {"vosk_model_path": str(_model_dir(tmp_path))}})
     chain = build_stt(ctx, ws_connect=Connector(), transport=NO_HTTP)
-    assert chain is not None and chain.name == "deepgram"
+    assert chain is not None and chain.name == "assemblyai"
     ctx.privacy.set(cloud_enabled=False)
-    assert chain.name == "vosk"
     rows = {r["name"]: r["missing"] for r in chain.describe()["providers"]}
-    assert rows["deepgram"] == rows["openai"] == "cloud_off"
+    assert rows["assemblyai"] == rows["elevenlabs"] == "cloud_off"
+    if rows["vosk"] is None:  # vosk is installed here
+        assert chain.name == "vosk"
 
 
 async def test_no_key_in_stt_logs_or_descriptions(caplog):
     caplog.set_level(logging.DEBUG)
     conn = Connector(error=Rejected(401))
-    ctx = _ctx()
-    chain = build_stt(ctx, ws_connect=conn, transport=httpx.MockTransport(lambda r: httpx.Response(401)))
-    stream = await chain.open(Events())  # deepgram refused: openai opens
-    events = Events()
-    stream._on_event = events  # noqa: SLF001
-    for chunk in (tone(700), quiet(900)):
-        await stream.feed(chunk)
-    await stream.idle()
-    assert events.kinds() == ["start_of_turn", "error"] and events[-1].detail == "auth"
-    text = caplog.text + json.dumps(chain.describe()) + "".join(repr(p) for p in chain.providers)
-    assert DG_KEY not in text and OA_KEY not in text
+    chain = build_stt(_ctx(assistant={"log_words": True}), ws_connect=conn, transport=NO_HTTP)
+    with pytest.raises(SpeechError):
+        await chain.open(Events())  # both refused
+    assert len(conn.calls) == 2
+    text = caplog.text + json.dumps(chain.describe()) + "".join(repr(p) for p in chain.providers + chain.shadows)
+    assert AAI_KEY not in text and EL_KEY not in text

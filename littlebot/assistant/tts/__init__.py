@@ -274,7 +274,19 @@ def build_tts_chain(ctx: Any, *, transport: Any = None, cloud_ok: CloudOk | None
         elif name == "elevenlabs":
             providers.append(ElevenLabsTTS(key=key_reader(ctx, "elevenlabs_api_key"), cloud_ok=ok,
                                            model=a.elevenlabs_model, voice=a.elevenlabs_voice, language=a.language,
+                                           fallback_model=getattr(a, "elevenlabs_fallback_model", ""),
                                            transport=transport))
+        elif name == "fish":
+            from littlebot.assistant.tts.fish import FishTTS  # noqa: PLC0415
+
+            providers.append(FishTTS(key=key_reader(ctx, "fish_api_key"), cloud_ok=ok, model=a.fish_model,
+                                     voice=a.fish_voice, latency=a.fish_latency, transport=transport))
+        elif name == "qwen":
+            from littlebot.assistant.tts.qwen import QwenTTS  # noqa: PLC0415
+
+            providers.append(QwenTTS(key=key_reader(ctx, "dashscope_api_key"), cloud_ok=ok, model=a.qwen_model,
+                                     voice=a.qwen_voice, language=a.language,
+                                     workspace=getattr(a, "qwen_workspace_id", ""), transport=transport))
         elif name == "openai":
             providers.append(OpenAITTS(key=key_reader(ctx, "openai_api_key"), cloud_ok=ok, model=a.openai_tts_model,
                                        voice=a.openai_tts_voice, transport=transport))
@@ -284,8 +296,9 @@ def build_tts_chain(ctx: Any, *, transport: Any = None, cloud_ok: CloudOk | None
         providers.append(LocalTTS.from_config(ctx.config.audio.tts))
     chain = TTSChain(providers, cloud_ok=ok, first_audio_timeout=a.tts_first_audio_timeout_seconds,
                      pronunciations=getattr(a, "pronunciations", None))
-    log.info("assistant tts: %s", ", ".join(f"{r['name']}" + (f" ({r['missing']})" if r["missing"] else "")
-                                            for r in chain.describe()["providers"]))
+    log.info("assistant tts: %s; Cartesia %s, voice %s", ", ".join(
+        f"{r['name']}" + (f" ({r['missing']})" if r["missing"] else "") for r in chain.describe()["providers"]),
+        str(a.cartesia_model)[:40], str(a.cartesia_voice)[:40])
     return chain
 
 

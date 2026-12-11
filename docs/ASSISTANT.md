@@ -386,7 +386,7 @@ How to read it:
 | Key | Default | Meaning |
 |---|---|---|
 | `pipeline` | `auto` | see above |
-| `stt` | `[deepgram, openai, vosk]` | speech-to-text, first that works |
+| `stt` | `[assemblyai, elevenlabs, vosk]` | speech-to-text, first that works (docs/ASSISTANT_SPEECH.md) |
 | `tts` | `[cartesia, elevenlabs, openai, local]` | voice, first that works; a voice that fails before a sentence starts hands it to the next |
 | `cartesia_voice` / `elevenlabs_voice` / `openai_tts_voice` | Tessa / Jessica / coral | the voice |
 | `cartesia_speed` | `1.0` | 0.6-1.5 (1.0 normal; 0.9 is a little slower) |

@@ -408,6 +408,20 @@ class ClaudeConfig(_Section):
     key_file: str = "anthropic_api_key"  # under data_dir; read only when no other user can read it (chmod 600)
 
 
+# Services LittleBot no longer listens or speaks with (2026-12-11). A config file or a kept dashboard choice that
+# names one still loads: the name is dropped, and the new services take its place behind the ones that stay.
+RETIRED_STT = ("deepgram", "cartesia", "openai")
+RETIRED_TTS = ("openai", "local")  # the robot's own voice is always the last resort, without being listed
+
+
+def _without(v: Any, retired: tuple[str, ...], now: list[str]) -> Any:
+    if not isinstance(v, (list, tuple)) or not any(n in retired for n in v):
+        return v
+    kept = [n for n in dict.fromkeys(v) if n not in retired]
+    order = kept + [n for n in now if n not in kept]
+    return [n for n in order if n != "vosk"] + [n for n in order if n == "vosk"]  # the robot's own listens last
+
+
 class AssistantConfig(_Section):
     """The fast voice pipeline (littlebot/assistant, docs/ASSISTANT.md): streaming speech-to-text with end-of-turn
     detection -> one brain call that talks, uses tools, sets the face and puts cards up -> streaming text-to-speech,
@@ -420,14 +434,26 @@ class AssistantConfig(_Section):
     # Speech-to-text, first that works: deepgram (streaming, end-of-turn built in), cartesia (Ink 2, the same kind;
     # not a default), assemblyai (Universal-3.6 Pro, the same kind; not a default), openai (after LittleBot's own
     # end-of-turn), vosk (on the robot, offline).
-    stt: list[Literal["deepgram", "cartesia", "assemblyai", "openai", "vosk"]] = Field(
-        default_factory=lambda: ["deepgram", "openai", "vosk"])
+    # (2026-12-11, the owner: AssemblyAI 3.7 first, ElevenLabs Scribe v3 Live behind it; Deepgram, Cartesia Ink and
+    # OpenAI are out. A config file or a dashboard choice that still names one of them has it dropped, see
+    # _retired. Vosk stays: it is what listens with the internet down.)
+    stt: list[Literal["assemblyai", "elevenlabs", "vosk"]] = Field(
+        default_factory=lambda: ["assemblyai", "elevenlabs", "vosk"])
     # Other streaming services fed the same sound in every chat, to compare: what each heard is logged side by side
     # (needs log_words; scripts/stt_compare.py lists the differences) and they change nothing. One name, a list
     # ([cartesia, assemblyai]), or "" = off.
-    stt_shadow: list[Literal["deepgram", "cartesia", "assemblyai"]] = Field(default_factory=list)
+    stt_shadow: list[Literal["assemblyai", "elevenlabs"]] = Field(default_factory=lambda: ["elevenlabs"])
     cartesia_stt_model: str = "ink-2"
-    assemblyai_stt_model: str = "universal-3-6-pro"
+    assemblyai_stt_model: str = "assemblyai-stt-3-7-realtime-agent"
+    # Voice Focus: AssemblyAI keeps the voice at the microphone and turns down the TV and far-off voices before
+    # making words. near-field (the stronger; AssemblyAI describes it for a microphone close to the mouth) |
+    # far-field (described for a microphone across a room, like LittleBot's) | "" = off. The threshold, 0 to 1
+    # (its own default 0.5): higher filters more, and may drop a quiet talker.
+    assemblyai_voice_focus: Literal["", "near-field", "far-field"] = "near-field"
+    assemblyai_voice_focus_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    # ElevenLabs Scribe (stt/scribe.py). The background filter is off by default there; on here for the TV.
+    elevenlabs_stt_model: str = "scribe_v3_live"
+    elevenlabs_stt_filter_background: bool = True
     # AssemblyAI ends a turn after this much quiet even when the words don't read as finished (Deepgram's 3000 ms
     # made three of twenty turns end 3-4 s late on the robot, 2026-11-02; its own 1280 still ended them ~1.5 s after
     # the voice stopped; 560 ended them ~0.8 s after, which cut some sentences off mid-way: this ends them ~1 s after,
@@ -457,9 +483,12 @@ class AssistantConfig(_Section):
     openai_stt_model: str = "gpt-4o-mini-transcribe"
     language: str = "en"
     # Text-to-speech, first that works: cartesia (fastest first audio), elevenlabs, openai, local (piper / espeak).
-    tts: list[Literal["cartesia", "elevenlabs", "openai", "local"]] = Field(
-        default_factory=lambda: ["cartesia", "elevenlabs", "openai", "local"])
-    cartesia_model: str = "sonic-3"
+    # (2026-12-11, the owner: Sonic 3.6 first, ElevenLabs v4 Turbo, Fish Audio and Qwen behind it to compare; the
+    # older backups, OpenAI's voice and the robot's own, are out of the order. The robot's own voice is still the
+    # last resort when no service answers: without it LittleBot would say nothing with the internet down.)
+    tts: list[Literal["cartesia", "elevenlabs", "fish", "qwen"]] = Field(
+        default_factory=lambda: ["cartesia", "elevenlabs", "fish", "qwen"])
+    cartesia_model: str = "sonic-3.6"
     # "Tessa": an emotive voice Cartesia recommends for companions (soft, warm; follows the emotion below). The
     # earlier default, "Katie" (f786b574-daa5-4673-aa0c-cbe3e8534c02), sounded too forceful on the robot.
     cartesia_voice: str = "6ccbfb76-1fc6-48f7-b71d-91ac6298247b"
@@ -481,7 +510,21 @@ class AssistantConfig(_Section):
     # Cartesia over its websocket (one kept-open connection; the HTTP stream if it fails): on the robot
     # (2026-11-03) its first sound came at about 200 ms against 335 ms over HTTP.
     cartesia_websocket: bool = True
-    elevenlabs_model: str = "eleven_flash_v2_5"
+    # Eleven v4 Turbo. ElevenLabs documents it for its "Text to Dialogue" websocket; LittleBot asks for it over the
+    # plain streamed request and, if that is refused, uses elevenlabs_fallback_model for the rest of the run.
+    elevenlabs_model: str = "eleven_v4_turbo"
+    elevenlabs_fallback_model: str = "eleven_flash_v2_5"
+    # Fish Audio (S3 Pro). fish_voice: a voice model's ID from fish.audio ("" = the service's own default voice).
+    fish_model: str = "s3-pro"
+    fish_voice: str = ""
+    fish_latency: Literal["low", "normal", "balanced"] = "balanced"
+    # Qwen TTS (Alibaba Cloud Model Studio, the international endpoint). Voices: Cherry, Serena, Ethan, Jennifer ...
+    # qwen-audio-3.1-tts-plus needs qwen_workspace_id (Model Studio's workspace ID: it is part of the address);
+    # its voices: longanhuan_v3.1, longanlingxin_v3.1, longanfengyue_v3.1, xunanchuan_v3.1. The English-named
+    # voices (Emily_v3.1, Luna_v3.1 ...) belong to qwen-audio-3.1-tts-flash. tts/qwen.py.
+    qwen_model: str = "qwen-audio-3.1-tts-plus"
+    qwen_voice: str = "longanhuan_v3.1"
+    qwen_workspace_id: str = ""
     elevenlabs_voice: str = "cgSgspJ2msm6clMCkdW9"  # "Jessica": warm, conversational
     openai_tts_model: str = "gpt-4o-mini-tts"
     openai_tts_voice: str = "coral"
@@ -555,12 +598,22 @@ class AssistantConfig(_Section):
 
     @field_validator("stt_shadow", mode="before")
     @classmethod
-    def _one_or_more(cls, v: Any) -> Any:  # "cartesia" (as before) = [cartesia]; "" or none = off
+    def _one_or_more(cls, v: Any) -> Any:  # "assemblyai" = [assemblyai]; "" or none = off
         if v is None or v == "":
             return []
         if isinstance(v, str):
-            return [v]
-        return list(dict.fromkeys(v)) if isinstance(v, (list, tuple)) else v
+            v = [v]
+        return [n for n in dict.fromkeys(v) if n not in RETIRED_STT] if isinstance(v, (list, tuple)) else v
+
+    @field_validator("stt", mode="before")
+    @classmethod
+    def _retired_stt(cls, v: Any) -> Any:
+        return _without(v, RETIRED_STT, ["assemblyai", "elevenlabs", "vosk"])
+
+    @field_validator("tts", mode="before")
+    @classmethod
+    def _retired_tts(cls, v: Any) -> Any:
+        return _without(v, RETIRED_TTS, ["cartesia", "elevenlabs", "fish", "qwen"])
 
 
 class SkillsConfig(_Section):
@@ -1277,6 +1330,8 @@ class LittleBotConfig(BaseModel):
     cartesia_api_key: SecretStr | None = Field(default=None, exclude=True)
     assemblyai_api_key: SecretStr | None = Field(default=None, exclude=True)
     elevenlabs_api_key: SecretStr | None = Field(default=None, exclude=True)
+    fish_api_key: SecretStr | None = Field(default=None, exclude=True)
+    dashscope_api_key: SecretStr | None = Field(default=None, exclude=True)  # Qwen TTS (Alibaba Cloud Model Studio)
     home_assistant_token: SecretStr | None = Field(default=None, exclude=True)
     # The traffic services (littlebot/info/traffic.py, docs/TRAFFIC.md): either one is enough.
     google_maps_api_key: SecretStr | None = Field(default=None, exclude=True)
@@ -1328,6 +1383,8 @@ EXTRA_KEYS: tuple[tuple[str, str, str], ...] = (
     ("cartesia_api_key", "CARTESIA_API_KEY", "cartesia_api_key"),
     ("assemblyai_api_key", "ASSEMBLYAI_API_KEY", "assemblyai_api_key"),
     ("elevenlabs_api_key", "ELEVENLABS_API_KEY", "elevenlabs_api_key"),
+    ("fish_api_key", "FISH_API_KEY", "fish_api_key"),
+    ("dashscope_api_key", "DASHSCOPE_API_KEY", "dashscope_api_key"),
     ("home_assistant_token", "HOME_ASSISTANT_TOKEN", "home_assistant_token"),
     ("google_maps_api_key", "GOOGLE_MAPS_API_KEY", "google_maps_api_key"),
     ("tomtom_api_key", "TOMTOM_API_KEY", "tomtom_api_key"),

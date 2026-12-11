@@ -11,13 +11,11 @@ const PIPELINES = [
   { value: 'live', label: 'GPT-Live (ChatGPT’s own voice)' },
 ];
 const LISTEN = [
-  { value: 'deepgram', label: 'Deepgram Flux', key: 'deepgram', note: 'Fast, and knows when you have finished talking.' },
-  { value: 'cartesia', label: 'Cartesia Ink 2', key: 'cartesia', note: 'Among the most accurate in public tests. Doesn’t say which words it was unsure of.' },
-  { value: 'assemblyai', label: 'AssemblyAI Universal-3.6 Pro', key: 'assemblyai', note: 'Most accurate in its maker’s test. Words come only in pauses, so talking over LittleBot stops it a little later.' },
-  { value: 'openai', label: 'OpenAI', key: 'openai', note: 'Writes it down after you pause: slower.' },
+  { value: 'assemblyai', label: 'AssemblyAI 3.7 Realtime-Agent', key: 'assemblyai', note: 'The main one. Voice Focus turns down the TV and far-off voices.' },
+  { value: 'elevenlabs', label: 'ElevenLabs Scribe v3 Live', key: 'elevenlabs', note: 'The backup, with its background filter on.' },
   { value: 'vosk', label: 'Vosk (on the robot)', key: null, note: 'No internet needed; the least accurate.' },
 ];
-const COMPARE = LISTEN.slice(0, 3);
+const COMPARE = LISTEN.slice(0, 2);
 const BRAINS = [
   { value: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', note: 'The fastest and cheapest.' },
   { value: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', note: 'Smarter, but it always thinks first, so answers start later. About 20× Haiku 5.5’s price.' },
@@ -30,10 +28,10 @@ const DEEP = [
   { value: 'claude-opus-5-5', label: 'Claude Opus 5.5 (slower)' },
 ];
 const SPEAK = [
-  { value: 'cartesia', label: 'Cartesia Sonic', key: 'cartesia', note: 'The fastest natural voice. Pick its voice below.' },
-  { value: 'elevenlabs', label: 'ElevenLabs', key: 'elevenlabs', note: 'Natural, a little slower to start.' },
-  { value: 'openai', label: 'OpenAI', key: 'openai', note: 'Natural, slower to start.' },
-  { value: 'local', label: 'On the robot', key: null, note: 'Robotic, but needs no internet.' },
+  { value: 'cartesia', label: 'Cartesia Sonic 3.6', key: 'cartesia', note: 'The main voice. Pick its voice below.' },
+  { value: 'elevenlabs', label: 'ElevenLabs v4 Turbo', key: 'elevenlabs', note: 'To compare with Cartesia.' },
+  { value: 'fish', label: 'Fish Audio S3 Pro', key: 'fish', note: 'To compare with Cartesia.' },
+  { value: 'qwen', label: 'Qwen Audio 3.1 TTS Plus', key: 'dashscope', note: 'To compare. Also needs assistant.qwen_workspace_id in config/local.yaml.' },
 ];
 const GENDERS = [['', 'Any voice'], ['feminine', 'Feminine'], ['masculine', 'Masculine'], ['gender_neutral', 'Neutral']];
 

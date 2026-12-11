@@ -502,10 +502,10 @@ async def test_pipeline_choice() -> None:
     ctx = make_test_context()
     svc = AssistantService(ctx)
     assert ctx.config.assistant.pipeline == "auto" and not svc.use_cascade()
-    assert "GPT-Live until DEEPGRAM_API_KEY" in svc.pipeline_reason()
+    assert "GPT-Live until ASSEMBLYAI_API_KEY or ELEVENLABS_API_KEY" in svc.pipeline_reason()
     from pydantic import SecretStr
 
-    ctx.config.deepgram_api_key = SecretStr("dg")
+    ctx.config.assemblyai_api_key = SecretStr("dg")
     ctx.config.cartesia_api_key = SecretStr("ca")
     assert svc.use_cascade() and "Cartesia" in svc.pipeline_reason()
     assert "dg" not in str(svc.status()) and "ca\"" not in str(svc.status())

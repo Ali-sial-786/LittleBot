@@ -56,50 +56,51 @@ async def svc(dctx):
 async def test_a_choice_goes_over_the_config_file_and_back(authed, dctx, svc) -> None:
     a = dctx.config.assistant
     d = (await authed.get("/api/assistant/setup")).json()
-    assert d["choices"]["stt"] == {"value": ["deepgram", "openai", "vosk"], "file": ["deepgram", "openai", "vosk"],
-                                   "changed": False}
+    assert d["choices"]["stt"] == {"value": ["assemblyai", "elevenlabs", "vosk"],
+                                   "file": ["assemblyai", "elevenlabs", "vosk"], "changed": False}
     assert d["choices"]["brain"]["value"] is None and d["running"] is True  # the tests' config has no Claude
     old_tts = svc._tts = Closable()
 
-    r = await authed.put("/api/assistant/setup", json={"listen": "assemblyai", "speak": "elevenlabs"})
+    r = await authed.put("/api/assistant/setup", json={"listen": "elevenlabs", "speak": "fish"})
     assert r.status_code == 200, r.text
     d = r.json()
-    assert d["choices"]["stt"]["value"] == ["assemblyai", "deepgram", "openai", "vosk"] and d["choices"]["stt"]["changed"]
-    assert a.stt == ["assemblyai", "deepgram", "openai", "vosk"]  # in the config: every reader sees it
-    assert a.tts == ["elevenlabs", "cartesia", "openai", "local"]
+    assert d["choices"]["stt"]["value"] == ["elevenlabs", "assemblyai", "vosk"] and d["choices"]["stt"]["changed"]
+    assert a.stt == ["elevenlabs", "assemblyai", "vosk"]  # in the config: every reader sees it
+    assert a.tts == ["fish", "cartesia", "elevenlabs", "qwen"]
     await settle()
     assert svc._tts is None and old_tts.closed  # made again from the new choices for the next question
 
-    d = (await authed.put("/api/assistant/setup", json={"listen": "deepgram"})).json()
-    assert d["choices"]["stt"] == {"value": ["deepgram", "openai", "vosk"], "file": ["deepgram", "openai", "vosk"],
-                                   "changed": False}  # the file's own: not kept, so the file decides again
+    d = (await authed.put("/api/assistant/setup", json={"listen": "assemblyai"})).json()
+    assert d["choices"]["stt"] == {"value": ["assemblyai", "elevenlabs", "vosk"],
+                                   "file": ["assemblyai", "elevenlabs", "vosk"], "changed": False}  # the file's own: not kept, so the file decides again
     assert not dctx.settings.is_stored("assistant.stt")
 
 
 async def test_compare_brain_voice_then_everything_back(authed, dctx, svc) -> None:
     r = await authed.put("/api/assistant/setup", json={
-        "compare": ["cartesia", "assemblyai", "cartesia"], "log_words": True, "brain": "claude-sonnet-5-5",
+        "compare": ["assemblyai", "assemblyai"], "log_words": True, "brain": "claude-sonnet-5-5",
         "deep_model": "off", "cartesia_voice": VOICE, "pipeline": "cascade"})
     assert r.status_code == 200, r.text
     c = dctx.config
-    assert c.assistant.stt_shadow == ["cartesia", "assemblyai"] and c.assistant.log_words is True
+    assert c.assistant.stt_shadow == ["assemblyai"] and c.assistant.log_words is True
     assert c.claude.model == "claude-sonnet-5-5" and c.assistant.deep_model is None
     assert c.assistant.cartesia_voice == VOICE and c.assistant.pipeline == "cascade"
-    assert svc.status()["choices"]["stt_shadow"] == ["cartesia", "assemblyai"]
+    assert svc.status()["choices"]["stt_shadow"] == ["assemblyai"]
 
     d = (await authed.post("/api/assistant/setup/reset")).json()
     assert not any(x["changed"] for x in d["choices"].values())
     assert not any(dctx.settings.is_stored(k) for k in CONFIG_OVERRIDES)
-    assert c.assistant.stt_shadow == [] and c.claude.model is None
+    assert c.assistant.stt_shadow == ["elevenlabs"] and c.claude.model is None
     assert c.assistant.deep_model == "claude-sonnet-5-5" and c.assistant.pipeline == "auto"
 
 
 async def test_bad_choices_are_refused(authed, dctx, svc) -> None:
     for body in ({}, {"listen": "siri"}, {"compare": ["openai"]}, {"cartesia_voice": "not a voice!"},
-                 {"brain": "gpt-9"}, {"deep_model": "claude-haiku-5-5"}, {"speak": "deepgram"}, {"made_up": 1}):
+                 {"brain": "gpt-9"}, {"deep_model": "claude-haiku-5-5"}, {"speak": "deepgram"}, {"listen": "deepgram"},
+                 {"speak": "openai"}, {"made_up": 1}):
         r = await authed.put("/api/assistant/setup", json=body)
         assert r.status_code == 422, body
-    assert dctx.config.assistant.stt == ["deepgram", "openai", "vosk"]
+    assert dctx.config.assistant.stt == ["assemblyai", "elevenlabs", "vosk"]
     with pytest.raises(ValueError):  # the same check as the config file's, for any other setter
         dctx.settings.set("assistant.tts", ["siri"])
 

@@ -23,10 +23,11 @@ const ANSWER_KEY = 'littlebot.assistant.answer';
 // where an answer is spoken: [value, label]
 const ANSWER_FROM = [['robot', 'LittleBot speaks the answer'], ['phone', 'This phone speaks the answer (LittleBot’s voice)'], ['both', 'Both speak the answer'], ['none', 'No voice: text only']];
 const KEY_HELP = {
-  deepgram: 'DEEPGRAM_API_KEY: fast speech-to-text that knows when you have finished talking',
-  cartesia: 'CARTESIA_API_KEY: the fastest natural voice',
-  elevenlabs: 'ELEVENLABS_API_KEY: natural voice (used when Cartesia is not set)',
-  openai: 'OPENAI_API_KEY: backup speech-to-text and voice',
+  assemblyai: 'ASSEMBLYAI_API_KEY: speech-to-text that knows when you have finished talking',
+  cartesia: 'CARTESIA_API_KEY: the main natural voice',
+  elevenlabs: 'ELEVENLABS_API_KEY: the backup speech-to-text (Scribe) and a voice to compare',
+  fish: 'FISH_API_KEY: Fish Audio, a voice to compare',
+  dashscope: 'DASHSCOPE_API_KEY: Qwen, a voice to compare',
   anthropic: 'ANTHROPIC_API_KEY: Claude, the brain',
 };
 
