@@ -120,7 +120,7 @@ RAISED_MAX_HZ = 420.0
 # echo canceller as it gets loud again after a pause: 0.37 at 252 Hz in 0.1 s on the robot (2026-12-11; its voice
 # is about 248 Hz), louder than the level the speaker was asked to play. Someone shouting over it reads at their
 # own pitch (130 and 170 Hz the same evening).
-RAISED_OWN_PITCH = 0.12
+RAISED_OWN_PITCH = 0.2  # (0.12 let one through at 254 Hz the same night)
 RAISED_OWN_BACK_S = 1.2  # the voice's pitch over this long before now (its echo is up to a second late)
 FAST_SPEECH_S = 0.2  # voice recognition says a grown-up: this much speech is enough
 # A stop word ("stop", "wait" ... littlebot/chatgpt/stop_words.py) quiets the voice however short it was, when the
@@ -430,7 +430,11 @@ class BargeInDetector:
         if loud and now - run.onset + 1e-6 >= need and run.adult >= ADULT_SHARE * frames and theirs:
             self.fired, self.run = run, None
             return True
-        if loud and not run.no_raise and self._raised(run):
+        # With a voice being answered, a raised voice is theirs only at their pitch. LittleBot's own voice comes
+        # back past the echo canceller at 0.5 to 0.9 on its loud syllables, far over anything the speaker was asked
+        # to play: three answers in a row were cut that way at 254, 264 and 417 Hz, none of it at the owner's pitch
+        # (in_band=0; the robot, 2026-12-11). The owner's own cut-ins as a raised voice read at 130 and 170 Hz.
+        if loud and not run.no_raise and (self.floor_band is None or theirs) and self._raised(run):
             run.raised = True
             self.fired, self.run = run, None
             return True
