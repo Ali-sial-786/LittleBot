@@ -578,7 +578,9 @@ class AssistantConfig(_Section):
     # Only a sound at least this loud at its loudest (RMS 0..1) can interrupt: a far-off voice or the TV in the
     # next room, quieter than this at the microphone, never pauses it. The owner talking to it from the same
     # room measured 0.17 to 0.45; raise it if far sounds still pause it, lower it if you have to speak up. 0: off.
-    interrupt_near_level: float = Field(default=0.1, ge=0.0, le=0.9)
+    # 0.25 since 2026-12-11 (the robot's log that day: the owner's five interruptions peaked at 0.29 to 0.45, a
+    # background voice at their pitch that paused it at 0.20, another that was passed over at 0.07)
+    interrupt_near_level: float = Field(default=0.25, ge=0.0, le=0.9)
     # With a voice being answered, a very loud short sound ("STOP!") interrupts only at that voice's pitch (the fix
     # of 2026-12-11: LittleBot's own voice cut three answers at 254 to 417 Hz). false: at any grown-up's pitch.
     interrupt_raised_at_their_pitch: bool = True
