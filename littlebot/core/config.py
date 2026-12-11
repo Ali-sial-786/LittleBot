@@ -521,11 +521,15 @@ class AssistantConfig(_Section):
     history_turns: int = Field(default=12, ge=0, le=60)  # earlier exchanges sent with each question
     history_minutes: float = Field(default=15.0, ge=0.0, le=240.0)  # kept in memory (RAM only) between sessions
     barge_in: bool = True  # talk over LittleBot to interrupt it (needs echo cancelling, as GPT-Live's)
-    # What interrupts an answer. "words": it talks on while it listens to whoever talks over it, and stops once
-    # speech-to-text has their words ("can you show me the hourly forecast?"); a sound that isn't words to it, a
-    # far-off voice or a noise, never pauses it. "talk": any voice over it pauses it at once to listen (and it
-    # resumes on a false alarm). "stop_word": only "stop", "wait", "hold on" ... The stop words work in all three.
-    interrupt: Literal["words", "stop_word", "talk"] = "words"
+    # What interrupts an answer. "talk": a voice near the robot pauses it at once to listen, and their words stop
+    # it (it resumes if there were none). "words": it talks on while it listens and stops once speech-to-text
+    # has their words; on the robot speech-to-text heard nothing over the voice that way (2026-12-11), so it is
+    # not the default. "stop_word": only "stop", "wait", "hold on" ... The stop words work in all three.
+    interrupt: Literal["words", "stop_word", "talk"] = "talk"
+    # Only a sound at least this loud at its loudest (RMS 0..1) can interrupt: a far-off voice or the TV in the
+    # next room, quieter than this at the microphone, never pauses it. The owner talking to it from the same
+    # room measured 0.17 to 0.45; raise it if far sounds still pause it, lower it if you have to speak up. 0: off.
+    interrupt_near_level: float = Field(default=0.1, ge=0.0, le=0.9)
     thinking_sound: bool = True  # a soft sound while a slow tool runs
     earcon: bool = True  # a short sound when the wake word is heard (skipped when they keep talking)
     expressions: bool = True  # the brain's [happy] / [curious] tags drive the face sentence by sentence

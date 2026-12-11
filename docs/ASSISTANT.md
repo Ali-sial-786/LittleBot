@@ -72,12 +72,14 @@ wins over both). After an ssh change restart: `systemctl --user restart littlebo
    `[curious]` ...), and a card goes up when seeing helps (the forecast, a recipe, a list, a timer).
 3. It keeps listening for **8 seconds** (`assistant.follow_up_seconds`; 12 s when it asked you something): ask the
    next question without the wake word. Then it goes back to waiting for "Hey LittleBot".
-4. Talk over it to interrupt ("can you show me the hourly forecast?"). It talks on while it listens to you and
-   stops once speech-to-text has your words, so a sound that isn't words to it (a far-off voice, a noise) never
-   pauses it: `assistant.interrupt` is `words` (echo cancelling must be on). "Stop" quiets it at once; "wait" /
-   "hold on" quiets it and it listens. The other two settings: `talk` (any voice over it pauses it at once, and it
-   resumes after a false alarm) and `stop_word` (only the stop words interrupt). To change it:
-   `ssh alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/set_config.py assistant.interrupt talk && systemctl --user restart littlebot"`
+4. Talk over it to interrupt ("can you show me the hourly forecast?"): it pauses to listen, and your words stop
+   it (it carries on if there were none). Only a voice near the robot does this: a sound quieter than
+   `assistant.interrupt_near_level` (0.1) at the microphone, a far-off voice or the TV in the next room, never
+   pauses it. If far sounds still pause it, raise that number; if you have to speak up, lower it:
+   `ssh alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/set_config.py assistant.interrupt_near_level 0.15 && systemctl --user restart littlebot"`
+   "Stop" quiets it at once; "wait" / "hold on" quiets it and it listens. `assistant.interrupt` can also be
+   `words` (it talks on until speech-to-text has your words; on the robot speech-to-text heard nothing over the
+   voice that way, 2026-12-11) or `stop_word` (only the stop words interrupt).
    Telling it to stop in any words ("stop talking", "shh", "end the call", "that's all", "can you be quiet")
    ends the conversation **without a word**; "wait" / "hold on" only pauses it and it listens. Words said while
    it's still thinking are added to your question (but a stop ends it there too). If it talks on after a "stop":

@@ -1470,3 +1470,54 @@ async def test_listening_through_only_yeah_said_over_it_changes_nothing(call):
         assert not audio.interrupted and audio.speaking and c.events == ["carried_on"] and audio.false_alarms == 0
     finally:
         audio.close()
+
+
+# --------------------------------------------------------------------------- only a voice near the robot
+async def _over(c: Call, level: float, secs: float = 1.2) -> int | None:
+    cut = None
+    for i, u in enumerate(frames_of(voiced(120, secs, level, seed=13))):
+        await c.tick(user=u)
+        if cut is None and c.audio.interrupted:
+            cut = i
+    return cut
+
+
+async def test_a_far_off_voice_never_pauses_it_however_long_it_goes_on(call, caplog):
+    # "There's some really far background sound that it keeps pausing it" (the robot's owner, 2026-12-10)
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call(near_level=0.1)
+    try:
+        await c.warm_up()
+        assert await _over(c, 0.05, 2.0) is None  # louder than the echo left, but far from the robot
+        for _ in range(20):
+            await c.tick()
+        assert c.events == [] and audio.speaking and audio.barge_ins == 0
+        assert all(p.any() for p in c.played[-60:])
+        assert "barge-in not taken: why=far" in caplog.text
+    finally:
+        audio.close()
+
+
+async def test_a_voice_near_the_robot_pauses_it_and_sooner(call):
+    # the owner's own tries (2026-12-11) peaked at 0.17 to 0.45, in bursts of 0.2 to 0.3 s
+    audio, c = call(near_level=0.1)
+    try:
+        await c.warm_up()
+        cut = await _over(c, 0.2, 0.5)
+        assert cut is not None and 8 <= cut <= 13  # about 0.2 s of it
+        assert c.events == ["interrupted"] and audio.voice_held and not audio.speaking
+    finally:
+        audio.close()
+
+
+def test_the_near_level_comes_from_the_assistants_config():
+    from littlebot.assistant.service import AssistantService
+    from littlebot.testing import make_test_context
+
+    ctx = make_test_context()
+    try:
+        assert ctx.config.assistant.interrupt == "talk" and ctx.config.assistant.interrupt_near_level == 0.1
+        audio = AssistantService(ctx)._default_audio()
+        assert audio.barge.near_level == 0.1 and not audio.listen_through and not audio.stop_words_only
+    finally:
+        ctx.db.close()

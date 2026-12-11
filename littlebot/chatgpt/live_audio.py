@@ -116,6 +116,7 @@ RAISED_OVER = 4.0  # its loudest frame over the threshold when it began
 RAISED_MIN_LEVEL = 0.3  # and at least this loud (RMS; talking at arm's length is about 0.05)
 RAISED_VOICED = 3  # frames with a pitch (a bang has none)
 RAISED_MAX_HZ = 420.0
+NEAR_SPEECH_S = 0.2  # a voice near the robot (BargeInSettings.near_level): this much speech is enough
 FAST_SPEECH_S = 0.2  # voice recognition says a grown-up: this much speech is enough
 # A stop word ("stop", "wait" ... littlebot/chatgpt/stop_words.py) quiets the voice however short it was, when the
 # detector heard this many frames louder than the voice's echo in a run that was still going at most STOP_RUN_S
@@ -197,6 +198,9 @@ class BargeInSettings:
     min_level: float = 0.008  # and at least this loud (RMS, full scale 1.0)
     max_pitch_hz: float = 260.0  # voiced above this: a child (doesn't interrupt)
     false_alarm_s: float = 2.5  # no words from ChatGPT by then: the voice carries on
+    # Only a voice near the robot talks over it: a sound whose loudest moment stays under this (RMS) never does,
+    # however long it goes on (a far-off voice, the TV in the next room). 0: any sound over the threshold may.
+    near_level: float = 0.0
 
     @classmethod
     def from_config(cls, cfg: Any) -> BargeInSettings:
@@ -403,6 +407,11 @@ class BargeInDetector:
         # not count against them: LittleBot's own voice coming back then passed whenever a quarter of it read at
         # their pitch, and it paused itself four times in one answer; the robot, 2026-12-10.)
         theirs = run.adult > run.child
+        near = self.s.near_level
+        if near > 0:
+            if run.peak < near:
+                return False  # far off so far (it may still come nearer: the run goes on)
+            need = min(need, NEAR_SPEECH_S)  # this close and at their pitch: sooner ("can you..." in bursts)
         if loud and now - run.onset + 1e-6 >= need and run.adult >= ADULT_SHARE * frames and theirs:
             self.fired, self.run = run, None
             return True
@@ -457,6 +466,8 @@ class BargeInDetector:
             why = "other_voice" if run.other_voice else "child_by_voice"
         elif run.own_voice:
             why = "own_voice"
+        elif 0 < run.peak < self.s.near_level:
+            why = "far"
         elif speech + 1e-6 < (FAST_SPEECH_S if run.grown_up else self.s.speech_s):
             why = "short"
         elif run.adult + run.child == 0:
