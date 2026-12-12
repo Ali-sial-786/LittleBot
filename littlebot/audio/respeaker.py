@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 
 HEADER = "# LittleBot ReSpeaker USB "
-PIN = "node.passive = true node.dont-fallback = true node.dont-move = true node.linger = true"
+PIN = ("node.passive = true node.dont-fallback = true node.dont-move = true node.linger = true "
+       "state.restore-target = false")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -48,7 +49,7 @@ class Profile:
             combine.latency-compensate = true
             combine.props = {{ audio.position = [ FL FR ] priority.session = 1 }}
             stream.props = {{ audio.position = [ MONO ] node.passive = true
-                             node.dont-fallback = true node.dont-move = true }}
+                             node.dont-fallback = true node.dont-move = true state.restore-target = false }}
             stream.rules = [
                 {rule("playback", self.speaker, "FL")}
                 {rule("reference", self.reference, "FR")}

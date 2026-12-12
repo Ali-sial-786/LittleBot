@@ -12,7 +12,7 @@ from scripts import respeaker_usb as usb
 
 @pytest.fixture
 def sample():
-    voice = usb.test_voice(6, rate=usb.RATE, level=0.12)
+    voice = np.concatenate([usb.test_voice(2, rate=usb.RATE, level=0.12, seed=i) for i in (7, 8, 9)])
     played, windows = usb.signals(voice, (-10, 0, 20))
     mic = played * 0.45
     # Channel 1 leaks the digital reference. Channel 0 rejects echo only at +20 ms.
@@ -34,6 +34,81 @@ def test_timing_and_repeatability(sample):
     assert 22 < rows[-1].reduction < 26
 
 
+@pytest.mark.parametrize("seconds,delays", [(2, (0,)), (6, usb.DELAYS), (10, (20,))])
+def test_paired_warmup_and_short_reference_gaps(seconds, delays, monkeypatch):
+    def unavailable(*args):
+        raise usb.TTSError("unavailable in test")
+
+    monkeypatch.setattr(usb.EspeakTTS, "synthesize", unavailable)
+    voice = usb.speech(seconds, confirm=seconds == 10)
+    played, windows = usb.signals(voice, delays)
+    assert list(windows) == ["warmup", "speaker", *delays, "repeat", "reference"]
+    assert all(usb.rms(x) > 0.1 for x in played[windows["warmup"]].T)
+    audible = np.flatnonzero(np.abs(played[:, 1]) > 0.01)
+    assert np.max(np.diff(audible)) < 3 * usb.RATE
+    for name in ("speaker", "repeat", "reference"):
+        active = int(name == "reference")
+        assert np.array_equal(played[windows[name], active], voice[-usb.PHRASE:])
+        assert not played[windows[name], 1 - active].any()
+    for col in range(2):
+        usb.check_monitor(played[:, col], played[:, col], windows, "monitor")
+
+
+def test_processed_mono_and_failed_controls_still_explain_delays(sample, capsys):
+    played, windows, _ = sample
+    # Reproduce the robot's levels including much louder audio during the Lite-only block.
+    x = played[:, 0].copy() * 0.05
+    x[:usb.RATE // 2] = 0.0111
+    for name, level in (("speaker", 0.0126), ("repeat", 0.0098), ("reference", 0.1083)):
+        x[windows[name]] = played[windows["speaker"], 0] * (level / 0.12)
+    assert not usb.analyse(np.column_stack((x, x)), played, windows, 0.1)
+    text = capsys.readouterr().out
+    assert "identical sample for sample" in text
+    assert "too weak" in text and "follows the Lite-only phrase" in text
+    assert text.count("ms  paired") == 3 and "reduction" not in text
+
+
+def test_reference_noise_is_distinguished_from_a_returned_phrase(sample, capsys):
+    played, windows, mic = sample
+    x = mic[:, 0]
+    x[windows["reference"]] = np.random.default_rng(5).normal(0, 0.1, usb.PHRASE)
+    assert not usb.analyse(np.column_stack((x, x)), played, windows, 0.1)
+    assert "without matching" in capsys.readouterr().out
+
+
+def test_loud_residual_cannot_hide_behind_a_clean_last_phrase(sample):
+    played, windows, mic = sample
+    middle = slice(windows[20].start + usb.PHRASE, windows[20].stop - usb.PHRASE)
+    mic[middle, 0] = 0.04
+    assert not any(r.passed for r in usb.analyse(mic, played, windows, 0.1))
+
+
+def test_microphone_and_monitor_links_must_be_physical():
+    targets = ["mic", "speaker", "ref"]
+    links = {f"{name}:{'monitor' if i else 'capture'}_{side}": [f"{usb.PREFIX}_rec{i}:input_{side}"]
+             for i, name in enumerate(targets) for side in ("FL", "FR")}
+    usb.check_inputs(targets, links)
+    links["ref:monitor_FL"].append(f"{usb.PREFIX}_rec0:input_FL")
+    with pytest.raises(ValueError, match="Expected recording from mic"):
+        usb.check_inputs(targets, links)
+
+
+def test_distinguish_player_gain_from_monitor_gain(capsys):
+    profile = usb.respeaker.Profile("alsa_input.usb-Lite.0", "alsa_output.usb-Speaker.0", "alsa_output.usb-Lite.0")
+
+    def node(name, params):
+        return {"type": "PipeWire:Interface:Node", "info": {
+            "props": {"node.name": name}, "params": {"Props": [params]}}}
+
+    usb.report_gains(profile, [node(usb.PREFIX + "_player", {"channelVolumes": [0.008, 0.008]}),
+                               node(profile.reference, {"monitorVolumes": [0.2, 0.2]}),
+                               node("other_player", {"volume": 0.1})])
+    text = capsys.readouterr().out
+    assert "test player channelVolumes 0.008/0.008" in text
+    assert "Lite output monitorVolumes 0.2/0.2" in text
+    assert "other_player" not in text
+
+
 def test_steady_quiet_speaker_and_different_reference_gain(sample, capsys):
     played, windows, mic = sample
     # A clean low monitor volume tripped the original fixed 0.001 RMS cutoff.
@@ -44,8 +119,19 @@ def test_steady_quiet_speaker_and_different_reference_gain(sample, capsys):
     assert valid == windows
     assert [r.delay for r in usb.analyse(mic, played, valid, 0.1) if r.passed] == [20]
     text = capsys.readouterr().out
-    assert "USB speaker" in text and f"{usb.rms(spk[windows['speaker']]):.6f} RMS" in text
+    assert "USB speaker monitor baseline 0.000480 RMS" in text
     assert "Lite reference" in text
+
+
+def test_monitor_drift_within_guard_does_not_change_delay_or_allow_dropouts(sample):
+    played, windows, _ = sample
+    start = windows["speaker"].start
+    drift = 60 * usb.RATE // 1000
+    monitor = np.concatenate((played[:start, 0], np.zeros(drift), played[start:, 0]))
+    usb.check_monitor(monitor, played[:, 0], windows, "speaker")
+    monitor[windows[20].start + drift:windows[20].stop + drift] = 0
+    with pytest.raises(ValueError, match="at \\+20 ms"):
+        usb.check_monitor(monitor, played[:, 0], windows, "speaker")
 
 
 @pytest.mark.parametrize("failure", ["missing", "changed", "crossfeed", "short", "different", "too_quiet"])
@@ -103,7 +189,7 @@ def test_confirmation_cannot_use_a_dropped_signal(sample):
     spk = played[:, 0].copy()
     for delay in (-10, 0, 20):
         spk[windows[delay]] = 0
-    with pytest.raises(ValueError, match="No timing"):
+    with pytest.raises(ValueError, match="No timing|does not follow playback"):
         usb.check_outputs([spk, played[:, 1]], played, windows)
 
 

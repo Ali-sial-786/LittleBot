@@ -18,25 +18,27 @@ and use the usual listening volume. Run as the desktop user in the Pi's LittleBo
 .venv/bin/python scripts/respeaker_usb.py --apply
 ```
 
-Allow about two quiet minutes. Expect short bursts of buzzing with a longer pause near the start
-of each pass. That pause is when only the Lite receives the signal. Omit `--apply` for measurement only.
-For an 11-second check of both playback paths without installing anything, use
+Allow about 90 quiet seconds. Expect short phrases from LittleBot's offline eSpeak voice, or
+synthetic buzzing if the local voice is unavailable. Stay quiet through the silent end of each pass.
+Omit `--apply` for measurement only. For an 11-second check of both outputs **and the microphone** use
 `.venv/bin/python scripts/respeaker_usb.py --probe`. If multiple USB speakers are
 connected, add `--speaker UACDemo`. Use `wpctl status` to check the names. Both capture and playback
 must be available on the Lite's USB card. Use a duplex profile. Leave `audio.echo_cancel` on `auto`
 and both device settings on automatic so that LittleBot uses the new endpoints.
 
-* The test creates a temporary PipeWire sink. One stereo stream drives the two USB devices.
-  It plays synthetic speech on the speaker alone, on the unused Lite output alone, then on both
-  at eight offsets from −25 to +70 ms. A positive value gives the Lite the reference first.
-  A final speaker-only pass checks that conditions stayed similar.
+* One temporary stereo stream drives both USB devices. The test starts with speech on both
+  to let the board estimate the acoustic delay. Then it briefly withholds the reference and
+  plays a two-second phrase through the USB speaker alone. It repeats this comparison after
+  testing eight offsets from −25 to +70 ms. A positive value gives the Lite the reference first.
+  The last phrase goes to the unused Lite output alone, with the real speaker silent.
 * PipeWire can record a quiet digital copy of a speaker that sounds fine. The test checks each
   output monitor against its own solo playback, comparing the 20 ms loudness pattern and relative
   level. A damaged timing sample is excluded on both channels. A missing or inconsistent control
-  stops the test. The microphone test rejects clipping,
-  unstable or weak baseline echo, a silent mic, leakage from the unused output and incomplete captures.
-  It checks each microphone channel against its own quieter speaker-only baseline.
-* The installation threshold is **at least 10 dB less echo** after two seconds of adaptation and
+  stops the test. The microphone test rejects clipping, unstable or weak baseline echo, a silent mic,
+  excess sound during the Lite-only phrase and incomplete captures. It compares the same words
+  on each channel with its quieter speaker-only baseline. Identical channels are measured once.
+* Installation requires **at least 10 dB less echo** both on those words and over all the speech
+  after two seconds of adaptation, accounting for playback level. It also requires
   **zero 20 ms bursts** at the configured interruption level (0.1 when disabled). The same channel
   and offset must pass again with a different synthetic voice. These are LittleBot's trial criteria.
   They do not guarantee clean speech in every room.
@@ -69,6 +71,12 @@ is a failed test. Rerun calibration after moving a speaker or changing the enclo
   own test pattern. The two RMS numbers can differ. If either is silent, check `wpctl status`
   and the corresponding monitor input's mute and volume in the audio mixer. Avoid raising the
   physical speaker volume just to increase the monitor reading.
+* If playback passes but the microphone controls fail, look at the phrase matches. They compare
+  changes in loudness over time. A strong match on the Lite-only phrase could indicate a returned
+  signal or a response from the chip's echo filter. A loud signal with a weak match could be room
+  noise amplified by automatic gain. Neither result alone identifies the cause. The printed times
+  include recorder startup, so do not use them as the speaker delay. The script also prints
+  PipeWire gains along the test path as linear multipliers. A value of 1 means unchanged.
 * Check that the reference and microphone are unmuted, and the real speaker is audible.
   If the microphone clips, reduce the speaker volume or move the speaker away from the microphones.
   Turning down the recording in PipeWire cannot repair distortion that already happened on the board.
@@ -92,6 +100,14 @@ depends on the board, speaker and room. For a manual replay of a measured settin
 the channel and offset from your results. This bypasses the acoustic checks.
 
 ### Firmware evidence
+
+[Seeed's USB build](https://github.com/respeaker/sln_voice_respeaker_lite/blob/1e37a2be2821c2cf1b98b7d3d453ad70a96be4e3/examples/ffva/ffva_ua.cmake#L6-L16)
+selects USB playback as the reference. Its [USB output code](https://github.com/respeaker/sln_voice_respeaker_lite/blob/1e37a2be2821c2cf1b98b7d3d453ad70a96be4e3/examples/ffva/src/usb/usb_audio.c#L139-L150)
+sends the same processed channel twice. The [default USB pipeline](https://github.com/respeaker/sln_voice_respeaker_lite/blob/1e37a2be2821c2cf1b98b7d3d453ad70a96be4e3/modules/audio_pipelines/reference/adec_alt_arch/audio_pipeline_t1.c#L86-L101)
+requests delay estimation at startup. The [XMOS library it uses](https://github.com/xmos/lib_voice/blob/ac8489b62ae8f24908082a7728df56fe91fc9f28/lib_voice/src/stage1/stage1.c#L37-L70)
+can switch from echo cancellation to two-mic interference cancellation after three seconds
+without reference activity. Short speaker-only comparisons reduce the chance of measuring two
+different processing modes. The published source may differ from a particular factory image.
 
 [Seeed's Lite guide](https://wiki.seeedstudio.com/reSpeaker_usb_v3/) lists onboard AEC.
 [The firmware repository](https://github.com/respeaker/reSpeaker_Lite) lists USB v2.0.7 and documents
@@ -246,8 +262,8 @@ The legacy test unmutes the Lite output and sets it to full volume. Leave its co
 
 ## What isn't known
 
-* Whether the ReSpeaker Lite's chip uses sound played to it as its reference at all. Seeed's pages don't say, and
-  owners report its echo cancelling often does little even with a speaker on its own connector.
+* How closely each factory firmware version matches Seeed's published USB build, and how much
+  echo the board removes with a particular speaker and enclosure.
 * How well it copes with the two devices' clocks drifting.
 * The right `match` number. 0.7 comes from made-up voices here (its own voice 0.9 and up, clipped hard 0.7 to
   0.8, someone at 130 Hz under 0.4). The log's `match=` on the robot is what it should be set from.

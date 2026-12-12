@@ -39,6 +39,7 @@ def test_both_delay_signs_and_direct_cannot_generate_a_second_reference():
         conf = dataclasses.replace(PROFILE, delay_ms=delay).config()
         assert "libpipewire-module-echo-cancel" not in conf and "libspa-aec" not in conf
         assert "combine.latency-compensate = true" in conf
+        assert conf.count("state.restore-target = false") == 3
         assert conf.index(f'"Delay (s)" = {max(delay, 0)/1000:.3f}') < conf.index('name = reference label')
         assert conf.index(f'"Delay (s)" = {max(-delay, 0)/1000:.3f}') > conf.index('name = reference label')
     direct = respeaker.discover(GRAPH, direct=True)
