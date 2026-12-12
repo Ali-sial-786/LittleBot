@@ -1626,6 +1626,26 @@ async def test_the_match_is_only_measured_until_it_is_switched_on(call, caplog, 
         audio.close()
 
 
+async def test_a_sound_turned_down_for_another_reason_has_its_match_in_the_log_too(call, caplog):
+    """Its own voice coming back, known by its pitch as before: the line saying so has how alike it was to what
+    the speaker played (that is the number assistant.interrupt_own_match is set from on the robot)."""
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    _speaks_melodically(c)
+    try:
+        await c.warm_up()
+        for _ in range(40):
+            await c.tick()
+        await _own_voice_back(c, 20)
+        for _ in range(40):
+            await c.tick()
+        assert not audio.interrupted
+        lines = [n for n in _numbers(caplog, "not taken") if "match" in n and n["why"] != "own_sound"]
+        assert lines and max(float(n["match"]) for n in lines) >= 0.5
+    finally:
+        audio.close()
+
+
 def test_a_shout_at_any_pitch_again_with_the_last_fix_switched_off():
     dad_band = (130 / 1.4, 130 * 1.4)
     own = ECHO + NOISE + at(voiced(254, 0.24, 0.8, seed=8, syll=0.5))
@@ -1686,7 +1706,8 @@ def test_the_new_switches_come_from_the_config():
     ctx = make_test_context()
     try:
         c = ctx.config
-        assert (c.assistant.interrupt_own_match, c.assistant.voice_peak_ratio, c.audio.reference_to_mic) == (0, 0, False)
+        assert (c.assistant.interrupt_own_match, c.assistant.voice_peak_ratio, c.audio.reference_to_mic) == (0.5, 0,
+                                                                                                             False)
         assert c.assistant.interrupt_raised_at_their_pitch is True
     finally:
         ctx.db.close()
