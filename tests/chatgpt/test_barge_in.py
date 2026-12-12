@@ -1554,9 +1554,9 @@ def test_the_near_level_comes_from_the_assistants_config():
 
     ctx = make_test_context()
     try:
-        assert ctx.config.assistant.interrupt == "talk" and ctx.config.assistant.interrupt_near_level == 0.25
+        assert ctx.config.assistant.interrupt == "talk" and ctx.config.assistant.interrupt_near_level == 0.1
         audio = AssistantService(ctx)._default_audio()
-        assert audio.barge.near_level == 0.25 and not audio.listen_through and not audio.stop_words_only
+        assert audio.barge.near_level == 0.1 and not audio.listen_through and not audio.stop_words_only
     finally:
         ctx.db.close()
 

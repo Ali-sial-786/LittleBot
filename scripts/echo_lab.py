@@ -63,7 +63,7 @@ CONFIG_KEYS = {
 }
 ON_OFF = ("copy", "raised_pitch", "software_ec")
 # The combinations worth a try, each on top of "tonight" (what main does with nothing switched).
-TONIGHT = {"copy": "off", "software_ec": "on", "limit": "0", "match": "0", "raised_pitch": "on", "near": "0.25",
+TONIGHT = {"copy": "off", "software_ec": "on", "limit": "0", "match": "0", "raised_pitch": "on", "near": "0.1",
            "interrupt": "talk"}
 PRESETS: dict[str, dict[str, str]] = {
     "tonight": {},  # the fixes already made, nothing new

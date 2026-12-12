@@ -74,9 +74,9 @@ wins over both). After an ssh change restart: `systemctl --user restart littlebo
    next question without the wake word. Then it goes back to waiting for "Hey LittleBot".
 4. Talk over it to interrupt ("can you show me the hourly forecast?"): it pauses to listen, and your words stop
    it (it carries on if there were none). Only a voice near the robot does this: a sound quieter than
-   `assistant.interrupt_near_level` (0.25) at the microphone, a far-off voice or the TV in the next room, never
+   `assistant.interrupt_near_level` (0.1) at the microphone, a far-off voice or the TV in the next room, never
    pauses it. If far sounds still pause it, raise that number; if you have to speak up, lower it:
-   `ssh alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/set_config.py assistant.interrupt_near_level 0.3 && systemctl --user restart littlebot"`
+   `ssh alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/set_config.py assistant.interrupt_near_level 0.15 && systemctl --user restart littlebot"`
    "Stop" quiets it at once; "wait" / "hold on" quiets it and it listens. `assistant.interrupt` can also be
    `words` (it talks on until speech-to-text has your words; on the robot speech-to-text heard nothing over the
    voice that way, 2026-12-11) or `stop_word` (only the stop words interrupt).

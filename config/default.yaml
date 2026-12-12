@@ -112,7 +112,7 @@ assistant:  # the fast voice pipeline (docs/ASSISTANT.md): speech-to-text -> Cla
   barge_in: true         # talk over LittleBot to interrupt it (needs echo cancelling, like GPT-Live)
   interrupt: talk        # talk: a voice near the robot pauses it to listen, their words stop it; words: it talks
                          # on until speech-to-text has their words; stop_word: only "stop" / "wait" / "hold on"
-  interrupt_near_level: 0.25  # only a sound this loud at the microphone (RMS) can interrupt: far-off voices and
+  interrupt_near_level: 0.1   # only a sound this loud at the microphone (RMS) can interrupt: far-off voices and
                               # the TV in the next room don't. Higher: less sensitive. 0: off
   # The echo lab's switches (scripts/echo_lab.py, docs/ECHO_LAB.md), all off or as before by default:
   # interrupt_raised_at_their_pitch: true   # a shout interrupts only at the pitch of the voice it answers
