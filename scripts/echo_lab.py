@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import os
 import re
 import shutil
 import signal
@@ -581,6 +582,92 @@ def channels(seconds: float) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- asking the chip itself (read only)
+# On the board's other firmware (I2S) the chip answers over I2C which stage of its processing each channel carries
+# (resource 0xF1; command 0x30: channel 0, 0x40: channel 1; value 0 raw microphone, 1 + echo cancelling, 2 + its
+# second-microphone cleaning, 3 + noise suppression, 4 + automatic gain: the factory setting, as reported by an
+# owner on github.com/respeaker/ReSpeaker_Lite/issues/9). XMOS's own designs take the same commands as USB vendor
+# requests (wValue: the command, with 0x80 to read; wIndex: the resource). Whether Seeed's USB firmware does is
+# written nowhere: this only ASKS (a request the chip doesn't know is refused, nothing is changed).
+TAPS = {0: "the raw microphone", 1: "after echo cancelling", 2: "after echo cancelling and the second-microphone "
+        "cleaning", 3: "after those and noise suppression", 4: "after those, noise suppression and automatic gain"}
+USBDEVFS_CONTROL = 0xC0185500  # _IOWR('U', 0, struct usbdevfs_ctrltransfer) on 64-bit Linux
+
+
+def usb_read(fd: int, request_type: int, command: int, resource: int, length: int = 2) -> bytes | None:
+    """One vendor read from the device's control endpoint; None when it refuses."""
+    import ctypes  # noqa: PLC0415
+    import fcntl  # noqa: PLC0415
+
+    class Transfer(ctypes.Structure):
+        _fields_ = [("bRequestType", ctypes.c_uint8), ("bRequest", ctypes.c_uint8), ("wValue", ctypes.c_uint16),
+                    ("wIndex", ctypes.c_uint16), ("wLength", ctypes.c_uint16), ("timeout", ctypes.c_uint32),
+                    ("data", ctypes.c_void_p)]
+
+    buf = ctypes.create_string_buffer(length)
+    t = Transfer(request_type, 0, command | 0x80, resource, length, 500, ctypes.cast(buf, ctypes.c_void_p))
+    try:
+        got = fcntl.ioctl(fd, USBDEVFS_CONTROL, t)
+    except OSError:
+        return None
+    return buf.raw[:got] if got > 0 else None
+
+
+def chip() -> int:
+    """Ask the microphone's chip, over USB, which stage of its processing each channel carries. Read only."""
+    found = None
+    for d in sorted(Path("/sys/bus/usb/devices").glob("*")):
+        try:
+            if (d / "idVendor").read_text().strip().lower() == "2886":
+                found = d
+                break
+        except OSError:
+            continue
+    if found is None:
+        print("No Seeed USB device found (is the microphone plugged in?).")
+        return 1
+    read = lambda name: (found / name).read_text().strip() if (found / name).is_file() else "?"  # noqa: E731
+    print(f"The board: {read('product')} (product {read('idProduct')}, firmware {read('bcdDevice')})")
+    faces = []
+    for i in sorted(found.glob(f"{found.name}:*")):
+        try:
+            faces.append(f"{(i / 'bInterfaceNumber').read_text().strip()}:class "
+                         f"{(i / 'bInterfaceClass').read_text().strip()}")
+        except OSError:
+            continue
+    print("Its USB interfaces: " + ", ".join(faces) + "  (class 01 sound, fe firmware update, ff its maker's own)")
+    node = f"/dev/bus/usb/{int(read('busnum')):03d}/{int(read('devnum')):03d}"
+    try:
+        fd = os.open(node, os.O_RDWR)
+    except PermissionError:
+        print("Asking the chip needs sudo: put 'sudo' before '.venv/bin/python' and run it again.")
+        return 1
+    except OSError as e:
+        print(f"The board couldn't be opened ({e}).")
+        return 1
+    answered = False
+    try:
+        for ch, command in ((0, 0x30), (1, 0x40)):
+            got = None
+            for request_type in (0xC0, 0xC1):  # vendor read, addressed to the device, then to interface 0
+                got = usb_read(fd, request_type, command, 0xF1)
+                if got:
+                    break
+            if not got:
+                print(f"Channel {ch}: the chip didn't answer.")
+                continue
+            answered = True
+            value = got[1] if len(got) > 1 else got[0]
+            print(f"Channel {ch}: answered {got.hex(' ')}: {TAPS.get(value, 'a value not in the list')}")
+    finally:
+        os.close(fd)
+    if not answered:
+        print("\nThe chip takes no such questions over USB with this firmware: its settings can't be changed this way.")
+    else:
+        print("\nThe chip answers over USB: its settings can probably be changed the same way. Nothing was changed.")
+    return 0
+
+
 def report(row: dict[str, Any]) -> str:
     g = lambda k: float(row.get(k) or 0.0)  # noqa: E731
     lines = [
@@ -629,6 +716,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("results", help="every measurement so far")
     p = sub.add_parser("channels", help="what the microphone board puts on each of its two channels")
     p.add_argument("--seconds", type=float, default=12.0)
+    sub.add_parser("chip", help="ask the microphone's chip which processing each channel carries (read only; sudo)")
     p = sub.add_parser("sweep", help="measure every sound setup in turn, then go back to tonight's")
     p.add_argument("--seconds", type=float, default=20.0)
     args = ap.parse_args(argv)
@@ -648,6 +736,8 @@ def main(argv: list[str] | None = None) -> int:
         return apply({**TONIGHT, **PRESETS[args.name]})
     if args.cmd == "channels":
         return channels(max(6.0, min(30.0, args.seconds)))
+    if args.cmd == "chip":
+        return chip()
     if args.cmd == "sweep":
         return sweep(max(5.0, min(60.0, args.seconds)))
     if args.cmd == "measure":
