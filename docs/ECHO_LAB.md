@@ -18,7 +18,10 @@ and use the usual listening volume. Run as the desktop user in the Pi's LittleBo
 .venv/bin/python scripts/respeaker_usb.py --apply
 ```
 
-Allow about two quiet minutes. Omit `--apply` for measurement only. If multiple USB speakers are
+Allow about two quiet minutes. Expect short bursts of buzzing with a longer pause near the start
+of each pass. That pause is when only the Lite receives the signal. Omit `--apply` for measurement only.
+For an 11-second check of both playback paths without installing anything, use
+`.venv/bin/python scripts/respeaker_usb.py --probe`. If multiple USB speakers are
 connected, add `--speaker UACDemo`. Use `wpctl status` to check the names. Both capture and playback
 must be available on the Lite's USB card. Use a duplex profile. Leave `audio.echo_cancel` on `auto`
 and both device settings on automatic so that LittleBot uses the new endpoints.
@@ -27,7 +30,10 @@ and both device settings on automatic so that LittleBot uses the new endpoints.
   It plays synthetic speech on the speaker alone, on the unused Lite output alone, then on both
   at eight offsets from −25 to +70 ms. A positive value gives the Lite the reference first.
   A final speaker-only pass checks that conditions stayed similar.
-* Both physical output monitors must carry the expected signal. The test rejects clipping,
+* PipeWire can record a quiet digital copy of a speaker that sounds fine. The test checks each
+  output monitor against its own solo playback, comparing the 20 ms loudness pattern and relative
+  level. A damaged timing sample is excluded on both channels. A missing or inconsistent control
+  stops the test. The microphone test rejects clipping,
   unstable or weak baseline echo, a silent mic, leakage from the unused output and incomplete captures.
   It checks each microphone channel against its own quieter speaker-only baseline.
 * The installation threshold is **at least 10 dB less echo** after two seconds of adaptation and
@@ -40,6 +46,8 @@ and both device settings on automatic so that LittleBot uses the new endpoints.
   recordings. It leaves volume, firmware and interruption settings alone.
 
 ### Verify with your voice
+
+Run this step only after installation succeeds. A stopped calibration leaves the previous route in place.
 
 ```bash
 scripts/setup_echo_cancel.sh --check
@@ -56,6 +64,11 @@ is a failed test. Rerun calibration after moving a speaker or changing the enclo
 
 ### If the Lite still hears the speaker
 
+* If a playback check fails, run `--probe` at the same volume. Keep the output showing microphone
+  and monitor levels, any skipped delays and the failure details. Each monitor needs to match its
+  own test pattern. The two RMS numbers can differ. If either is silent, check `wpctl status`
+  and the corresponding monitor input's mute and volume in the audio mixer. Avoid raising the
+  physical speaker volume just to increase the monitor reading.
 * Check that the reference and microphone are unmuted, and the real speaker is audible.
   If the microphone clips, reduce the speaker volume or move the speaker away from the microphones.
   Turning down the recording in PipeWire cannot repair distortion that already happened on the board.

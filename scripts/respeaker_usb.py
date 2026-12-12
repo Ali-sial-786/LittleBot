@@ -2,6 +2,7 @@
 """Calibrate the ReSpeaker Lite with a separate USB speaker on the Pi.
 
     .venv/bin/python scripts/respeaker_usb.py          # measure only
+    .venv/bin/python scripts/respeaker_usb.py --probe  # short USB signal check
     .venv/bin/python scripts/respeaker_usb.py --apply  # install a verified setting
     .venv/bin/python scripts/respeaker_usb.py --verify # test the installed route while you talk
 
@@ -36,6 +37,9 @@ from scripts.echo_lab import (  # noqa: E402
 # reference first. Test both directions because the two USB devices buffer independently.
 DELAYS = (0, 10, 20, 35, 50, 70, -10, -25)
 MIN_REDUCTION_DB = 10.0
+# The monitors are digital copies recorded as signed 16-bit PCM. Their gain
+# can differ from both the acoustic speaker level and each other.
+MONITOR_FLOOR = 2 / 32768
 RATE = REC_RATE
 PREFIX = f"littlebot_probe_{os.getpid()}"
 
@@ -65,27 +69,72 @@ def rms(x: np.ndarray) -> float:
 
 
 def aligned(recording: np.ndarray, expected: np.ndarray, name: str) -> np.ndarray:
-    """Locate playback in each independently started recording using the first speaker-only block."""
+    """Locate playback in each independently started recording."""
     score, lag = follows(recording, expected, RATE, RATE, 0)
     if score < 0.45:
-        raise ValueError(f"{name} does not follow playback. Check mute, volume and the USB links.")
+        raise ValueError(f"{name} does not follow playback (match {score:.2f}, RMS {rms(recording):.6f}). "
+                         "Check mute, volume and the USB links.")
     start = lag * RATE // 1000
     return recording[start:]
 
 
-def check_monitor(recording: np.ndarray, expected: np.ndarray, windows: dict, name: str) -> None:
-    """Silence, a changed speaker level, a missing reference or stereo downmix invalidates the comparison."""
+def check_monitor(recording: np.ndarray, expected: np.ndarray, windows: dict, name: str,
+                  *, skip_bad_delays: bool = False) -> set[int]:
+    """Validate each block against this output's own solo control. Never skip a control."""
     x = aligned(recording, expected, name)
     if len(x) < len(expected):
         raise ValueError(f"Short {name} monitor recording.")
-    gain = rms(x[:len(expected)]) / rms(expected)
-    for window in windows.values():
-        want, got = expected[window], x[window]
-        if rms(want) == 0:
-            if rms(got) > 0.001:
-                raise ValueError(f"Unexpected audio on {name} during the silent control.")
-        elif rms(got) < 0.001 or abs(db(rms(got), gain * rms(want))) > 1.5:
-            raise ValueError(f"Missing or inconsistent audio on {name}. Check the USB routing.")
+    # A single dropout or burst must not bias the expected gain for the rest of the run.
+    control = next((key for key, w in windows.items() if isinstance(key, str) and rms(expected[w]) > 0), None)
+    if control is None:
+        raise ValueError(f"No active control for {name}.")
+    baseline = rms(x[windows[control]])
+    gain = baseline / rms(expected[windows[control]])
+    print(f"{name} monitor baseline {baseline:.6f} RMS, "
+          f"recording lead {(len(recording) - len(x)) * 1000 // RATE} ms.")
+    if baseline < MONITOR_FLOOR:
+        raise ValueError(f"{name} {control} control too quiet to measure. Check the output and its monitor volume.")
+    rejected = set()
+    for key, window in windows.items():
+        want, got = levels(expected[window], RATE), levels(x[window], RATE)
+        target, actual = gain * rms(want), rms(got)
+        if target == 0:
+            # Also catch crossfeed on quiet monitors, down to the PCM noise floor.
+            if actual > max(MONITOR_FLOOR / 2, min(0.001, 0.02 * baseline)):
+                raise ValueError(f"Unexpected audio on {name} during {key} control ({actual:.6f} RMS). "
+                                 "Pause other audio and check for a stereo downmix.")
+            continue
+        # Check the timing of the syllables too. Unrelated audio can have the right RMS.
+        match = float(np.corrcoef(want, got)[0, 1]) if np.ptp(got) else 0.0
+        change = db(actual, target)
+        if actual >= MONITOR_FLOOR and abs(change) <= 1.5 and match >= 0.85:
+            continue
+        label = f"{key:+d} ms" if isinstance(key, int) else f"{key} control"
+        detail = (f"{name} at {label} measured {actual:.6f} RMS, expected {target:.6f} "
+                  f"({change:+.1f} dB, pattern match {match:.2f}).")
+        if not skip_bad_delays or not isinstance(key, int):
+            raise ValueError(detail)
+        print(f"Skipping delay. {detail}")
+        rejected.add(key)
+    return rejected
+
+
+def check_outputs(monitors: list[np.ndarray], played: np.ndarray, windows: dict) -> dict:
+    """A delay is usable only when both physical outputs played their parts."""
+    if not monitors or (played.ndim == 2 and len(monitors) != 2):
+        raise ValueError("Missing USB playback monitor.")
+    rejected, problems = set(), []
+    for i, (monitor, name) in enumerate(zip(monitors, ("USB speaker", "Lite reference"))):
+        expected = played if played.ndim == 1 else played[:, i]
+        try:
+            rejected.update(check_monitor(monitor, expected, windows, name, skip_bad_delays=True))
+        except ValueError as exc:
+            problems.append(str(exc))
+    if problems:
+        raise ValueError(" ".join(problems))
+    if rejected and all(key in rejected for key in windows if isinstance(key, int)):
+        raise ValueError("No timing passed both output checks. Pause other audio and check USB volume and routing.")
+    return {key: window for key, window in windows.items() if key not in rejected}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -121,14 +170,15 @@ def analyse(mic: np.ndarray, played: np.ndarray, windows: dict, threshold: float
             return rms(x[window][RATE * 2:])
 
         a, b = settled(windows["speaker"]), settled(windows["repeat"])
+        reference = settled(windows["reference"])
+        print(f"{name} speaker alone {a:.4f} RMS, repeat {b:.4f}, reference alone {reference:.4f}, room {room:.4f}")
         baseline = min(a, b)
         if baseline < max(0.003, 3 * room) or abs(db(a, b)) > 4:
             print(f"{name} has too little or unstable speaker echo for a reliable comparison.")
             continue
-        if settled(windows["reference"]) > max(3 * room, baseline * 0.2):
+        if reference > max(3 * room, baseline * 0.2):
             print(f"{name} picked up the reference with the speaker silent. Check the Lite's outputs.")
             continue
-        print(f"{name} speaker alone {a:.4f} RMS, repeat {b:.4f}, room {room:.4f}")
         for delay, window in windows.items():
             if not isinstance(delay, int):
                 continue
@@ -160,6 +210,23 @@ def process(args: list[str], stop: int = signal.SIGTERM):
 
 def output(*args: str) -> str:
     return subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True, timeout=10)
+
+
+def check_mutes(graph: list[dict], profile: respeaker.Profile) -> None:
+    """A sink monitor may have its own mute and level, independent of the audible speaker."""
+    names = {profile.speaker: "USB speaker", profile.reference: "Lite reference", profile.mic: "Lite microphone"}
+    for obj in graph:
+        if obj.get("type") != "PipeWire:Interface:Node":
+            continue
+        info = obj.get("info") or {}
+        node = (info.get("props") or {}).get("node.name")
+        if node not in names:
+            continue
+        for props in (info.get("params") or {}).get("Props") or []:
+            if props.get("mute") or not any(props.get("channelVolumes") or [1]):
+                raise ValueError(f"{names[node]} is muted or at zero volume. Check wpctl status.")
+            if node != profile.mic and (props.get("monitorMute") or not any(props.get("monitorVolumes") or [1])):
+                raise ValueError(f"{names[node]} monitor is muted or at zero volume. Check the monitor input level.")
 
 
 def check_bus(profile: respeaker.Profile) -> None:
@@ -216,17 +283,26 @@ def record(profile: respeaker.Profile, played: np.ndarray, *, live: bool = False
         return recordings
 
 
+def measure(profile: respeaker.Profile, voice: np.ndarray,
+            delays: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray, dict]:
+    played, windows = signals(voice, delays)
+    print(f"Keep the room quiet for {len(played) / RATE:.0f} seconds. Expect buzzing with a longer pause.", flush=True)
+    mic, spk, ref = record(profile, played)
+    print(f"USB microphone recording RMS   FL {rms(mic[:, 0]):.6f}   FR {rms(mic[:, 1]):.6f}")
+    valid = check_outputs([spk, ref], played, windows)
+    if not np.any(mic):
+        raise ValueError("Both microphone channels are silent. Check the Lite's mute button and input level.")
+    return mic, played, valid
+
+
 def trial(profile: respeaker.Profile, delays: tuple[int, ...], threshold: float, *, confirm: bool = False) -> list[Result]:
     voice = test_voice(10 if confirm else 6, rate=RATE, level=0.12, seed=19 if confirm else 7)
-    played, windows = signals(voice, delays)
-    print(f"Keep the room quiet for {len(played) / RATE:.0f} seconds.", flush=True)
-    mic, spk, ref = record(profile, played)
-    check_monitor(spk, played[:, 0], windows, "USB speaker")
-    check_monitor(ref, played[:, 1], windows, "Lite reference")
+    mic, played, windows = measure(profile, voice, delays)
     return analyse(mic, played, windows, threshold)
 
 
-def calibrate(profile: respeaker.Profile, threshold: float) -> Result | None:
+@contextlib.contextmanager
+def calibration_bus(profile: respeaker.Profile):
     # pw-cli owns the temporary module. Closing it removes only the trial bus.
     with process(["pw-cli", "-m", "load-module", "libpipewire-module-combine-stream",
                   profile.bus_args(PREFIX)]) as bus:
@@ -240,27 +316,35 @@ def calibrate(profile: respeaker.Profile, threshold: float) -> Result | None:
                 time.sleep(0.1)
         else:
             check_bus(profile)
-        rows = [r for r in trial(profile, DELAYS, threshold) if r.passed]
-        if not rows:
-            return None
-        best = max(rows, key=lambda r: (r.reduction, -r.peak, -abs(r.delay)))
-        print(f"Checking {best.channel} at {best.delay:+d} ms with a different test voice.")
-        again = trial(profile, (best.delay,), threshold, confirm=True)
-        return next((r for r in again if r.channel == best.channel and r.passed), None)
+        yield
+
+
+def calibrate(profile: respeaker.Profile, threshold: float) -> Result | None:
+    rows = [r for r in trial(profile, DELAYS, threshold) if r.passed]
+    if not rows:
+        return None
+    best = max(rows, key=lambda r: (r.reduction, -r.peak, -abs(r.delay)))
+    print(f"Checking {best.channel} at {best.delay:+d} ms with a different test voice.")
+    again = trial(profile, (best.delay,), threshold, confirm=True)
+    return next((r for r in again if r.channel == best.channel and r.delay == best.delay and r.passed), None)
 
 
 def verify(threshold: float) -> int:
     """Check actual duplex audio. An energy difference is evidence of audibility, not word recognition."""
     route = ec_route.check()
-    if not route or not route.hardware or not route.ok:
-        raise ValueError("Run scripts/setup_echo_cancel.sh --check and confirm a ReSpeaker USB route first.")
+    if not route or not route.hardware:
+        raise ValueError("No ReSpeaker USB route detected. Run --verify only after --apply succeeds.")
+    if not route.ok:
+        raise ValueError(f"{route.describe()}. Run scripts/setup_echo_cancel.sh --check.")
     voice = test_voice(8, rate=RATE, level=0.12, seed=83)
     played = np.concatenate((np.zeros(RATE), voice, np.zeros(6 * RATE), voice, np.zeros(RATE)))
     print("Keep quiet until prompted, then count out loud twice.", flush=True)
     mic, *monitors = record(route.hardware, played, live=True)
-    windows = {"alone": slice(RATE, 9 * RATE), "talk": slice(15 * RATE, 23 * RATE)}
-    for monitor, name in zip(monitors, ("USB speaker", "Lite reference")):
-        check_monitor(monitor, played, windows, name)
+    if route.hardware.reference and len(monitors) != 2:
+        raise ValueError("Missing Lite reference monitor.")
+    windows = {"alone": slice(RATE, 9 * RATE), "count": slice(10 * RATE, 15 * RATE),
+               "talk": slice(15 * RATE, 23 * RATE)}
+    check_outputs(monitors, played, windows)
     # All recorders start ~0.5 s before playback. Leave margins for startup and human reaction time.
     echo = levels(mic[2 * RATE:9 * RATE], RATE)
     alone = levels(mic[10 * RATE:15 * RATE], RATE)
@@ -280,6 +364,7 @@ def verify(threshold: float) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--probe", action="store_true", help="check the two USB playback paths in about 11 seconds")
     mode.add_argument("--apply", action="store_true", help="install only after both tests pass")
     mode.add_argument("--verify", action="store_true", help="check speech during playback on the installed route")
     parser.add_argument("--speaker", default="", help="name of the separate USB speaker, e.g. UACDemo")
@@ -296,13 +381,20 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError("Use audio.echo_cancel auto and automatic microphone and speaker devices.")
         if args.verify:
             return verify(threshold)
-        profile = respeaker.discover(json.loads(output("pw-dump")), args.speaker, args.mic)
+        graph = json.loads(output("pw-dump"))
+        profile = respeaker.discover(graph, args.speaker, args.mic)
         print(f"Speaker {profile.speaker}\nReference {profile.reference}\nMicrophone {profile.mic}")
+        check_mutes(graph, profile)
         print("Both outputs on the Lite must be empty. Keep the usual speaker volume and pause other audio.")
-        print(f"Looking for at least {MIN_REDUCTION_DB:g} dB reduction with no 20 ms bursts at {threshold:g}.")
-        result = calibrate(profile, threshold)
+        with calibration_bus(profile):
+            if args.probe:
+                measure(profile, test_voice(2, rate=RATE, level=0.12), (0,))
+                print("Both USB playback paths passed. Run --apply to measure echo cancellation.")
+                return 0
+            print(f"Looking for at least {MIN_REDUCTION_DB:g} dB reduction with no 20 ms bursts at {threshold:g}.")
+            result = calibrate(profile, threshold)
     except (OSError, EOFError, wave.Error, ValueError, subprocess.SubprocessError) as exc:
-        print(f"USB calibration stopped ({exc}). Settings unchanged.")
+        print(f"USB test stopped. {exc} Settings unchanged.")
         return 1
     if result is None:
         print("Could not confirm useful hardware cancellation. Settings unchanged. See docs/ECHO_LAB.md.")
