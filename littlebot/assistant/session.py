@@ -66,6 +66,7 @@ MET_FRESH_S = 20.0  # "you last talked with Sam a week ago" is told this long af
 HEARD_KEEP_S = 12.0  # the microphone kept (in memory only) to recognise whose voice a turn was
 IDENTIFY_TIMEOUT_S = 3.0
 IDENTIFY_WAIT_S = 2.5  # something meant for one person waits this long for the voice check of the turn just heard
+CUE_ECHO_S = 0.6  # after the "listening" sound: its echo, and the speaker's own delay
 SPECULATION_MAX_S = 8.0  # an early answer whose turn is neither confirmed nor resumed by then is dropped
 # Instant intents that steer Spotify when it is what's playing on LittleBot (skills/spotify.py command()).
 SPOTIFY_ACTIONS = {"pause": "pause", "resume": "resume", "skip": "next", "stop_media": "stop"}
@@ -222,6 +223,7 @@ class VoiceSession:
         self.connect_ms: int | None = None
         self.turns = 0
         self.barge_ins = 0
+        self._cue_until = 0.0  # its own "listening" sound is in the room until then (play_sound, cue)
         self._cut_in_at: float | None = None  # when they last talked over the voice (their next turn is for it)
         self._cut_in_turn = False  # the turn being heard began by talking over the voice (or "wait")
         self._held: str | None = None  # a turn whose answer waits for more (CUT_IN_HOLD_S, CUT_OFF_HOLD_S)
@@ -524,7 +526,11 @@ class VoiceSession:
             if len(y) and self._voices() is not None:
                 self._keep_heard(y)
             if len(y) and self.floor is not None:
-                self.floor.feed(y, self._now())
+                # Not while its own "listening" sound is in the room: with the echo canceller not settled yet that
+                # sound comes back loud, and the floor learned IT as the voice to answer (about 400 Hz), so the
+                # owner at 151 Hz couldn't talk over the answer ("not the voice it answers"; the robot, 2026-12-12).
+                if self._now() >= self._cue_until:
+                    self.floor.feed(y, self._now())
                 self._floor_turn_end()
             if len(y):
                 await self._to_stt(y)
@@ -1627,6 +1633,8 @@ class VoiceSession:
             (play or self.audio.play_pcm)(samples, int(hit[1]))
         except Exception:  # noqa: BLE001 - a sound effect must never break the session
             return False
+        if cue:  # the microphone stays open for it: what it hears until the sound and its echo are gone isn't them
+            self._cue_until = self._now() + len(samples) / float(max(1, int(hit[1]))) + CUE_ECHO_S
         return True
 
     def announce(self, text: str, *, now: bool = False, sound: str = "") -> None:

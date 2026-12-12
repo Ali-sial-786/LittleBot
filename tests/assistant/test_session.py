@@ -584,6 +584,15 @@ async def test_started_before_the_earcon_it_tells_the_wake_word_how_loud_they_ar
     assert svc.play_earcon("listen", volume=0.6) is True
     audio = svc._session.audio
     assert audio.cues and audio.played == []  # a cue, not the voice: the microphone stays open
+    session = svc._session
+    # ... and what the microphone hears until that sound and its echo are gone doesn't teach the floor a voice
+    assert session._cue_until > session._now() + 0.5
+    fed: list[int] = []
+    session.floor.feed = lambda y, now: fed.append(len(y))
+    await asyncio.sleep(0.1)
+    assert fed == []
+    session._cue_until = 0.0
+    await _wait(lambda: bool(fed))
     carry.levels_wanted = False
     quiet = carry.quiet_s
     await asyncio.sleep(0.1)

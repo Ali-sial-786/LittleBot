@@ -150,6 +150,13 @@ STOP_MAX_PITCH_HZ = 400.0
 # echo canceller takes the low half off a parent's "stop!" and the pitch is read off a harmonic: on the robot
 # (2026-10-31) a 101 Hz "stop" measured 571-608 Hz, higher than a baby's squeal, and the news was read on.
 STOP_SURE_CONF = 0.9
+# The echo canceller isn't taking the voice out (the detector's measured coupling at STOP_DEAF_COUPLING or more: on
+# the robot it was 1.0 for the first answer after a restart, 0.05 to 0.2 once it had settled; 2026-12-12). Nothing
+# they say can be louder than the voice's own echo then, so a stop word the recogniser is STOP_DEAF_CONF sure of,
+# and that the voice didn't say itself, is taken without a sound to go with it ("stop talking" was heard, 0.81
+# sure, and it talked on).
+STOP_DEAF_COUPLING = 0.5
+STOP_DEAF_CONF = 0.75
 VOICE_FILLERS = frozenset({"wait", "wait a second", "wait a minute", "hold on", "hang on"})
 # A stop word heard at the pitch the voice itself was playing then (within this share), and not STOP_SURE_CONF
 # sure: its own echo leaking through. On the robot (2026-10-31) OpenAI's voice (about 200 Hz, under
@@ -1340,6 +1347,14 @@ class LiveAudio:
             run = next((r for r in runs if r.loud >= STOP_LOUD_FRAMES and r.last_loud >= at - STOP_RUN_S
                         and r.onset <= at), None)
         late = int((now - at) * 1000)
+        if run is None and det.voice_s >= WARMUP_S and det.coupling >= STOP_DEAF_COUPLING \
+                and conf >= STOP_DEAF_CONF and not self._said_it_itself(said):
+            log.info("live voice: barge-in stop word taken: why=echo_not_cancelled said=%s late_ms=%d sure=%.2f "
+                     "coupling=%.3f threshold=%.3f", said.replace(" ", "_"), late, conf, det.coupling, det.threshold)
+            det.fired = None
+            self._stop_said = (said, late, conf, 0.0)
+            self._watch.stop_taken += 1
+            return True
         if run is None or det.voice_s < WARMUP_S:
             log.info("live voice: heard '%s' while the voice talked (%d ms ago), but nothing louder than its own "
                      "echo then: it carried on", said, late)

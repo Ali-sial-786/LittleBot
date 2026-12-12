@@ -436,7 +436,8 @@ class Call:
         out = np.zeros((FRAME, 1), dtype=np.float32)
         self.audio._play_cb(out, FRAME, None, None)
         self.played.append(out[:, 0].copy())
-        mic = 0.1 * out[:, 0] + self.room * self.noise.standard_normal(FRAME)  # echo cancelling left 10 % of it
+        # echo cancelling left 10 % of it (``echo``: another share)
+        mic = getattr(self, "echo", 0.1) * out[:, 0] + self.room * self.noise.standard_normal(FRAME)
         if user is not None:
             mic = mic + user
         block = np.clip(mic * 32768, -32768, 32767).astype(np.int16)
@@ -1814,5 +1815,41 @@ async def test_without_the_setting_nobody_is_asked(call):
         await c.talk_over(1.5)
         assert c.events == ["interrupted", "heard"] and not ear.asked
         assert await audio.family_verdict() is None
+    finally:
+        audio.close()
+
+
+# --------------------------------------------------------------------------- "stop" while the echo isn't cancelled
+async def test_a_sure_stop_word_is_taken_while_the_echo_is_not_cancelled(call, caplog):
+    """The first answer after a restart on the robot (2026-12-12): the microphone heard the voice as loud as it was
+    played, so nothing they said could be louder: "stop talking", 0.81 sure, did nothing."""
+    caplog.set_level(logging.INFO, logger="littlebot.chatgpt.live")
+    audio, c = call()
+    words = FakeStopWords()
+    said = ["Tomorrow will be mostly sunny."]
+    audio.setup_barge_in(on_change=lambda what, info: c.events.append(what), stop_words=words,
+                         voice_said=lambda: said[0])
+    c.echo = 1.0
+    try:
+        await c.warm_up()
+        for _ in range(60):
+            await c.tick()
+        assert audio._detector.coupling >= 0.5 and c.events == []
+        words.hit = ("stop", c.clock.t, 0.6)  # not sure enough: as before
+        for _ in range(5):
+            await c.tick()
+        assert c.events == []
+        said[0] = "You can stop the timer any time."
+        words.hit = ("stop", c.clock.t, 0.95)  # its own words: its echo
+        for _ in range(5):
+            await c.tick()
+        assert c.events == []
+        said[0] = "Tomorrow will be mostly sunny."
+        words.hit = ("stop talking", c.clock.t, 0.81)
+        for _ in range(5):
+            await c.tick()
+        assert "stop_word" in c.events
+        line = _numbers(caplog, "stop word taken")[-1]
+        assert line["why"] == "echo_not_cancelled" and float(line["coupling"]) >= 0.5
     finally:
         audio.close()
