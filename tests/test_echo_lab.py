@@ -106,3 +106,55 @@ def test_a_channel_that_follows_the_played_voice_is_told_from_one_that_doesnt(tm
     x, rate = lab.read_channels(path)
     assert rate == 16000 and x.shape == (len(late), 2)
     assert abs(float(np.abs(x[:, 0]).max()) - float(np.abs(late).max())) < 0.01
+
+
+def test_hardware_mode_does_not_restart_or_mix_in_the_legacy_experiments(monkeypatch, tmp_path, capsys):
+    from littlebot.audio import respeaker
+
+    profile = respeaker.Profile("alsa_input.usb-Lite.0", "alsa_output.usb-Speaker.0", "alsa_output.usb-Lite.0")
+    path = tmp_path / "usb.conf"
+    path.write_text(profile.config())
+    assert lab.software_ec_now(path) == "hardware"
+    monkeypatch.setattr(lab, "software_ec_now", lambda: "hardware")
+    monkeypatch.setattr(lab, "run", lambda *args: pytest.fail("changed the setup"))
+    assert lab.main(["preset", "chip"]) == 1
+    assert lab.main(["sweep"]) == 1
+    assert "ReSpeaker USB" in capsys.readouterr().out
+    assert "Taken out by PipeWire" not in lab.report({"setup": "software_ec=hardware"})
+
+
+def test_usb_probe_is_scoped_to_one_lite(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(lab, "USB_DEVICES", tmp_path)
+    for n, product in enumerate(["ReSpeaker XVF3800", "ReSpeaker Lite", "ReSpeaker Lite"]):
+        board = tmp_path / str(n)
+        board.mkdir()
+        for k, v in {"idVendor": "2886", "idProduct": "0019", "busnum": "2", "devnum": "3", "product": product}.items():
+            (board / k).write_text(v)
+        if n == 1:
+            with monkeypatch.context() as m:
+                calls = []
+                m.setattr(lab.os, "open", lambda path, flags: 42 if path == "/dev/bus/usb/002/003" else pytest.fail())
+                m.setattr(lab.os, "close", lambda fd: None)
+                m.setattr(lab, "usb_read", lambda fd, cmd: calls.append((fd, cmd)) or b"\x04")
+                assert lab.chip() == 0
+                assert calls == [(42, 0x30), (42, 0x40)]
+                assert "cannot establish USB write support" in capsys.readouterr().out
+        else:
+            assert lab.chip() == 1
+
+
+def test_usb_probe_uses_the_xmos_one_byte_vendor_read(monkeypatch):
+    import ctypes
+
+    fcntl = pytest.importorskip("fcntl")
+
+    def transfer(fd, control, request):
+        assert fd == 123
+        assert control == 0xC0005500 | (ctypes.sizeof(request) << 16)
+        assert (request.bRequestType, request.bRequest) == (0xC0, 0)
+        assert (request.wValue, request.wIndex, request.wLength) == (0xB0, 0xF1, 1)
+        ctypes.memmove(request.data, b"\x03", 1)
+        return 1
+
+    monkeypatch.setattr(fcntl, "ioctl", transfer)
+    assert lab.usb_read(123, 0x30) == b"\x03"

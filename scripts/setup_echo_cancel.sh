@@ -4,6 +4,8 @@
 #   scripts/setup_echo_cancel.sh              # set it up (or bring it up to date); safe to run again
 #   scripts/setup_echo_cancel.sh --dry-run    # print what it would do and the files it would write
 #   scripts/setup_echo_cancel.sh --check      # is it working? (PASS / WARN / FAIL per item, changes nothing)
+#   scripts/setup_echo_cancel.sh --respeaker-usb     # hardware AEC, separate USB speaker (prefer respeaker_usb.py --apply)
+#   scripts/setup_echo_cancel.sh --respeaker-direct  # USB Lite with speaker connected to the Lite
 #   scripts/setup_echo_cancel.sh --remove     # undo everything it did
 #
 # UNTESTED ON A REAL RASPBERRY PI: written from the PipeWire / WirePlumber / ALSA documentation and
@@ -53,6 +55,10 @@ RESTART_LITTLEBOT=1
 SPEAKER_HINT=""
 MIC_HINT=""
 WAIT=10
+USB_MODE=""
+USB_CONF=""
+MIC_CHANNEL="FL"
+DELAY_MS=0
 
 EC_SINK="littlebot_ec_speaker"
 EC_SOURCE="littlebot_ec_mic"
@@ -74,6 +80,10 @@ microphone "littlebot_ec_mic" and speaker "littlebot_ec_speaker", reachable from
 user (no sudo). Untested on a real Raspberry Pi: run --check afterwards.
 
 Options:
+  --respeaker-usb    ReSpeaker Lite hardware AEC with a separate USB speaker. Leave the Lite outputs empty.
+  --respeaker-direct ReSpeaker Lite hardware AEC with a speaker connected to the Lite itself
+  --mic-channel FL|FR  Lite channel to use (default FL)
+  --delay-ms N       calibrated speaker delay (-100 to 100 ms, default 0, --respeaker-usb only)
   --dry-run          print every action and the files it would write, change nothing
   --check            report whether echo cancelling works (changes nothing; exit 1 on a FAIL)
   --remove           undo it: remove the files, restart PipeWire, USB devices as defaults again
@@ -96,6 +106,11 @@ while (($#)); do
         --dry-run) DRY_RUN=1 ;;
         --remove | --undo) REMOVE=1 ;;
         --check) CHECK=1 ;;
+        --respeaker-usb | --respeaker-direct)
+            [[ -z "$USB_MODE" ]] || { echo "Choose one ReSpeaker mode." >&2; exit 2; }
+            USB_MODE="${1#--respeaker-}" ;;
+        --delay-ms) shift; DELAY_MS="${1:?--delay-ms needs an integer}" ;;
+        --mic-channel) shift; MIC_CHANNEL="${1:?--mic-channel needs FL or FR}" ;;
         --no-default) SET_DEFAULT=0 ;;
         --no-restart-littlebot) RESTART_LITTLEBOT=0 ;;
         --speaker) shift; SPEAKER_HINT="${1:?--speaker needs a name}" ;;
@@ -112,6 +127,11 @@ done
 [[ "$WAIT" =~ ^[0-9]+$ ]] || { echo "--wait needs a whole number of seconds" >&2; exit 2; }
 if ((REMOVE + CHECK > 1)); then
     echo "Choose one of --remove and --check." >&2
+    exit 2
+fi
+if [[ -z "$USB_MODE" && ( "$DELAY_MS" != 0 || "$MIC_CHANNEL" != FL ) ]] ||
+   [[ -n "$USB_MODE" && ( "$REMOVE" == 1 || "$CHECK" == 1 ) ]]; then
+    echo "Choose a ReSpeaker mode for installation only. Use --check or --remove separately." >&2
     exit 2
 fi
 
@@ -152,6 +172,12 @@ CONF_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 PW_CONF="$CONF_HOME/pipewire/pipewire.conf.d/$CONF_NAME"
 ASOUNDRC="$CONF_HOME/alsa/asoundrc"  # LittleBot's block (ALSA's alsa.conf loads it after ~/.asoundrc)
 OLD_ASOUNDRC="$HOME/.asoundrc"  # where earlier versions put it
+USB_HEADER="# LittleBot ReSpeaker USB "
+if ((CHECK)) && [[ -f "$PW_CONF" ]] && grep -q "^$USB_HEADER" "$PW_CONF"; then
+    USB_CONF="$(cat "$PW_CONF")"
+    USB_MODE=usb
+    if ! grep -q 'libpipewire-module-combine-stream' "$PW_CONF"; then USB_MODE=direct; fi
+fi
 
 # ---------------------------------------------------------------------------
 # Reading the PipeWire graph: `pw-dump` JSON (stdin) -> KEY<TAB>VALUE lines.
@@ -207,7 +233,15 @@ def main():
         pool = [c for c in cands if avoid_card is None or c["card"] != avoid_card] or cands
         return pool[0] if pool else None
 
-    if len(spk_cands) <= 1 or len(mic_cands) > 1:
+    if sys.argv[5]:
+        profile = json.loads(sys.argv[5])
+        spk = next((n for n in sinks if n["name"] == profile["speaker"]), None)
+        mic = next((n for n in sources if n["name"] == profile["mic"]), None)
+        ref = next((n for n in sinks if n["name"] == profile["reference"]), None)
+        for node in (spk, mic, ref, *ours):
+            if node and (node not in ours or node["cls"] in ("Audio/Sink", "Audio/Source")):
+                print("LEVEL\t%s %s" % (node["id"], node["name"]))
+    elif len(spk_cands) <= 1 or len(mic_cands) > 1:
         spk = pick(spk_cands, None)
         mic = pick(mic_cands, spk["card"] if spk else None)
     else:
@@ -232,13 +266,19 @@ PY
 )
 
 discover() {
-    local out key val
+    local out key val profile=""
+    if [[ -n "$USB_CONF" ]]; then
+        profile="${USB_CONF%%$'\n'*}"
+        profile="${profile#"$USB_HEADER"}"
+    fi
     P_SPEAKER_NAME="" P_SPEAKER_DESC="" P_MIC_NAME="" P_MIC_DESC="" P_EC_SINK_ID="" P_EC_SOURCE_ID=""
+    P_LEVELS=()
     P_SINKS="" P_SOURCES="" P_ERROR=""
-    out="$(timeout 10 pw-dump 2>/dev/null | python3 -c "$PICKER" "$SPEAKER_HINT" "$MIC_HINT" "$EC_SINK" "$EC_SOURCE")" \
+    out="$(timeout 10 pw-dump 2>/dev/null | python3 -c "$PICKER" "$SPEAKER_HINT" "$MIC_HINT" "$EC_SINK" "$EC_SOURCE" "$profile")" \
         || return 1
     while IFS=$'\t' read -r key val; do
         case "$key" in
+            LEVEL) P_LEVELS+=("$val") ;;
             SPEAKER_NAME | SPEAKER_DESC | MIC_NAME | MIC_DESC | EC_SINK_ID | EC_SOURCE_ID | SINKS | SOURCES | ERROR)
                 printf -v "P_$key" '%s' "$val" ;;
         esac
@@ -259,10 +299,18 @@ default_name() {
 check_route() {
     local py out rc=0
     py="${LITTLEBOT_EC_PYTHON:-$REPO_DIR/.venv/bin/python}"
-    [[ -x "$py" ]] && have pw-link || return 0
+    if [[ -n "$USB_MODE" ]]; then
+        if ! have pw-link; then fail "pw-link is required to verify the USB reference"; return; fi
+        py=python3
+    fi
+    have "$py" && have pw-link || return 0
     out="$("$py" -c "import sys; sys.path.insert(0, sys.argv[1]); from littlebot.audio import ec_route; \
 raise SystemExit(ec_route.main(sys.argv[2:]))" "$REPO_DIR" 2>/dev/null)" || rc=$?
     out="${out%%$'\n'*}"
+    if [[ -n "$USB_MODE" && ( "$rc" != 0 || -z "$out" ) ]]; then
+        fail "${out:-Cannot verify ReSpeaker USB links}"
+        return
+    fi
     [[ -z "$out" ]] && return 0
     case "$rc" in
         0) pass "${out%.}" ;;
@@ -284,6 +332,10 @@ target_line() {
 }
 
 pipewire_conf() {
+    if [[ -n "$USB_CONF" ]]; then
+        printf '%s\n' "$USB_CONF"
+        return
+    fi
     cat <<EOF
 # LittleBot: echo cancelling for the USB microphone and speaker (PipeWire's WebRTC echo canceller).
 # Written by scripts/setup_echo_cancel.sh - remove it with: scripts/setup_echo_cancel.sh --remove
@@ -411,7 +463,10 @@ wait_for_ec() {
     local start=$SECONDS
     while :; do
         if discover && [[ -n "$P_EC_SINK_ID" && -n "$P_EC_SOURCE_ID" ]]; then
-            return 0
+            # WirePlumber may still be waiting for one of the physical USB devices.
+            if [[ -z "$USB_MODE" ]] || (cd "$REPO_DIR" && python3 -m littlebot.audio.ec_route >/dev/null 2>&1); then
+                return 0
+            fi
         fi
         ((SECONDS - start >= WAIT)) && return 1
         sleep 0.5
@@ -440,6 +495,17 @@ lib_present() {  # $1: a path under <lib dir>/<multiarch triplet>/ or <lib dir>/
     return 1
 }
 
+usb_modules() {
+    local module modules=(loopback)
+    if [[ "$USB_MODE" == usb ]]; then modules+=(combine-stream filter-chain); fi
+    for module in "${modules[@]}"; do
+        lib_present "pipewire-0.3/libpipewire-module-$module.so" || {
+            echo "Missing PipeWire module $module. Check libpipewire-0.3-modules." >&2
+            return 1
+        }
+    done
+}
+
 # ---------------------------------------------------------------------------
 # --check
 # ---------------------------------------------------------------------------
@@ -462,12 +528,17 @@ do_check() {
         fail "Cannot reach PipeWire for $(id -un): run this in the desktop session (or SSH as that user); systemctl --user status pipewire wireplumber"
         pw_ok=0
     fi
-    if lib_present "pipewire-0.3/libpipewire-module-echo-cancel.so"; then
+    if [[ -n "$USB_MODE" ]]; then
+        if usb_modules; then pass "ReSpeaker Lite hardware route ($USB_MODE), WebRTC off"
+        else fail "missing ReSpeaker routing modules"; fi
+    elif lib_present "pipewire-0.3/libpipewire-module-echo-cancel.so"; then
         pass "PipeWire's echo-cancel module is installed"
     else
         fail "libpipewire-module-echo-cancel.so not found: sudo apt install libpipewire-0.3-modules"
     fi
-    if lib_present "spa-0.2/aec/libspa-aec-webrtc.so"; then
+    if [[ -n "$USB_MODE" ]]; then
+        info "This checks routing. Use the acoustic tests in docs/ECHO_LAB.md as well."
+    elif lib_present "spa-0.2/aec/libspa-aec-webrtc.so"; then
         pass "the WebRTC echo canceller is installed"
     else
         fail "spa-0.2/aec/libspa-aec-webrtc.so not found: sudo apt install libspa-0.2-modules"
@@ -481,6 +552,15 @@ do_check() {
     if asound_has_block; then pass "ALSA devices: LittleBot's block in $ASOUNDRC"; else fail "no LittleBot block in $ASOUNDRC (run scripts/setup_echo_cancel.sh)"; fi
     if asound_has_block "$OLD_ASOUNDRC"; then cwarn "LittleBot's block is in $OLD_ASOUNDRC too (an earlier version put it there; run scripts/setup_echo_cancel.sh to move it)"; fi
     if ((pw_ok)) && discover; then
+        if [[ -n "$USB_MODE" ]]; then
+            local entry level
+            for entry in "${P_LEVELS[@]}"; do
+                level="$(timeout 5 wpctl get-volume "${entry%% *}" 2>/dev/null)" || level=""
+                if [[ "$level" == *MUTED* || "$level" =~ ^Volume:[[:space:]]0\.00$ ]]; then
+                    fail "${entry#* } is muted or at zero volume (wpctl get-volume ${entry%% *})"
+                fi
+            done
+        fi
         if [[ -n "$P_EC_SINK_ID" && -n "$P_EC_SOURCE_ID" ]]; then
             pass "PipeWire has $EC_SINK (id $P_EC_SINK_ID) and $EC_SOURCE (id $P_EC_SOURCE_ID)"
         else
@@ -503,6 +583,8 @@ do_check() {
         if [[ "$def" == "$EC_SOURCE" ]]; then pass "default microphone: $EC_SOURCE"
         else cwarn "default microphone is ${def:-unknown}, not $EC_SOURCE"; fi
         check_route
+    elif ((pw_ok)); then
+        fail "Cannot read the PipeWire graph with pw-dump"
     fi
     if have arecord && have aplay; then
         if arecord -L 2>/dev/null | grep -qx "$EC_SOURCE"; then pass "arecord -L lists $EC_SOURCE"; else fail "arecord -L doesn't list $EC_SOURCE ($ASOUNDRC not read?)"; fi
@@ -606,6 +688,13 @@ fi
 # 1. Which USB devices
 # ---------------------------------------------------------------------------
 step "USB microphone and speaker"
+if [[ -n "$USB_MODE" ]]; then
+    ((PW_OK)) && have pw-link || die "ReSpeaker USB needs PipeWire and pw-link."
+    usb_modules || die "Cannot install the ReSpeaker USB route."
+    USB_CONF="$(timeout 10 pw-dump | python3 "$REPO_DIR/littlebot/audio/respeaker.py" \
+        "$USB_MODE" "$SPEAKER_HINT" "$MIC_HINT" "$MIC_CHANNEL" "$DELAY_MS")" || die "USB selection failed. No changes made."
+    info "ReSpeaker Lite hardware route ($USB_MODE), microphone $MIC_CHANNEL, delay ${DELAY_MS} ms"
+fi
 P_SPEAKER_NAME="" P_SPEAKER_DESC="" P_MIC_NAME="" P_MIC_DESC="" P_EC_SINK_ID="" P_EC_SOURCE_ID=""
 P_SINKS="" P_SOURCES=""
 if ((PW_OK)); then
@@ -620,14 +709,41 @@ fi
 if ((PW_OK)) && ! lib_present "alsa-lib/libasound_module_pcm_pipewire.so"; then
     warn "The PipeWire ALSA plugin (pipewire-alsa) seems missing; LittleBot can't reach the new devices without it: sudo apt install pipewire-alsa"
 fi
-if ((PW_OK)) && ! lib_present "spa-0.2/aec/libspa-aec-webrtc.so"; then
+if [[ -z "$USB_MODE" ]] && ((PW_OK)) && ! lib_present "spa-0.2/aec/libspa-aec-webrtc.so"; then
     warn "The WebRTC echo canceller (spa-0.2/aec/libspa-aec-webrtc.so) seems missing: sudo apt install libspa-0.2-modules"
 fi
 
 # ---------------------------------------------------------------------------
 # 2. The files
 # ---------------------------------------------------------------------------
-step "PipeWire echo canceller"
+# Revert the files if this PipeWire version cannot load the hardware route or
+# the live channel check fails. Keep earlier WebRTC settings and custom ALSA lines.
+finish_usb_install() {
+    local status=$? file
+    trap - EXIT
+    if ((status)); then
+        warn "ReSpeaker USB setup failed. Restoring the previous audio files."
+        for file in "$PW_CONF" "$ASOUNDRC" "$OLD_ASOUNDRC"; do
+            if [[ -f "$BACKUP/${file##*/}" ]]; then
+                cp -p "$BACKUP/${file##*/}" "$file"
+            else
+                rm -f "$file"
+            fi
+        done
+        restart_pipewire || true
+        restart_littlebot
+    fi
+    rm -r "$BACKUP"
+    exit "$status"
+}
+if [[ -n "$USB_MODE" ]] && ((DRY_RUN == 0)); then
+    BACKUP="$(mktemp -d)"
+    for file in "$PW_CONF" "$ASOUNDRC" "$OLD_ASOUNDRC"; do
+        if [[ -f "$file" ]]; then cp -p "$file" "$BACKUP/"; fi
+    done
+    trap finish_usb_install EXIT
+fi
+step "PipeWire audio configuration"
 CHANGED=0
 if pipewire_conf | write_if_changed "$PW_CONF"; then CHANGED=1; fi
 
@@ -654,10 +770,10 @@ fi
 discover || true
 if ((CHANGED)) || [[ -z "$P_EC_SINK_ID" || -z "$P_EC_SOURCE_ID" ]]; then
     step "Restarting PipeWire (sound stops for a moment)"
-    restart_pipewire || true
+    restart_pipewire || [[ -z "$USB_MODE" ]] || die "Failed to restart PipeWire."
     if ((DRY_RUN == 0)); then
         info "waiting up to ${WAIT}s for $EC_SINK and $EC_SOURCE"
-        wait_for_ec || die "PipeWire didn't make $EC_SINK / $EC_SOURCE. See: journalctl --user -u pipewire -b | grep -i echo ; then scripts/setup_echo_cancel.sh --check"
+        wait_for_ec || die "PipeWire didn't create and link $EC_SINK / $EC_SOURCE. See journalctl --user -u pipewire -b and scripts/setup_echo_cancel.sh --check"
         info "PipeWire has $EC_SINK (id $P_EC_SINK_ID) and $EC_SOURCE (id $P_EC_SOURCE_ID)"
     fi
 else
@@ -688,5 +804,5 @@ info "Check it any time:   scripts/setup_echo_cancel.sh --check"
 info "By hand:             wpctl status ; pw-cli ls Node | grep littlebot_ec ; arecord -L | grep littlebot_ec"
 info "Undo:                scripts/setup_echo_cancel.sh --remove"
 echo
-do_check || true
+if [[ -n "$USB_MODE" ]]; then do_check; else do_check || true; fi
 exit 0

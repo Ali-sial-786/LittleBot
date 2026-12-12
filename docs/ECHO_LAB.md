@@ -1,4 +1,98 @@
-# Echo lab: trying the fixes for LittleBot hearing itself
+# Echo lab
+
+## ReSpeaker Lite over USB
+
+LittleBot normally plays through a separate UACDemo USB speaker. The two-mic Lite hears that speaker
+through the air. Its XMOS processor also needs the audio being played as an electrical reference.
+The USB setup below sends the same mono signal to both USB outputs and listens to one measured
+capture channel. The Lite handles cancellation. PipeWire routes audio, compensates for the reported
+output latencies and applies a measured timing adjustment. The microphone stays open during playback.
+
+### Separate USB speaker on the Pi
+
+Keep the Lite connected by its XMOS USB port. **Leave the Lite's 3.5 mm jack and JST speaker connector
+empty** for this test. The reference is real audio. Pause music, wait for LittleBot to finish talking,
+and use the usual listening volume. Run as the desktop user in the Pi's LittleBot checkout.
+
+```bash
+.venv/bin/python scripts/respeaker_usb.py --apply
+```
+
+Allow about two quiet minutes. Omit `--apply` for measurement only. If multiple USB speakers are
+connected, add `--speaker UACDemo`. Use `wpctl status` to check the names. Both capture and playback
+must be available on the Lite's USB card. Use a duplex profile. Leave `audio.echo_cancel` on `auto`
+and both device settings on automatic so that LittleBot uses the new endpoints.
+
+* The test creates a temporary PipeWire sink. One stereo stream drives the two USB devices.
+  It plays synthetic speech on the speaker alone, on the unused Lite output alone, then on both
+  at eight offsets from −25 to +70 ms. A positive value gives the Lite the reference first.
+  A final speaker-only pass checks that conditions stayed similar.
+* Both physical output monitors must carry the expected signal. The test rejects clipping,
+  unstable or weak baseline echo, a silent mic, leakage from the unused output and incomplete captures.
+  It checks each microphone channel against its own quieter speaker-only baseline.
+* The installation threshold is **at least 10 dB less echo** after two seconds of adaptation and
+  **zero 20 ms bursts** at the configured interruption level (0.1 when disabled). The same channel
+  and offset must pass again with a different synthetic voice. These are LittleBot's trial criteria.
+  They do not guarantee clean speech in every room.
+* If neither channel passes, the existing audio configuration stays in place. On success the installer
+  writes the PipeWire and ALSA files, restarts audio and an active LittleBot service, then checks
+  the links. A failed installation restores the previous audio files. The test discards temporary
+  recordings. It leaves volume, firmware and interruption settings alone.
+
+### Verify with your voice
+
+```bash
+scripts/setup_echo_cancel.sh --check
+.venv/bin/python scripts/respeaker_usb.py --verify
+```
+
+The first command checks routing. The second plays through `littlebot_ec_speaker` and records
+`littlebot_ec_mic`, the devices LittleBot actually uses. Stay quiet for the first playback, then
+count from one to five when prompted and repeat at the same distance and volume over the next playback.
+The test checks for loud echo and sustained sound above the echo in both speaking windows.
+It cannot judge which words survived. Let LittleBot give a long answer, then interrupt a second
+answer normally. Repeat at the loudest volume you actually use. A quiet recording with lost words
+is a failed test. Rerun calibration after moving a speaker or changing the enclosure.
+
+### If the Lite still hears the speaker
+
+* Check that the reference and microphone are unmuted, and the real speaker is audible.
+  If the microphone clips, reduce the speaker volume or move the speaker away from the microphones.
+  Turning down the recording in PipeWire cannot repair distortion that already happened on the board.
+* The two USB devices have independent clocks. Compensation depends on the latency they report.
+  A speaker with its own buffering, distortion or gain processing may still defeat the Lite.
+  For a single audio clock, keep the Lite on USB and connect **a powered speaker with analog input**
+  to the Lite's 3.5 mm jack, or use its [supported speaker connector](https://wiki.seeedstudio.com/respeaker_lite_faq/#speaker-output-options).
+  Start at low volume. A USB-only speaker cannot plug into the analog jack.
+  Run `scripts/setup_echo_cancel.sh --respeaker-direct` followed by the two verification commands.
+  This mode sends audio through the Lite alone. It skips the separate-speaker calibration.
+  Choose `--mic-channel FR` to test the right channel instead of the default left.
+* To restore the original software route with the robot's separate speaker connected, run
+  `scripts/setup_echo_cancel.sh --speaker UACDemo --mic ReSpeaker`. Running the installer without
+  either ReSpeaker option also selects WebRTC. `--remove` removes both LittleBot endpoints.
+  The old `copy`, `chip` and `sweep` experiments below are for the software route.
+
+The hardware path uses PipeWire's loopback, combine-stream and filter-chain modules. It has been
+tested on PipeWire 1.4.2 and WirePlumber 0.5.8 with virtual devices. Real acoustic performance
+depends on the board, speaker and room. For a manual replay of a measured setting use
+`scripts/setup_echo_cancel.sh --respeaker-usb --mic-channel FL --delay-ms 20`, substituting
+the channel and offset from your results. This bypasses the acoustic checks.
+
+### Firmware evidence
+
+[Seeed's Lite guide](https://wiki.seeedstudio.com/reSpeaker_usb_v3/) lists onboard AEC.
+[The firmware repository](https://github.com/respeaker/reSpeaker_Lite) lists USB v2.0.7 and documents
+the configuration interface for I²S firmware only. [Owners report weak USB cancellation](https://github.com/corus87/Respeaker-lite-on-raspberry-pi/issues/1).
+The [report about removing automatic gain after noise suppression](https://github.com/respeaker/reSpeaker_Lite/issues/9)
+used an ESP32 and I²S firmware. The [four-mic XVF3800](https://wiki.seeedstudio.com/respeaker_xvf3800_introduction/)
+has different firmware and host controls.
+
+The optional `scripts/echo_lab.py chip` diagnostic uses a read-only
+[XMOS USB request](https://github.com/xmos/fwk_rtos/blob/develop/modules/sw_services/device_control/host/device_access_usb.c).
+A response alone cannot confirm the I²S register meanings or USB write support. Calibration works without
+that probe or elevated USB permissions. No firmware flash or vendor writes are involved.
+
+## Earlier PipeWire experiments
 
 LittleBot's own voice sometimes gets past the echo canceller, loud, and it takes it for someone talking over it.
 `scripts/echo_lab.py` switches each fix on and off, alone or together, and measures what the microphone hears.
@@ -11,7 +105,7 @@ Every command below runs on the robot. From another computer, put it in quotes a
 ssh -t alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/echo_lab.py status"
 ```
 
-## The switches
+### The switches
 
 | Switch | What it does | Off / as it was |
 |---|---|---|
@@ -62,7 +156,7 @@ It plays 20 seconds of a made-up voice (about LittleBot's pitch, with some sylla
 speaker and records the microphone twice: as PipeWire gets it, and after PipeWire's canceller. Then:
 
 * **The microphone as PipeWire gets it**: how loud its own voice arrives, and whether it **clips**. Clipping here
-  means the microphone itself is overloaded: nothing after it can cancel that. Try `mic_gain` lower, or `limit`.
+  can come from the board or software gain. Reduce speaker volume if the board itself clips.
   With `copy=on` this line is already after the chip: compare it with the same line under `copy=off`.
 * **After PipeWire's echo canceller**: what LittleBot hears. Lower is better.
 * **Moments loud enough to interrupt**: 20 ms pieces at 0.1 or more. The aim is 0.
@@ -126,7 +220,7 @@ Three short recordings of the microphone board's two channels, each on its own: 
 only, on the speaker and also played to the chip, and played to the chip only (the speaker silent). It prints the
 board's firmware version and what it found: whether the two channels differ, whether what is played to the chip
 comes straight back on a channel, and whether the chip takes its own voice out when it is given the sound.
-About a minute; it changes no settings.
+The legacy test unmutes the Lite output and sets it to full volume. Leave its connectors empty.
 
 ## A way through it
 

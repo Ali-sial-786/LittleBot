@@ -168,6 +168,10 @@ Sound from the screen (HDMI) instead of the USB speaker: `wpctl status`, then
 
 ### Echo cancelling
 
+**ReSpeaker Lite on USB with a separate USB speaker** — see [USB calibration and verification](ECHO_LAB.md#respeaker-lite-over-usb).
+The command `.venv/bin/python scripts/respeaker_usb.py --apply` checks the actual microphone before switching
+to hardware cancellation. The setup commands below select the original WebRTC route.
+
 **Optional, and untested on a real Pi.** Without it the live voice is one at a time: the
 microphone is shut while LittleBot talks, so nobody can interrupt it. With PipeWire's echo
 canceller (`libpipewire-module-echo-cancel`, WebRTC) LittleBot's own voice is taken out of what the

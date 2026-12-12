@@ -48,7 +48,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-DROP_IN = Path.home() / ".config/pipewire/pipewire.conf.d/60-littlebot-echo-cancel.conf"
+DROP_IN = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / (
+    "pipewire/pipewire.conf.d/60-littlebot-echo-cancel.conf")
 LIB_ON, LIB_OFF = "aec/libspa-aec-webrtc", "aec/libspa-aec-null"
 EC_MIC, EC_SPEAKER = "littlebot_ec_mic", "littlebot_ec_speaker"
 RESULTS = REPO_ROOT / "data" / "echo_lab.csv"
@@ -130,6 +131,10 @@ def swap_library(text: str, on: bool) -> str | None:
 
 
 def software_ec_now(path: Path = DROP_IN) -> str:
+    from littlebot.audio import respeaker
+
+    if respeaker.installed(path):
+        return "hardware"
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
@@ -195,6 +200,7 @@ def mic_gain_now(mic: str) -> str:
 
 def current() -> dict[str, str]:
     import set_config  # noqa: PLC0415
+    from littlebot.audio import respeaker
 
     out: dict[str, str] = {}
     for name, key in CONFIG_KEYS.items():
@@ -205,18 +211,27 @@ def current() -> dict[str, str]:
         out[name] = ("on" if value else "off") if isinstance(value, bool) else f"{value:g}" \
             if isinstance(value, float) else str(value)
     out["software_ec"] = software_ec_now()
+    profile = respeaker.installed(DROP_IN)
+    if profile:
+        out["copy"] = "USB" if profile.reference else "direct"
+        out["channel"] = profile.channel
+        out["delay_ms"] = str(profile.delay_ms)
     out["mic_gain"] = mic_gain_now(raw_mic())
     return out
 
 
 def setup_text(now: dict[str, str]) -> str:
-    return " ".join(f"{k}={now[k]}" for k in ("copy", "software_ec", "mic_gain", "limit", "match", "raised_pitch",
-                                              "near", "interrupt", "voices") if k in now)
+    keys = ("copy", "software_ec", "channel", "delay_ms", "mic_gain", "limit", "match", "raised_pitch",
+            "near", "interrupt", "voices")
+    return " ".join(f"{k}={now[k]}" for k in keys if k in now)
 
 
 def apply(changes: dict[str, str]) -> int:
     import set_config  # noqa: PLC0415
 
+    if {"copy", "software_ec"} & changes.keys() and software_ec_now() == "hardware":
+        print("ReSpeaker USB owns the reference. Run scripts/setup_echo_cancel.sh to return to WebRTC first.")
+        return 1
     failed = 0
     for name, value in changes.items():
         if name in CONFIG_KEYS:
@@ -255,6 +270,9 @@ SWEEP: list[tuple[str, dict[str, str]]] = [
 
 def sweep(seconds: float, wait: float = 30.0) -> int:
     """Each setup in SWEEP measured in turn, then everything back as it was tonight, and the table."""
+    if software_ec_now() == "hardware":
+        print("For the ReSpeaker USB route run scripts/respeaker_usb.py instead.")
+        return 1
     print(f"{len(SWEEP)} setups, about {len(SWEEP) * (seconds + wait + 10) / 60:.0f} minutes. Keep the room quiet "
           "and don't talk to LittleBot until it says it is done.")
     for n, (label, switches) in enumerate(SWEEP, 1):
@@ -301,7 +319,7 @@ def test_voice(seconds: float, rate: int = 48000, level: float = 0.2, seed: int 
 
 def write_wav(path: Path, x: np.ndarray, rate: int) -> None:
     with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
+        w.setnchannels(x.shape[1] if x.ndim == 2 else 1)
         w.setsampwidth(2)
         w.setframerate(rate)
         w.writeframes((np.clip(x, -1, 1) * 32767).astype(np.int16).tobytes())
@@ -519,6 +537,9 @@ def channels(seconds: float) -> int:
     if route is None or not route.mic:
         print("The microphone behind the echo canceller wasn't found: scripts/setup_echo_cancel.sh --check")
         return 1
+    if route.hardware or route.mic_out in route.playing_on:
+        print("A reference is already connected. Use scripts/respeaker_usb.py for a controlled USB comparison.")
+        return 1
     mic, chip = route.mic, route.mic_out
     print("The microphone board:")
     print(device_facts())
@@ -591,11 +612,11 @@ def channels(seconds: float) -> int:
 # written nowhere: this only ASKS (a request the chip doesn't know is refused, nothing is changed).
 TAPS = {0: "the raw microphone", 1: "after echo cancelling", 2: "after echo cancelling and the second-microphone "
         "cleaning", 3: "after those and noise suppression", 4: "after those, noise suppression and automatic gain"}
-USBDEVFS_CONTROL = 0xC0185500  # _IOWR('U', 0, struct usbdevfs_ctrltransfer) on 64-bit Linux
+USB_DEVICES = Path("/sys/bus/usb/devices")
 
 
-def usb_read(fd: int, request_type: int, command: int, resource: int, length: int = 2) -> bytes | None:
-    """One vendor read from the device's control endpoint; None when it refuses."""
+def usb_read(fd: int, command: int) -> bytes | None:
+    """XMOS device-recipient vendor read. USB requests the payload byte alone (unlike I2C)."""
     import ctypes  # noqa: PLC0415
     import fcntl  # noqa: PLC0415
 
@@ -604,28 +625,32 @@ def usb_read(fd: int, request_type: int, command: int, resource: int, length: in
                     ("wIndex", ctypes.c_uint16), ("wLength", ctypes.c_uint16), ("timeout", ctypes.c_uint32),
                     ("data", ctypes.c_void_p)]
 
-    buf = ctypes.create_string_buffer(length)
-    t = Transfer(request_type, 0, command | 0x80, resource, length, 500, ctypes.cast(buf, ctypes.c_void_p))
+    # _IOWR('U', 0, struct usbdevfs_ctrltransfer) on both 32- and 64-bit Pi OS.
+    control = 0xC0005500 | (ctypes.sizeof(Transfer) << 16)
+    buf = ctypes.create_string_buffer(1)
+    t = Transfer(0xC0, 0, command | 0x80, 0xF1, 1, 500, ctypes.cast(buf, ctypes.c_void_p))
     try:
-        got = fcntl.ioctl(fd, USBDEVFS_CONTROL, t)
+        got = fcntl.ioctl(fd, control, t)
     except OSError:
         return None
-    return buf.raw[:got] if got > 0 else None
+    return buf.raw if got == 1 else None
 
 
 def chip() -> int:
     """Ask the microphone's chip, over USB, which stage of its processing each channel carries. Read only."""
-    found = None
-    for d in sorted(Path("/sys/bus/usb/devices").glob("*")):
+    boards = []
+    for d in sorted(USB_DEVICES.glob("*")):
         try:
-            if (d / "idVendor").read_text().strip().lower() == "2886":
-                found = d
-                break
+            if ((d / "idVendor").read_text().strip() == "2886"
+                    and (d / "idProduct").read_text().strip() == "0019"
+                    and "respeaker lite" in (d / "product").read_text().lower()):
+                boards.append(d)
         except OSError:
             continue
-    if found is None:
-        print("No Seeed USB device found (is the microphone plugged in?).")
+    if len(boards) != 1:
+        print(f"Expected one USB ReSpeaker Lite (2886:0019), found {len(boards)}. No requests sent.")
         return 1
+    found = boards[0]
     read = lambda name: (found / name).read_text().strip() if (found / name).is_file() else "?"  # noqa: E731
     print(f"The board: {read('product')} (product {read('idProduct')}, firmware {read('bcdDevice')})")
     faces = []
@@ -648,23 +673,18 @@ def chip() -> int:
     answered = False
     try:
         for ch, command in ((0, 0x30), (1, 0x40)):
-            got = None
-            for request_type in (0xC0, 0xC1):  # vendor read, addressed to the device, then to interface 0
-                got = usb_read(fd, request_type, command, 0xF1)
-                if got:
-                    break
+            got = usb_read(fd, command)
             if not got:
                 print(f"Channel {ch}: the chip didn't answer.")
                 continue
             answered = True
-            value = got[1] if len(got) > 1 else got[0]
-            print(f"Channel {ch}: answered {got.hex(' ')}: {TAPS.get(value, 'a value not in the list')}")
+            print(f"Channel {ch} returned {got.hex()}. Possible I2S meaning is {TAPS.get(got[0], 'unknown')}.")
     finally:
         os.close(fd)
     if not answered:
-        print("\nThe chip takes no such questions over USB with this firmware: its settings can't be changed this way.")
+        print("\nNo USB answer. This does not establish whether acoustic echo cancellation works.")
     else:
-        print("\nThe chip answers over USB: its settings can probably be changed the same way. Nothing was changed.")
+        print("\nSeeed documents this control for I2S only. A reply cannot establish USB write support.")
     return 0
 
 
@@ -683,6 +703,11 @@ def report(row: dict[str, Any]) -> str:
         "What LittleBot hears is the second line: lower is better, and 0 moments is the aim.",
         "Clipping on the first line means the microphone itself is overloaded: try mic_gain lower.",
     ]
+    if "software_ec=hardware" in row.get("setup", ""):
+        # Both captures have already passed through the same USB board.
+        return "\n".join([lines[0], f"LittleBot microphone average {g('ec_avg'):.3f}, peak {g('ec_peak'):.3f}",
+                          lines[4], "The two recordings cannot measure onboard cancellation. "
+                          "Use scripts/respeaker_usb.py --verify for a duplex test."])
     return "\n".join(lines)
 
 
@@ -722,6 +747,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "status":
         print("Now: " + setup_text(current()))
+        if software_ec_now() == "hardware":
+            print("ReSpeaker USB routing is installed. Run scripts/respeaker_usb.py --verify to test it.")
+            return 0
         print("Presets: " + "; ".join(f"{k} ({setup_text({**TONIGHT, **v})})" if k in ("tonight",) else
                                      f"{k} (+ {' '.join(f'{a}={b}' for a, b in v.items())})" for k, v in PRESETS.items()))
         return 0

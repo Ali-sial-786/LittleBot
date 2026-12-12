@@ -329,3 +329,70 @@ def test_the_installer_runs_it_only_when_asked(tmp_path: Path) -> None:
         if want:
             assert res.stdout.index("set_default_speaker.sh") < res.stdout.index("setup_echo_cancel.sh")
             assert "echo cancelling: PipeWire's echo canceller" in res.stdout
+
+
+def _usb_robot(tmp_path: Path):
+    graph = tmp_path / "pw" / "graph.json"
+    payload = json.loads(graph.read_text())
+    mic = "alsa_input.usb-Seeed_Studio_ReSpeaker_Lite_0000000001-00.analog-stereo"
+    ref = mic.replace("_input.", "_output.")
+    payload["nodes"] = [(65, ref, "Audio/Sink", "Lite speaker", 61),
+                        (66, mic, "Audio/Source", "Lite microphone", 61), *NODES[:3]]
+    graph.write_text(json.dumps(payload))
+    for module in ["loopback", "combine-stream", "filter-chain"]:
+        (tmp_path / f"lib/aarch64-linux-gnu/pipewire-0.3/libpipewire-module-{module}.so").touch()
+    link = tmp_path / "bin" / "pw-link"
+    link.write_text(f"""#!{sys.executable}
+import os, sys
+links = {{"{mic}:capture_FR": "littlebot_ec_capture:input_FR"}}
+for source, sink in [("split", "littlebot_ec_bus"), ("reference", "{ref}"), ("playback", "{USB_SPK}")]:
+    for ch in ["FL", "FR"]:
+        links["littlebot_ec_" + source + ":output_" + ch] = sink + ":playback_" + ch
+if sys.argv[1] == "-i":
+    print(*links.values(), sep="\\n")
+elif sys.argv[1] == "-o":
+    print(*links, sep="\\n")
+else:
+    for port, dest in links.items():
+        if os.environ.get("NO_REFERENCE") and "reference" in port:
+            continue
+        print(port, "\\n  |->", dest)
+""")
+    link.chmod(0o755)
+    return mic, ref
+
+
+def test_respeaker_hardware_profile_and_live_reference_check(fake_pw, tmp_path):
+    mic, ref = _usb_robot(tmp_path)
+    args = ("--respeaker-usb", "--mic-channel", "FR", "--delay-ms", "20", "--wait", "1")
+    dry, calls, home = fake_pw(*args, "--dry-run")
+    assert dry.returncode == 0 and not _changes(calls) and not (home / CONF).exists()
+    res, _, home = fake_pw(*args)
+    assert res.returncode == 0, res.stdout + res.stderr
+    conf = (home / CONF).read_text()
+    assert all(n in conf for n in (USB_SPK, mic, ref, "combine.latency-compensate = true", '"Delay (s)" = 0.020'))
+    assert USB_SPK_MIC not in conf and "webrtc" not in conf
+    res, _, _ = fake_pw("--check")
+    assert res.returncode == 0 and "WebRTC off" in res.stdout and "speaker delay +20 ms" in res.stdout
+    res, _, _ = fake_pw("--check", NO_REFERENCE="1")
+    assert res.returncode == 1 and "FAIL  ReSpeaker USB routing failed" in res.stdout
+    res, _, _ = fake_pw("--wait", "1", "--speaker", "UACDemo", "--mic", "ReSpeaker")
+    assert res.returncode == 0 and "aec/libspa-aec-webrtc" in (home / CONF).read_text()
+
+
+def test_usb_missing_devices_bad_arguments_and_rollback(fake_pw, tmp_path):
+    for args in [("--respeaker-usb",), ("--respeaker-direct", "--respeaker-usb"), ("--delay-ms", "9")]:
+        res, calls, home = fake_pw(*args)
+        assert res.returncode and not _changes(calls) and not (home / CONF).exists()
+    _usb_robot(tmp_path)
+    for args in [("--delay-ms", "-102"), ("--mic-channel", "all"), ("--speaker", "ReSpeaker")]:
+        res, calls, home = fake_pw("--respeaker-usb", *args)
+        assert res.returncode and not _changes(calls) and not (home / CONF).exists()
+    (home / CONF).parent.mkdir(parents=True)
+    (home / CONF).write_text("# original\n")
+    (home / ".asoundrc").write_text("# custom\n")
+    res, calls, _ = fake_pw("--respeaker-usb", "--mic-channel", "FR", "--wait", "0", NO_REFERENCE="1")
+    assert res.returncode and "Restoring" in res.stderr
+    assert (home / CONF).read_text() == "# original\n" and not (home / ALSA_RC).exists()
+    assert (home / ".asoundrc").read_text() == "# custom\n"
+    assert sum(c.startswith("systemctl --user restart pipewire") for c in calls) == 2

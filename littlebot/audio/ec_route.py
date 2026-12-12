@@ -11,6 +11,9 @@ drop-in names, else the USB output that isn't the microphone's); ``ensure()`` mo
 wrong links are removed and the right ones made with ``pw-link`` (they last until PipeWire restarts, when LittleBot
 checks again). LittleBot runs ``ensure()`` when its audio starts and at every conversation.
 
+The ReSpeaker USB profile owns its links through PipeWire modules. Both commands check
+the speaker, reference and chosen capture channel without rerouting any of them.
+
 By hand: ``.venv/bin/python -m littlebot.audio.ec_route`` (where it plays) or ``... --fix``.
 """
 
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -27,11 +31,14 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from littlebot.audio import respeaker
+
 log = logging.getLogger("littlebot.audio.devices")
 
 EC_PLAYBACK = "littlebot_ec_playback"
 EC_CAPTURE = "littlebot_ec_capture"
-DROP_IN = Path.home() / ".config/pipewire/pipewire.conf.d/60-littlebot-echo-cancel.conf"
+DROP_IN = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / (
+    "pipewire/pipewire.conf.d/60-littlebot-echo-cancel.conf")
 TIMEOUT_S = 5.0
 SOON_EVERY_S = 3.0  # ensure_soon(): at most one check this often (the audio service and a call open together)
 
@@ -63,9 +70,13 @@ class Route:
     mic_out: str = ""  # the microphone board's own sound output (for the copy), "" when it has none
     mic_out_ports: list[str] = dataclasses.field(default_factory=list)
     copy: bool = False  # the copy is wanted (audio.reference_to_mic)
+    hardware: respeaker.Profile | None = None
+    problem: str = ""
 
     @property
     def ok(self) -> bool:
+        if self.hardware:
+            return not self.problem
         if self.speaker and self.copy and self.mic_out and self.mic_out != self.speaker:
             return sorted(self.playing_on) == sorted([self.speaker, self.mic_out])
         if self.speaker:
@@ -75,6 +86,12 @@ class Route:
                                                  for n in self.playing_on)
 
     def describe(self) -> str:
+        if self.hardware:
+            p = self.hardware
+            if self.problem:
+                return f"ReSpeaker USB routing failed ({self.problem})"
+            ref = f" with reference on {p.reference} (speaker delay {p.delay_ms:+d} ms)" if p.reference else ""
+            return f"ReSpeaker USB capture {p.mic} {p.channel}, playing on {p.speaker}{ref}"
         now = ", ".join(self.playing_on) or "nothing"
         if self.ok:
             also = " (the second is the copy for the microphone's own chip)" if len(self.playing_on) > 1 else ""
@@ -137,11 +154,41 @@ def configured_speaker(path: Path = DROP_IN) -> str:
     return m.group(1) if m else ""
 
 
+def output_problem(links: dict[str, list[str]], inputs: list[str], stream: str, sink: str) -> str:
+    """Check every channel, including missing links, duplicates and stray destinations."""
+    ports = [p for p in inputs if node_of(p) == sink and ":playback_" in p]
+    expected = sorted((channel_of(p), p) for p in ports)
+    actual = sorted((channel_of(p), to) for p, targets in links.items() if node_of(p) == stream for to in targets)
+    if not expected or expected != actual:
+        return f"check {stream} → {sink} ({len(actual)} links for {len(expected)} ports)"
+    return ""
+
+
+def _usb_route(profile: respeaker.Profile, ins: str, links: dict[str, list[str]]) -> Route:
+    inputs = [p.strip() for p in ins.splitlines()]
+    paths = [(EC_PLAYBACK, profile.speaker)]
+    if profile.reference:
+        paths += [("littlebot_ec_reference", profile.reference), ("littlebot_ec_split", "littlebot_ec_bus")]
+    problem = ""
+    for stream, sink in paths:
+        problem = output_problem(links, inputs, stream, sink)
+        if problem:
+            break
+    captured = [(p, to) for p, targets in links.items() for to in targets if node_of(to) == EC_CAPTURE]
+    if captured != [(f"{profile.mic}:capture_{profile.channel}", f"{EC_CAPTURE}:input_{profile.channel}")]:
+        problem = f"expected only {profile.channel} from {profile.mic} into {EC_CAPTURE}"
+    playing = sorted({node_of(to) for p, targets in links.items() if node_of(p) == EC_PLAYBACK for to in targets})
+    return Route(playing, profile.speaker, profile.mic, mic_out=profile.reference, hardware=profile, problem=problem)
+
+
 def check(run: Run = _pw_link, drop_in: Path = DROP_IN) -> Route | None:
     """Where the canceller plays and where it should; None when there is no canceller (or no ``pw-link``)."""
     outs, ins, linked = run(["-o"]), run(["-i"]), run(["-l"])
     if outs is None or ins is None or linked is None:
         return None
+    profile = respeaker.installed(drop_in)
+    if profile:
+        return _usb_route(profile, ins, parse_links(linked))
     outputs = [p.strip() for p in outs.splitlines() if node_of(p.strip()) == EC_PLAYBACK]
     if not outputs:
         return None
@@ -191,6 +238,14 @@ def move(route: Route, run: Run = _pw_link) -> None:
 def ensure(run: Run = _pw_link, drop_in: Path = DROP_IN) -> Route | None:
     """Check where the canceller plays, and move it to the speaker when it plays anywhere else (logged)."""
     route = check(run, drop_in)
+    if route is not None and route.hardware:
+        # The combine module owns both streams across hotplug. The old copy would
+        # feed the Lite a second, incorrectly timed signal and change its volume.
+        if not route.ok:
+            log.warning("audio: %s. Check scripts/setup_echo_cancel.sh --check", route.describe())
+        else:
+            log.info("audio: %s", route.describe())
+        return route
     if route is not None and route.copy and not route.mic_out:
         log.warning("audio: audio.reference_to_mic is on, but the microphone has no sound output of its own in "
                     "PipeWire to send the copy to (pw-link -i lists none on its USB device)")
@@ -257,7 +312,9 @@ def main(argv: list[str]) -> int:
         return 1
     said = route.describe()
     print(said[:1].upper() + said[1:] + ".")  # not capitalize(): it lowercases the device names
-    if not route.ok and "--fix" not in argv:
+    if route.hardware and not route.ok:
+        print("Check the USB devices and rerun scripts/setup_echo_cancel.sh --check.")
+    elif not route.ok and "--fix" not in argv:
         print("Move it to the speaker: .venv/bin/python -m littlebot.audio.ec_route --fix")
     return 0 if route.ok else 2
 
