@@ -403,6 +403,9 @@ class BargeInDetector:
         # littlebot/assistant/floor.py), or None. When set, a voiced frame in it counts as theirs ("adult" below)
         # and any other pitch as someone else's ("child"): a child it is answering can talk over it, nobody else.
         self.floor_band: tuple[float, float] | None = None
+        # LiveAudio's "how alike is this to what the speaker played" (run.match), asked for a sound that ended
+        # without interrupting, so its log line has the number too
+        self.measure: Callable[[_Run], None] | None = None
         # For the log (numbers only): the sounds over the voice that didn't interrupt, by why, and their lines so far.
         self.not_taken: collections.Counter[str] = collections.Counter()
         self._not_taken_lines = 0
@@ -539,6 +542,11 @@ class BargeInDetector:
         """A grown-up-sounding run that ended without interrupting: say why in the log (the baby's babble and
         short noises aren't worth a line)."""
         speech = run.last_loud - run.onset
+        if self.measure is not None and run.match == (0.0, 0) and run.loud >= STOP_LOUD_FRAMES:
+            try:
+                self.measure(run)
+            except Exception:  # noqa: BLE001 - a number for the log
+                log.debug("measuring a sound for the log failed", exc_info=True)
         self._say_not_taken(run, speech)
         if speech < 0.12 or run.adult < 3 or run.adult <= run.child:
             return
@@ -891,6 +899,7 @@ class LiveAudio:
         self.barge_in_on = self.half_duplex and (mode == "on" or (mode == "auto" and self.echo_cancelled))
         if self.barge_in_on and self._detector is None:
             self._detector = BargeInDetector(self.barge)  # kept across a reopen: the echo stays measured
+            self._detector.measure = lambda run: self._measure_match(run, self._now())
 
     def _mode_note(self) -> str:
         ec = "echo cancelling on (PipeWire)" if self.echo_cancelled else "no echo cancelling"
@@ -1486,11 +1495,27 @@ class LiveAudio:
     def _own_sound(self, run: _Run, now: float) -> bool:
         """Does this run sound like what the speaker has just played (``sound_match``)? The match is left in
         ``run.match`` for the log; it decides only with ``BargeInSettings.own_match`` over 0."""
+        got = self._measure_match(run, now)
+        if got is None:
+            return False
+        match, lag = got
+        need_match = self.barge.own_match
+        if need_match <= 0 or match < need_match:
+            return False
+        run.own_voice = True
+        log.info("live voice: barge-in not taken: why=own_sound by=%s speech_ms=%d loud=%d pitch_hz=%d peak=%.3f "
+                 "match=%.2f match_lag_ms=%d needed=%.2f", "raised_voice" if run.raised else "speech",
+                 int((now - run.onset) * 1000), run.loud, round(BargeInDetector.pitch_of(run)), run.peak, match,
+                 int(lag * 1000), need_match)
+        return True
+
+    def _measure_match(self, run: _Run, now: float) -> tuple[float, float] | None:
+        """``sound_match`` of the microphone's last moments with what the speaker played, kept in ``run.match``."""
         try:
             frames = list(self._ring)
             chunks = list(self._played_low)  # appended by PortAudio's thread; copying a deque holds the GIL
             if not frames or not chunks:
-                return False
+                return None
             want = min(MATCH_MAX_S, max(MATCH_MIN_S, now - run.onset + 0.1))
             n = max(1, min(len(frames), math.ceil(want / FRAME_S)))
             mic = np.concatenate(frames[-n:]).astype(np.float32)
@@ -1506,21 +1531,13 @@ class LiveAudio:
                 parts.append(c)
                 have += len(c)
             if abs(rate - PITCH_RATE) > 1 or not parts:
-                return False
+                return None
             match, lag = sound_match(mic, np.concatenate(parts[::-1]), float(rate))
         except Exception:  # noqa: BLE001 - a measure for the log must never break the microphone
             log.debug("sound match failed", exc_info=True)
-            return False
+            return None
         run.match = (round(match, 2), int(lag * 1000))
-        need_match = self.barge.own_match
-        if need_match <= 0 or match < need_match:
-            return False
-        run.own_voice = True
-        log.info("live voice: barge-in not taken: why=own_sound by=%s speech_ms=%d loud=%d pitch_hz=%d peak=%.3f "
-                 "match=%.2f match_lag_ms=%d needed=%.2f", "raised_voice" if run.raised else "speech",
-                 int((now - run.onset) * 1000), run.loud, round(BargeInDetector.pitch_of(run)), run.peak, match,
-                 int(lag * 1000), need_match)
-        return True
+        return match, lag
 
     def _raised_at_own_pitch(self, run: _Run, now: float) -> bool:
         """A run taken as a raised voice that sounds at the pitch LittleBot's own voice has just had

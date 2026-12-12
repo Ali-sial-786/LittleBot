@@ -142,7 +142,7 @@ ssh -t alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/echo
 | `software_ec=off` | PipeWire's own echo canceller is switched to pass-through, leaving the chip alone to cancel. Only sensible with `copy=on`. PipeWire restarts | `software_ec=on` |
 | `mic_gain=60` | The microphone's level in PipeWire, in percent. Lower if the first line of a measurement shows clipping | `mic_gain=100` |
 | `limit=1.5` | The voice's loud syllables are kept under 1.5 times its usual loudness. `assistant.voice_peak_ratio` | `limit=0` |
-| `match=0.7` | A sound over the voice is compared with what the speaker has just played; at this match or more it is its own voice and doesn't interrupt. `assistant.interrupt_own_match` | `match=0` (still measured: `match=` in the log) |
+| `match=0.5` | A sound over the voice is compared with what the speaker has just played; at this match or more it is its own voice and doesn't interrupt (on since 2026-12-12). `assistant.interrupt_own_match` | `match=0` (still measured: `match=` in every log line) |
 | `raised_pitch=on` | A shout interrupts only at the pitch of the voice being answered (the fix of 2026-12-11). `assistant.interrupt_raised_at_their_pitch` | `raised_pitch=off` |
 | `near=0.1` | Only a sound this loud at the microphone can interrupt. `assistant.interrupt_near_level` | `near=0` |
 | `interrupt=talk` | `talk`, `words` or `stop_word` (docs/ASSISTANT.md) | |

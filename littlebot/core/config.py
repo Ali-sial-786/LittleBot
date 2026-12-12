@@ -593,7 +593,10 @@ class AssistantConfig(_Section):
     interrupt_raised_at_their_pitch: bool = True
     # A sound over the voice is compared with what the speaker has just played: at this match (0..1) or more it is
     # LittleBot's own voice and doesn't interrupt. 0: only measured (match=... in the log), nothing decided by it.
-    interrupt_own_match: float = Field(default=0.0, ge=0.0, le=1.0)
+    # 0.5 since 2026-12-12, a second check behind the pitch one: on the robot the owner's five interruptions
+    # matched 0.12 to 0.23; LittleBot's own voice measured 0.7 and up off the robot (not yet measured on it: every
+    # sound's log line has match= now, to set this from).
+    interrupt_own_match: float = Field(default=0.5, ge=0.0, le=1.0)
     # The voice's loud syllables are kept under this many times its usual loudness (1.5: evened out, a little
     # flatter), so less of it gets past the echo canceller. 0: as it comes.
     voice_peak_ratio: float = Field(default=0.0, ge=0.0, le=6.0)
