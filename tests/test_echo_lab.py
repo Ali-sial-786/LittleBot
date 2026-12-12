@@ -85,3 +85,24 @@ def test_the_help_and_bad_switches(capsys):
     assert lab.main(["set", "copy=maybe"]) == 2 and "on or off" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         lab.main(["preset", "nothing-like-it"])
+
+
+def test_a_channel_that_follows_the_played_voice_is_told_from_one_that_doesnt(tmp_path):
+    import wave
+
+    voice = lab.test_voice(8)
+    late = np.concatenate([np.zeros(int(1.74 * 16000)), 0.3 * voice[::3], np.zeros(8000)]).astype(np.float32)
+    noise = (0.01 * np.random.default_rng(1).standard_normal(len(late))).astype(np.float32)
+    c, lag = lab.follows(late, voice, 16000, 48000, 1.3)
+    assert c > 0.95 and 300 <= lag <= 600
+    assert lab.follows(noise, voice, 16000, 48000, 1.3)[0] < 0.4
+    path = tmp_path / "two.wav"
+    both = np.stack([late, noise], axis=1)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes((both * 32767).astype(np.int16).tobytes())
+    x, rate = lab.read_channels(path)
+    assert rate == 16000 and x.shape == (len(late), 2)
+    assert abs(float(np.abs(x[:, 0]).max()) - float(np.abs(late).max())) < 0.01

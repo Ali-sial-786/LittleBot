@@ -420,6 +420,162 @@ def measure(seconds: float, label: str, clip: Path | None, level: float) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- what is on each of the microphone's channels
+def read_channels(path: Path) -> tuple[np.ndarray, int]:
+    """A recording as (samples, channels) float32, and its rate."""
+    with wave.open(str(path), "rb") as w:
+        rate, ch, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        raw = w.readframes(w.getnframes())
+    kind = {2: np.int16, 4: np.int32}.get(width, np.int16)
+    x = np.frombuffer(raw, dtype=kind).astype(np.float32) / float(np.iinfo(kind).max)
+    return x.reshape(-1, max(1, ch)), rate
+
+
+def follows(heard: np.ndarray, played: np.ndarray, rate: int, played_rate: int, lead: float) -> tuple[float, int]:
+    """How closely ``heard``'s loudness follows the played voice's (0 to 1), and how late (ms): the 20 ms levels
+    of both, compared at every delay up to 1 s."""
+    a = levels(heard, rate)
+    b = levels(played, played_rate)
+    skip = int(lead / 0.02)
+    best, at = 0.0, 0
+    for lag in range(0, 50):
+        x = a[skip + lag: skip + lag + len(b)]
+        n = min(len(x), len(b))
+        if n < 50:
+            break
+        u, v = x[:n] - x[:n].mean(), b[:n] - b[:n].mean()
+        den = float(np.sqrt(np.sum(u * u) * np.sum(v * v)))
+        c = float(np.sum(u * v) / den) if den > 0 else 0.0
+        if c > best:
+            best, at = c, lag * 20
+    return best, at
+
+
+def channel_run(d: Path, name: str, mic: str, voice: Path, targets: list[str], seconds: float) -> np.ndarray | None:
+    """Record the microphone's two channels while the voice plays on ``targets``; (samples, 2) at REC_RATE."""
+    out = d / f"{name}.wav"
+    rec = subprocess.Popen(["pw-record", "--target", mic, "--rate", str(REC_RATE), "--channels", "2", str(out)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.5)
+    plays = [subprocess.Popen(["pw-play", "--target", t, str(voice)], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) for t in targets]
+    for p in plays:
+        try:
+            p.wait(seconds + 15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    time.sleep(0.8)
+    rec.send_signal(signal.SIGINT)
+    try:
+        rec.wait(5)
+    except subprocess.TimeoutExpired:
+        rec.kill()
+    try:
+        x, _ = read_channels(out)
+    except (OSError, wave.Error, EOFError):
+        return None
+    return x if x.shape[1] >= 2 and len(x) > REC_RATE * 3 else None
+
+
+def device_facts() -> str:
+    """What the microphone board says about itself (firmware version, channels, rates), for the report."""
+    lines = []
+    code, out = run(["lsusb", "-v", "-d", "2886:"], 10)
+    for line in out.splitlines():
+        t = line.strip()
+        if t.startswith(("idProduct", "bcdDevice", "iProduct")):
+            lines.append("  " + " ".join(t.split()))
+    for stream in sorted(Path("/proc/asound").glob("card*/stream0")):
+        try:
+            text = stream.read_text(errors="replace")
+        except OSError:
+            continue
+        if "ReSpeaker" in text or "Seeed" in text:
+            keep = [ln.strip() for ln in text.splitlines()
+                    if ln.strip().startswith(("Playback", "Capture", "Format", "Channels", "Rates"))]
+            lines.append("  " + " | ".join(keep))
+    return "\n".join(lines) or "  (the board didn't answer lsusb)"
+
+
+def channels(seconds: float) -> int:
+    """Three short recordings of the microphone's two channels, to see what the chip puts on each and whether it
+    uses what is played to it: the voice on the speaker only; on the speaker and to the chip; to the chip only."""
+    for tool in ("pw-play", "pw-record"):
+        if shutil.which(tool) is None:
+            print(f"{tool} isn't installed (sudo apt install pipewire-bin).")
+            return 1
+    try:
+        from littlebot.audio import ec_route  # noqa: PLC0415
+
+        route = ec_route.check()
+    except Exception:  # noqa: BLE001
+        route = None
+    if route is None or not route.mic:
+        print("The microphone behind the echo canceller wasn't found: scripts/setup_echo_cancel.sh --check")
+        return 1
+    mic, chip = route.mic, route.mic_out
+    print("The microphone board:")
+    print(device_facts())
+    print(f"  microphone in PipeWire: {mic}")
+    print(f"  its own sound output  : {chip or '(none in PipeWire)'}")
+    if chip and shutil.which("pactl"):
+        run(["pactl", "set-sink-volume", chip, "100%"])
+        run(["pactl", "set-sink-mute", chip, "0"])
+    runs = [("speaker only", [EC_SPEAKER])]
+    if chip:
+        runs += [("speaker + to the chip", [EC_SPEAKER, chip]), ("to the chip only (speaker silent)", [chip])]
+    lead = 1.5
+    got: dict[str, list[tuple[float, float, float, int]]] = {}
+    with tempfile.TemporaryDirectory(prefix="echo_lab_") as tmp:
+        d = Path(tmp)
+        voice = test_voice(seconds)
+        write_wav(d / "voice.wav", voice, 48000)
+        print(f"\n{len(runs)} recordings of {seconds + 3:.0f} s. Keep the room as quiet as you can...")
+        for n, (name, targets) in enumerate(runs):
+            x = channel_run(d, f"run{n}", mic, d / "voice.wav", targets, seconds)
+            if x is None:
+                print(f"'{name}' couldn't be recorded in two channels.")
+                continue
+            rows = []
+            for ch in range(2):
+                y = x[:, ch]
+                room = float(np.sqrt(np.mean(y[:int((lead - 0.3) * REC_RATE)] ** 2)))
+                play = y[int(lead * REC_RATE): int((lead + seconds) * REC_RATE)]
+                c, lag = follows(y, voice, REC_RATE, 48000, lead - 0.2)
+                rows.append((room, float(np.sqrt(np.mean(play ** 2))) if len(play) else 0.0, c, lag))
+            got[name] = rows
+    if not got:
+        return 1
+    print(f"\n{'played on':34} {'channel':8} {'room':>6} {'voice':>6} {'follows':>8} {'late ms':>8}")
+    for name, rows in got.items():
+        for ch, (room, play, c, lag) in enumerate(rows):
+            print(f"{name:34} {ch:<8} {room:6.3f} {play:6.3f} {c:8.2f} {lag:8d}")
+    same = lambda a, b: abs(db(a, b)) < 1.0  # noqa: E731
+    first = got.get("speaker only")
+    both, only = got.get("speaker + to the chip"), got.get("to the chip only (speaker silent)")
+    print()
+    if first and same(first[0][1], first[1][1]) and abs(first[0][2] - first[1][2]) < 0.03:
+        print("The two channels carry the same sound.")
+    elif first:
+        print(f"The two channels differ: channel 1 is {db(first[1][1], first[0][1]):+.1f} dB against channel 0 "
+              "with the voice on the speaker.")
+    if only:
+        for ch, (room, play, c, _lag) in enumerate(only):
+            if play > max(3 * room, 0.01) and c > 0.6:
+                print(f"With the speaker silent, channel {ch} still carries the voice ({play:.3f}): what is played "
+                      "to the chip comes straight back on that channel. It is not only a microphone.")
+            else:
+                print(f"With the speaker silent, channel {ch} stays quiet ({play:.3f}): nothing comes straight back.")
+    if first and both:
+        for ch in range(2):
+            change = db(both[ch][1], first[ch][1])
+            says = ("the chip takes its own voice out when it is given the sound" if change <= -6 else
+                    "the sound given to the chip is added to this channel" if change >= 3 else
+                    "giving the chip the sound changes little")
+            print(f"Channel {ch}: {change:+.1f} dB with the sound also given to the chip: {says}.")
+    return 0
+
+
 def report(row: dict[str, Any]) -> str:
     g = lambda k: float(row.get(k) or 0.0)  # noqa: E731
     lines = [
@@ -466,6 +622,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--clip", type=Path, default=None, help="a WAV to play instead of the made-up voice")
     p.add_argument("--level", type=float, default=0.2, help="how loud the made-up voice is (RMS, default 0.2)")
     sub.add_parser("results", help="every measurement so far")
+    p = sub.add_parser("channels", help="what the microphone board puts on each of its two channels")
+    p.add_argument("--seconds", type=float, default=12.0)
     p = sub.add_parser("sweep", help="measure every sound setup in turn, then go back to tonight's")
     p.add_argument("--seconds", type=float, default=20.0)
     args = ap.parse_args(argv)
@@ -483,6 +641,8 @@ def main(argv: list[str] | None = None) -> int:
         return apply(changes)
     if args.cmd == "preset":
         return apply({**TONIGHT, **PRESETS[args.name]})
+    if args.cmd == "channels":
+        return channels(max(6.0, min(30.0, args.seconds)))
     if args.cmd == "sweep":
         return sweep(max(5.0, min(60.0, args.seconds)))
     if args.cmd == "measure":

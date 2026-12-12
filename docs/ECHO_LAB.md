@@ -96,6 +96,18 @@ microphone at 60%, the chip alone), restarts LittleBot, measures, and at the end
 prints the table. About 5 minutes with the room quiet. `limit` and `match` aren't in it: they act on LittleBot's
 own talking, so they are judged from a conversation's log lines (below).
 
+## What the microphone's chip does
+
+```bash
+.venv/bin/python scripts/echo_lab.py channels
+```
+
+Three short recordings of the microphone board's two channels, each on its own: the test voice on the speaker
+only, on the speaker and also played to the chip, and played to the chip only (the speaker silent). It prints the
+board's firmware version and what it found: whether the two channels differ, whether what is played to the chip
+comes straight back on a channel, and whether the chip takes its own voice out when it is given the sound.
+About a minute; it changes no settings.
+
 ## A way through it
 
 1. `preset tonight`, `measure`, and one conversation where you let it talk, then interrupt it once. That is the
