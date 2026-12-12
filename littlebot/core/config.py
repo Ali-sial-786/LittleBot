@@ -579,6 +579,15 @@ class AssistantConfig(_Section):
     # next room, quieter than this at the microphone, never pauses it. The owner talking to it from the same
     # room measured 0.17 to 0.45; raise it if far sounds still pause it, lower it if you have to speak up. 0: off.
     interrupt_near_level: float = Field(default=0.1, ge=0.0, le=0.9)
+    # Whose voice can talk over LittleBot. anyone: as above. family: only the voices on Who's who (needs "Recognise
+    # family voices" switched on and a voice recording for each person): when the voice pauses for someone, what
+    # they say in the next second or two is compared with the family's voiceprints, and for anyone else it plays
+    # on and their words are passed over. Too little speech to tell ("hm"), or in a game: as with anyone. The stop
+    # words still work for everyone.
+    interrupt_voices: Literal["anyone", "family"] = "anyone"
+    # ... how alike (0..1) the voice must be to someone's voiceprint to count as family when it isn't sure who
+    # (a sure match always counts). The log's "barge-in family voice" lines show the scores to set it from.
+    interrupt_voice_score: float = Field(default=0.4, ge=0.1, le=0.9)
     # With a voice being answered, a very loud short sound ("STOP!") interrupts only at that voice's pitch (the fix
     # of 2026-12-11: LittleBot's own voice cut three answers at 254 to 417 Hz). false: at any grown-up's pitch.
     interrupt_raised_at_their_pitch: bool = True

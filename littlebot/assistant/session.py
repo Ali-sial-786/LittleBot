@@ -703,6 +703,12 @@ class VoiceSession:
             # said over LittleBot's, often reads as someone else's)
             # ... and whoever the call audio stopped the voice for is heard out: over LittleBot's own voice their
             # pitch and voiceprint read as someone else's, so the one who asked was "left out" and it talked on.
+            if text and getattr(audio, "family_listening", False):
+                # only the family's voices talk over it: the answer to "is this one?" decides what these words are
+                if await audio.family_verdict() is False:
+                    log.info("assistant: %d words over its voice from a voice that isn't the family's: passed over",
+                             len(text.split()))
+                    return
             if not game_on and not getattr(audio, "interrupted", False) and self._floor_ignores(text):
                 return
             if text and self._aside(text):
@@ -1830,6 +1836,27 @@ class VoiceSession:
         heard = await voices.analyse(samples, rate, min_speech_s=0.6)
         return floor.same_voice(getattr(heard, "voiceprint", None))
 
+    async def _family_voice(self, samples: np.ndarray, rate: int) -> bool | None:
+        """Is the voice talking over LittleBot one of the family's (assistant.interrupt_voices: family)? True /
+        False, or None when it can't be told: voice recognition off, nobody has a voiceprint, too little speech,
+        or a game is waiting for anyone's answer."""
+        voices = self._voices()
+        if voices is None or self._game_waiting():
+            return None
+        heard = await voices.analyse(samples, rate, min_speech_s=0.6)
+        reason = str(getattr(heard, "reason", ""))
+        if reason not in ("ok", "unsure"):
+            log.info("assistant: family voice check: %s (%.1f s of speech)", reason or "?",
+                     float(getattr(heard, "speech_s", 0.0)))
+            return None
+        best = float(getattr(heard, "best", 0.0))
+        family = heard.match is not None or best >= float(getattr(self.cfg, "interrupt_voice_score", 0.4))
+        log.info("assistant: family voice check: %s closest=%.2f next=%.2f speech_s=%.1f needs=%.2f",
+                 "sure" if heard.match is not None else "like one of them" if family else "nobody's",
+                 best, float(getattr(heard, "second", -1.0)), float(getattr(heard, "speech_s", 0.0)),
+                 float(getattr(self.cfg, "interrupt_voice_score", 0.4)))
+        return family
+
     # ------------------------------------------------------------ barge-in
     def _setup_barge_in(self) -> None:
         setup = getattr(self.audio, "setup_barge_in", None)
@@ -1854,9 +1881,16 @@ class VoiceSession:
         if self.floor is not None:  # only the voice it is answering talks over it (floor.py)
             hooks["floor_band"] = self._floor_band
             hooks["same_voice"] = self._floor_same_voice
+        if getattr(self.audio, "family_only", False):
+            if self._voices() is None:
+                log.warning("assistant: assistant.interrupt_voices is family, but voice recognition can't listen "
+                            "(switch on 'Recognise family voices' and record each person's voice on Who's who): "
+                            "anyone can interrupt")
+            hooks["family_voice"] = self._family_voice
         try:
             setup(**hooks)
         except TypeError:  # call audio without the floor's hooks (an older stand-in)
+            hooks.pop("family_voice", None)
             hooks.pop("floor_band", None)
             hooks.pop("same_voice", None)
             hooks.pop("turn_open", None)

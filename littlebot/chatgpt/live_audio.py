@@ -98,6 +98,17 @@ ONSET_GUARD_S = 1.0
 ECHO_LEARN_MIN = 0.002  # the echo is measured only while the speaker plays at least this loud (RMS after volume)
 ID_AFTER_S = 0.2  # ask voice recognition (ctx.voices) about a run once this much was heard
 ID_TIMEOUT_S = 1.0
+# assistant.interrupt_voices: family. Once the voice is held for someone, voice recognition says whether it is one
+# of the family (the voiceprints on Who's who) from what they said since: first after FAMILY_FIRST_S of sound
+# (FAMILY_MIN_S when their words are already there), once more after FAMILY_SECOND_S when that wasn't a family
+# voice or was too little to tell. Not family: the voice plays on and their words are passed over. Too little
+# speech to tell, even then: as without it. The words wait for the answer no longer than FAMILY_MAX_WAIT_S.
+FAMILY_MIN_S = 0.8
+FAMILY_FIRST_S = 1.2
+FAMILY_SECOND_S = 2.4
+FAMILY_KEEP_S = 6.0
+FAMILY_MAX_WAIT_S = 4.0
+FAMILY_CHECK_TIMEOUT_S = 2.0
 # A raised voice: "STOP!" said loudly over a long answer is short (a fifth of a second), and a raised voice is higher
 # than the same person's talking voice (a parent at 115-130 Hz read 250-360 Hz), so it was turned down as too short
 # and as not the voice being answered: eleven times in three answers, none taken (the robot, 2026-12-08). A sound
@@ -781,6 +792,18 @@ class LiveAudio:
         self._talking_with: Callable[[], Any] | None = None  # the call's current grown-up (optional)
         self._floor_band: Callable[[], tuple[float, float] | None] | None = None  # the voice being answered's pitch
         self._same_voice: Callable[..., Any] | None = None  # async: is it the voice being answered? (voiceprint)
+        # assistant.interrupt_voices: family (FAMILY_*). family_voice(samples, rate): async, True / False / None
+        self.family_only = False
+        self._family_voice: Callable[..., Any] | None = None
+        self._fam_state: str | None = None  # None | "listening" (not decided) | "family" | "unknown" (can't tell)
+        self._fam_frames: list[np.ndarray] = []
+        self._fam_tries = 0
+        self._fam_busy = False
+        self._fam_pending = False  # their words came before the answer: _confirm waits for it
+        self._fam_force = False  # their turn has ended: decide from what there is
+        self._fam_verdict: bool | None = None
+        self._fam_done: asyncio.Event | None = None
+        self.family_refused = 0
         self._turn_open: Callable[[], bool] | None = None  # speech-to-text is in the middle of their turn
         self._voice_said: Callable[[], str] | None = None  # the voice's words lately (optional)
         self._on_barge: Callable[[str, dict[str, Any]], None] | None = None
@@ -884,7 +907,8 @@ class LiveAudio:
                        voice_said: Callable[[], str] | None = None,
                        floor_band: Callable[[], tuple[float, float] | None] | None = None,
                        same_voice: Callable[..., Any] | None = None,
-                       turn_open: Callable[[], bool] | None = None) -> None:
+                       turn_open: Callable[[], bool] | None = None,
+                       family_voice: Callable[..., Any] | None = None) -> None:
         """The call's hooks: ``identify(samples, rate)`` (ctx.voices, optional) and ``on_change(what, info)``
         with what = "interrupted" (the voice stopped for them), "heard" (ChatGPT has their words) or
         "carried_on" (a false alarm: the voice plays on). ``talking_with()``: the person_id of the grown-up
@@ -896,6 +920,7 @@ class LiveAudio:
         child isn't turned down for being a child). Called in the event loop."""
         self._floor_band = floor_band if callable(floor_band) else None
         self._same_voice = same_voice if callable(same_voice) else None
+        self._family_voice = family_voice if callable(family_voice) else None
         self._turn_open = turn_open if callable(turn_open) else None
         self._identify = identify if callable(identify) else None
         self._on_barge = on_change
@@ -1200,6 +1225,7 @@ class LiveAudio:
             if self._stop_word(out, now):
                 self._stop_held(now)
             else:
+                self._fam_step(out, now)
                 self._check_held(now)
             if self._bstate == _WATCH:  # a false alarm (or told to stop: dropped): the gate is shut again
                 self.frames_gated += 1
@@ -1336,6 +1362,102 @@ class LiveAudio:
         self._stop_said = (said, late, conf, own)
         self._watch.stop_taken += 1
         return True
+
+    # ------------------------------------------------------------ only the family's voices interrupt (FAMILY_*)
+    @property
+    def family_listening(self) -> bool:
+        """The voice is held for someone and whether it is a family voice isn't decided yet."""
+        return self._bstate == _HELD and self._fam_state == "listening"
+
+    async def family_verdict(self, timeout: float = FAMILY_MAX_WAIT_S) -> bool | None:
+        """Their turn has ended: decide now from what was heard, and wait for it. True: family; False: not (the
+        voice plays on); None: it couldn't be told, or nothing was being decided."""
+        done = self._fam_done
+        if not self.family_listening or done is None:
+            return self._fam_verdict
+        self._fam_force = True
+        try:
+            await asyncio.wait_for(done.wait(), timeout)
+        except asyncio.TimeoutError:
+            pass
+        return self._fam_verdict
+
+    def _fam_begin(self, frames: list[np.ndarray] | None) -> None:
+        self._fam_end(None)
+        if frames is None or not self.family_only or self._family_voice is None:
+            return
+        self._fam_state, self._fam_frames, self._fam_tries = "listening", list(frames), 0
+        self._fam_done = asyncio.Event()
+
+    def _fam_end(self, verdict: bool | None, state: str | None = None) -> None:
+        self._fam_state, self._fam_verdict = state, verdict
+        self._fam_frames, self._fam_pending, self._fam_force = [], False, False
+        if self._fam_done is not None:
+            self._fam_done.set()
+
+    def _fam_step(self, out: np.ndarray, now: float) -> None:
+        """Keep what they say while the voice is held, and ask voice recognition when there is enough of it."""
+        if self._fam_state != "listening":
+            return
+        self._fam_frames.append(out)
+        if len(self._fam_frames) > FAMILY_KEEP_S / FRAME_S:
+            del self._fam_frames[0]
+        if self._fam_busy or self._fam_tries >= 2:
+            return
+        heard = len(self._fam_frames) * FRAME_S
+        due = FAMILY_FIRST_S if self._fam_tries == 0 else FAMILY_SECOND_S
+        if self._fam_pending and self._fam_tries == 0:
+            due = FAMILY_MIN_S
+        if heard < due and not (self._fam_force and heard >= 0.3):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._fam_tries += 1
+        self._fam_busy = True
+        last = self._fam_force or self._fam_tries >= 2
+        pcm = np.concatenate(self._fam_frames).astype(np.float32) / 32768.0
+        task = loop.create_task(self._fam_check(self._barge_run, dsp.resample(pcm, RATE, 16000), last, heard))
+        self._id_tasks.add(task)
+        task.add_done_callback(self._id_tasks.discard)
+
+    async def _fam_check(self, run: _Run | None, samples: np.ndarray, last: bool, heard_s: float) -> None:
+        try:
+            family = await asyncio.wait_for(self._family_voice(samples, 16000),  # type: ignore[misc]
+                                            FAMILY_CHECK_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - voice recognition is optional: as without it
+            log.debug("the family-voice check for barge-in failed", exc_info=True)
+            family, last = None, True
+        finally:
+            self._fam_busy = False
+            del samples
+        if self._fam_state != "listening" or self._bstate != _HELD or self._barge_run is not run:
+            return  # decided meanwhile (a stop word, a false alarm)
+        last = last or self._fam_force
+        if family is None and not last:
+            return  # too little speech so far: once more with more of it
+        if family is False and not last:
+            return  # (the first second has the voice's own echo in it: once more before turning them down)
+        pending = self._fam_pending
+        if family is False:
+            self.family_refused += 1
+            if run is not None:
+                run.vetoed = run.other_voice = True
+            log.info("live voice: barge-in family voice: verdict=no heard_ms=%d words=%d: the voice plays on",
+                     int(heard_s * 1000), int(pending))
+            self._fam_verdict = False
+            self._carry_on("not one of the family's voices")
+            return
+        log.info("live voice: barge-in family voice: verdict=%s heard_ms=%d words=%d",
+                 "yes" if family else "cannot_tell", int(heard_s * 1000), int(pending))
+        if family and run is not None:
+            run.grown_up = True
+        self._fam_end(bool(family) if family is not None else None, "family" if family else "unknown")
+        if pending:
+            self._confirm()
 
     def _stop_held(self, now: float) -> None:
         """A stop word while the voice is held for them: the call goes quiet now (no waiting for their words)."""
@@ -1593,6 +1715,7 @@ class LiveAudio:
             self._mouth = (0.0, "closed")
         frames = min(len(self._ring), math.ceil((now - onset + PREROLL_LEAD_S) / FRAME_S))
         self._sendq = collections.deque(list(self._ring)[-frames:])
+        self._fam_begin(list(self._ring)[-frames:] if not soft and self._stop_said is None else None)
         self._send_pause = 0
         if soft:
             self.sounds_talked_through += 1
@@ -1635,6 +1758,8 @@ class LiveAudio:
         sooner when it went quiet the moment the voice did (ECHO_HOLD_S: its own echo, not a person)."""
         held = now - self._barge_at
         still = now - self._user_loud_at < STILL_TALKING_S
+        if self._fam_state == "listening" and (self._fam_pending or self._fam_force) and held < FAMILY_MAX_WAIT_S:
+            return  # their words are there: whether it is a family voice is being decided
         if self._soft:  # the voice never stopped: nothing to give back, only to stop listening
             turn = held < HELD_TURN_MAX_S and self._turn_is_open()
             if not turn and held >= SOFT_LISTEN_S and (not still or held >= SOFT_LISTEN_MAX_S):
@@ -1663,6 +1788,7 @@ class LiveAudio:
         """A false alarm: let the held voice play on and shut the gate again."""
         if self._bstate != _HELD:
             return
+        self._fam_end(self._fam_verdict)
         soft, self._soft = self._soft, False
         self._bstate, self._barge_run, self._await_final = _WATCH, None, False
         self._hold = False
@@ -1706,6 +1832,10 @@ class LiveAudio:
         return None
 
     def _confirm(self) -> None:
+        if self._fam_state == "listening":
+            self._fam_pending = True  # (_fam_check confirms, or lets the voice play on)
+            return
+        self._fam_end(self._fam_verdict)
         now = self._now()
         if self._soft:  # it was still talking: this is the moment it stops for them
             self._soft = False

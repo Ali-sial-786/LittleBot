@@ -1784,3 +1784,32 @@ def test_an_answer_said_over_the_options_is_told_from_its_own_voice() -> None:
     assert after("Raspberry. I said A") == "i said a"
     assert after("A strawberry B raspberry") == ""  # all its own words, in its own order: an echo
     assert after("strawberry") == "" and after("what about cherry") == ""  # nothing of its own in front
+
+
+async def test_family_voice_check_reads_voice_recognitions_answer(caplog) -> None:
+    import types
+
+    import numpy as np
+
+    from littlebot.assistant.session import VoiceSession
+
+    class Voices:
+        def __init__(self, heard: Any) -> None:
+            self.heard = heard
+
+        async def analyse(self, samples: Any, rate: int, **kw: Any) -> Any:
+            assert kw == {"min_speech_s": 0.6}
+            return self.heard
+
+    def ask(reason: str, *, match: Any = None, best: float = 0.0, game: bool = False, on: bool = True) -> Any:
+        heard = types.SimpleNamespace(reason=reason, match=match, best=best, second=0.1, speech_s=1.2)
+        me = types.SimpleNamespace(_voices=lambda: Voices(heard) if on else None, _game_waiting=lambda: game,
+                                   cfg=types.SimpleNamespace(interrupt_voice_score=0.4))
+        return VoiceSession._family_voice(me, np.zeros(16000, dtype=np.float32), 16000)
+
+    assert await ask("ok", match=object(), best=0.7) is True
+    assert await ask("unsure", best=0.45) is True  # like one of them, though not sure which
+    assert await ask("unsure", best=0.2) is False  # nobody's
+    assert await ask("too_short") is None and await ask("nobody") is None
+    assert await ask("ok", match=object(), best=0.7, game=True) is None  # a game: anyone may answer
+    assert await ask("ok", match=object(), on=False) is None  # voice recognition off

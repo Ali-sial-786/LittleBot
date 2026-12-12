@@ -1690,3 +1690,108 @@ def test_the_new_switches_come_from_the_config():
         assert c.assistant.interrupt_raised_at_their_pitch is True
     finally:
         ctx.db.close()
+
+
+# --------------------------------------------------------------------------- only the family's voices interrupt
+class FamilyEar:
+    """Voice recognition's answer to "is this one of the family?", and what it was asked with."""
+
+    def __init__(self, *answers: bool | None) -> None:
+        self.answers = list(answers)
+        self.asked: list[float] = []  # seconds of sound each time
+
+    async def __call__(self, samples: np.ndarray, rate: int) -> bool | None:
+        self.asked.append(len(samples) / rate)
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+def _family(c: Call, ear: FamilyEar) -> None:
+    c.audio.family_only = True
+    c.audio.setup_barge_in(on_change=lambda what, info: c.events.append(what), family_voice=ear)
+
+
+async def test_a_family_voice_interrupts_as_before(call):
+    audio, c = call()
+    try:
+        ear = FamilyEar(True)
+        _family(c, ear)
+        await c.warm_up()
+        await c.talk_over(0.7)
+        assert audio.voice_held and audio.family_listening
+        assert audio.barge_in_heard("Can you show me", False) is None  # their words, before it is decided
+        assert c.events == ["interrupted"] and audio.voice_held  # ... wait for the answer
+        await c.talk_over(1.0)
+        assert ear.asked and 0.8 <= ear.asked[0] <= 1.4  # asked with about a second of them
+        assert c.events == ["interrupted", "heard"] and audio.interrupted and not audio.voice_held
+        assert not audio.family_listening and audio.family_refused == 0
+    finally:
+        audio.close()
+
+
+async def test_someone_elses_voice_is_passed_over_and_the_voice_plays_on(call):
+    audio, c = call()
+    try:
+        ear = FamilyEar(False)
+        _family(c, ear)
+        await c.warm_up()
+        await c.talk_over(0.7)
+        assert audio.voice_held
+        audio.barge_in_heard("and then he said to me", False)
+        await c.talk_over(3.0)
+        assert len(ear.asked) == 2 and ear.asked[1] > ear.asked[0]  # asked again with more before turning it down
+        assert c.events[:2] == ["interrupted", "carried_on"] and "heard" not in c.events
+        assert audio.family_refused == 1 and not audio.family_listening
+        for _ in range(15):
+            await c.tick()
+        assert any(p.any() for p in c.played[-10:])  # it talks on
+    finally:
+        audio.close()
+
+
+async def test_the_turns_end_decides_at_once_and_too_little_speech_is_as_before(call):
+    audio, c = call()
+    try:
+        ear = FamilyEar(None)
+        _family(c, ear)
+        await c.warm_up()
+        await c.talk_over(0.5)
+        assert audio.voice_held and audio.family_listening and not ear.asked
+        wait = asyncio.ensure_future(audio.family_verdict())  # the conversation: their turn has ended
+        for _ in range(4):
+            await c.tick(voice=False)
+        assert await wait is None and len(ear.asked) == 1  # couldn't be told: as without it
+        assert audio.voice_held and not audio.family_listening
+        audio.barge_in_heard("Stop that.", True)
+        assert c.events == ["interrupted", "heard"]
+    finally:
+        audio.close()
+
+
+async def test_the_turns_end_with_a_strangers_voice_gives_a_no(call):
+    audio, c = call()
+    try:
+        _family(c, FamilyEar(False))
+        await c.warm_up()
+        await c.talk_over(0.6)
+        wait = asyncio.ensure_future(audio.family_verdict())
+        for _ in range(4):
+            await c.tick(voice=False)
+        assert await wait is False and not audio.interrupted
+        assert c.events == ["interrupted", "carried_on"]
+    finally:
+        audio.close()
+
+
+async def test_without_the_setting_nobody_is_asked(call):
+    audio, c = call()
+    try:
+        ear = FamilyEar(False)
+        c.audio.setup_barge_in(on_change=lambda what, info: c.events.append(what), family_voice=ear)
+        await c.warm_up()
+        await c.talk_over(0.7)
+        audio.barge_in_heard("Wait, what is a", False)
+        await c.talk_over(1.5)
+        assert c.events == ["interrupted", "heard"] and not ear.asked
+        assert await audio.family_verdict() is None
+    finally:
+        audio.close()
