@@ -66,6 +66,7 @@ MET_FRESH_S = 20.0  # "you last talked with Sam a week ago" is told this long af
 HEARD_KEEP_S = 12.0  # the microphone kept (in memory only) to recognise whose voice a turn was
 IDENTIFY_TIMEOUT_S = 3.0
 IDENTIFY_WAIT_S = 2.5  # something meant for one person waits this long for the voice check of the turn just heard
+FAMILY_TURN_WAIT_S = 0.25  # an answer waits this long at most for "is this one of the family's voices?"
 CUE_ECHO_S = 0.6  # after the "listening" sound: its echo, and the speaker's own delay
 SPECULATION_MAX_S = 8.0  # an early answer whose turn is neither confirmed nor resumed by then is dropped
 # Instant intents that steer Spotify when it is what's playing on LittleBot (skills/spotify.py command()).
@@ -715,10 +716,20 @@ class VoiceSession:
                     log.info("assistant: %d words over its voice from a voice that isn't the family's: passed over",
                              len(text.split()))
                     return
-            if text and not game_on and await self._not_the_familys(spoke_ms, text):
-                if not self._answering():
-                    self._set_phase("listening")
-                return
+            # Only the family's voices are answered (assistant.listen_to). The answer doesn't wait for that: the check
+            # gets FAMILY_TURN_WAIT_S (it usually has its answer by then), after which the brain starts anyway and the
+            # answer is dropped, before it is heard, if the voice turns out to be someone else's (_family_late).
+            family_check: asyncio.Task[bool] | None = None
+            if text and not game_on and getattr(self.cfg, "listen_to", "anyone") == "family":
+                family_check = self._spawn(self._not_the_familys(spoke_ms, text))
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(family_check), FAMILY_TURN_WAIT_S)
+                if family_check.done() and not family_check.cancelled() and family_check.exception() is None:
+                    if family_check.result():
+                        if not self._answering():
+                            self._set_phase("listening")
+                        return
+                    family_check = None  # theirs: nothing more to wait for
             if not game_on and not getattr(audio, "interrupted", False) and self._floor_ignores(text):
                 return
             if text and self._aside(text):
@@ -759,6 +770,9 @@ class VoiceSession:
             self._publish(ev.CAPTION, {"who": "user", "text": text})
             self._identify_turn(spoke_ms, text)
             self._start_answer(text, hold=hold)
+            if family_check is not None:  # still being checked: the answer is on its way meanwhile
+                answer = self._answer
+                family_check.add_done_callback(lambda t: self._family_late(t, answer))
         elif event.kind == "error":
             await self._stt_failed(event.detail or "error")
 
@@ -1853,6 +1867,16 @@ class VoiceSession:
             return None
         heard = await voices.analyse(samples, rate, min_speech_s=0.6)
         return floor.same_voice(getattr(heard, "voiceprint", None))
+
+    def _family_late(self, check: asyncio.Task[bool], answer: Any) -> None:
+        """The voice check came after the answer was started: someone else's voice, and that answer is dropped."""
+        if check.cancelled() or check.exception() is not None or not check.result():
+            return
+        if answer is None or self._answer is not answer or self._ended.is_set():
+            return  # (another answer has taken its place since)
+        log.info("assistant: the answer on its way was for a voice that isn't the family's: dropped")
+        self._cut_answer(silence=True)
+        self._set_phase("listening")
 
     async def _not_the_familys(self, spoke_ms: int, text: str) -> bool:
         """assistant.listen_to: family. True when the turn just heard is in a voice that isn't one of the family's:

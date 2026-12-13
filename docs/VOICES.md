@@ -168,19 +168,21 @@ context the robot didn't build, so check:
   `improve(heard)`, `forget(person_id)`, `status()`, `view()`, `blocked_reason()`.
 
 Config (`voices:` in `config/*.yaml`): `model` (path, default
-`models/wespeaker_en_voxceleb_resnet293_LM.onnx`), `match_threshold` (0.5), `threads` (3).
+`models/wespeaker_en_voxceleb_CAM++.onnx`), `match_threshold` (0.5), `threads` (2).
 
-**The model (since 2026-12-13): WeSpeaker ResNet293-LM**, the most accurate speaker model sherpa-onnx can load
-(equal error on VoxCeleb1's three test sets 0.53 / 0.71 / 1.31 %, by WeSpeaker's own table; the ERes2Net used
-before is about 0.8 to 1 % on the first). 109 MB; get it with `.venv/bin/python scripts/download_models.py voices`.
+**The model (since 2026-12-13): WeSpeaker CAM++**, the fastest speaker model sherpa-onnx can load and more
+accurate than the ERes2Net used before (equal error on VoxCeleb1's three test sets 0.80 / 0.93 / 1.86 %, by
+WeSpeaker's own table). Speed comes first, so a conversation never waits for it: 3 s of speech took 0.04 s on a
+desktop CPU, against 0.10 s for ERes2Net. 28 MB; get it with `.venv/bin/python scripts/download_models.py voices`.
 Until it is on the robot the older model is used. A voiceprint belongs to the model that made it, so **after the
-new model is installed everyone records their voice again** on Who's who (the old voiceprints are kept but not
-used). Newer research models (ReDimNet, SimAM-ResNet100, w2v-BERT) score better on paper but aren't published in
-a form sherpa-onnx loads.
+new model is installed everyone records their voice again** on Who's who. The most accurate model sherpa-onnx
+loads is WeSpeaker ResNet293-LM (0.53 / 0.71 / 1.31 %, 109 MB, about ten times slower): `download_models.py
+speaker_best` and `voices.model: models/wespeaker_en_voxceleb_resnet293_LM.onnx`.
 
 **Only the family's voices** (`assistant.listen_to: family` and `assistant.interrupt_voices: family`, the
 defaults): a turn is answered, and the voice is talked over, only by a voice on Who's who. Each decision is a log
 line (`family voice check: ... closest=0.62 ...`); `assistant.interrupt_voice_score` (0.4) is what an unsure
 match has to reach. With voice recognition off, the model missing or nobody recorded, LittleBot listens to
-anyone and the log says so. Tests use `littlebot.testing.FakeSpeakerEngine` (fake speaker k is a steady tone) and
+anyone and the log says so. An answer never waits more than a quarter of a second for the check: after that
+the brain starts anyway, and the answer is dropped before it is heard if the voice turns out to be someone else's. Tests use `littlebot.testing.FakeSpeakerEngine` (fake speaker k is a steady tone) and
 `speaker_tone`; `tests/voices/test_voices_real_model.py` runs the real model when it is installed.

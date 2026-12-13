@@ -196,11 +196,13 @@ class AudioConfig(_Section):
 class VoicesConfig(_Section):
     """Recognising the family's voices (littlebot/voices/; opt-in: privacy.voice_recognition_enabled)."""
 
-    # WeSpeaker ResNet293-LM (VoxCeleb, 16 kHz) for sherpa-onnx: scripts/download_models.py voices (109 MB). The
-    # most accurate sherpa-onnx can load; while it isn't downloaded the older ERes2Net is used (voices/service.py).
-    model: str = "models/wespeaker_en_voxceleb_resnet293_LM.onnx"  # relative to the project root
+    # WeSpeaker CAM++ (VoxCeleb, 16 kHz) for sherpa-onnx: scripts/download_models.py voices (28 MB). The fastest
+    # sherpa-onnx can load, and more accurate than the ERes2Net before it, which is used while this one isn't
+    # downloaded (voices/service.py). The most accurate, about ten times slower:
+    # models/wespeaker_en_voxceleb_resnet293_LM.onnx (download_models.py speaker_best).
+    model: str = "models/wespeaker_en_voxceleb_CAM++.onnx"  # relative to the project root
     match_threshold: float = 0.5  # cosine similarity to a person's average voiceprint (plus a margin over the next)
-    threads: int = 3  # CPU threads for one voiceprint (3 s of speech took 0.37 s with 2 threads on a desktop CPU)
+    threads: int = 2  # CPU threads for one voiceprint (3 s of speech took 0.04 s with 2 threads on a desktop CPU)
 
 
 class WakeConfig(_Section):

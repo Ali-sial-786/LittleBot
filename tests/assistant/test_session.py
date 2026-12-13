@@ -1851,3 +1851,33 @@ async def test_only_a_family_voices_turn_gets_an_answer() -> None:
     assert await turn(me(False, stop=True), 800, "stop talking") is False  # "stop" works for everyone
     assert await turn(me(False, listen_to="anyone"), 2000, "hello there") is False
     assert await turn(me(False, voices=False), 2000, "hello there") is False  # recognition off: never deaf
+
+
+async def test_an_answer_started_before_the_voice_check_ended_is_dropped_for_someone_elses_voice() -> None:
+    import types
+
+    from littlebot.assistant.session import VoiceSession
+
+    async def verdict(value: bool) -> bool:
+        return value
+
+    def me(answer: Any) -> Any:
+        s = types.SimpleNamespace(_answer=answer, cut=[], phases=[])
+        s._ended = asyncio.Event()
+        s._cut_answer = lambda **kw: s.cut.append(kw)
+        s._set_phase = s.phases.append
+        return s
+
+    answer = object()
+    not_family = asyncio.ensure_future(verdict(True))
+    family = asyncio.ensure_future(verdict(False))
+    await asyncio.sleep(0)
+    s = me(answer)
+    VoiceSession._family_late(s, not_family, answer)
+    assert s.cut == [{"silence": True}] and s.phases == ["listening"]
+    s = me(answer)
+    VoiceSession._family_late(s, family, answer)
+    assert s.cut == []  # one of the family: the answer is said
+    s = me(object())  # another answer has taken its place since
+    VoiceSession._family_late(s, not_family, answer)
+    assert s.cut == []

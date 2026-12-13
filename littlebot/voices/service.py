@@ -60,11 +60,14 @@ from littlebot.voices.engine import (
 
 log = logging.getLogger("littlebot.voices")
 
-# WeSpeaker ResNet293 (large-margin fine-tuned, VoxCeleb): the most accurate of the models sherpa-onnx can load
-# (VoxCeleb1 O / E / H equal error 0.53 / 0.71 / 1.31 %, WeSpeaker's own table; 256 numbers per voiceprint). The one
-# before it, 3D-Speaker's ERes2Net (192 numbers), is used while the new file hasn't been downloaded yet. A voiceprint
-# belongs to the model that made it: after the change everyone records their voice again.
-MODEL = "models/wespeaker_en_voxceleb_resnet293_LM.onnx"
+# WeSpeaker CAM++ (VoxCeleb): the fastest of the models sherpa-onnx can load and more accurate than the one before
+# it (VoxCeleb1 O / E / H equal error 0.80 / 0.93 / 1.86 %, WeSpeaker's own table; 512 numbers per voiceprint; 3 s
+# of speech in 0.04 s on a desktop CPU against 0.10 s for the ERes2Net before it and 0.37 s for ResNet293-LM, the
+# most accurate at 0.53 / 0.71 / 1.31 %: voices.model: models/wespeaker_en_voxceleb_resnet293_LM.onnx and
+# download_models.py speaker_best for that one). Speed comes first: conversations must not wait for it (the
+# owner, 2026-12-13). The older ERes2Net (192 numbers) is used while the new file hasn't been downloaded. A
+# voiceprint belongs to the model that made it: after the change everyone records their voice again.
+MODEL = "models/wespeaker_en_voxceleb_CAM++.onnx"
 OLDER_MODEL = "models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx"
 MATCH_THRESHOLD = 0.5  # default for voices.match_threshold (cosine similarity to a person's average)
 MATCH_MARGIN = 0.10  # ...and at least this much closer to them than to the next person

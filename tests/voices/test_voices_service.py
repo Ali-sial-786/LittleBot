@@ -440,7 +440,7 @@ def test_the_older_model_is_used_until_the_newer_one_is_downloaded(tmp_path):
 
     ctx = make_test_context()
     try:
-        assert Path(ctx.config.voices.model).name == Path(MODEL).name == "wespeaker_en_voxceleb_resnet293_LM.onnx"
+        assert Path(ctx.config.voices.model).name == Path(MODEL).name == "wespeaker_en_voxceleb_CAM++.onnx"
         (tmp_path / Path(OLDER_MODEL).name).write_bytes(b"x")
         older = VoiceRecognition(ctx, root=tmp_path)
         assert older.model_path().name == Path(OLDER_MODEL).name == older.store.model  # its voiceprints stay in use
