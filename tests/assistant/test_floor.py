@@ -258,3 +258,16 @@ def test_without_first_speaker_there_is_no_floor() -> None:
 
     svc, _stt, _tts, _audio = _service(Scripted(), first_speaker=False)
     assert VoiceSession(svc).floor is None
+
+
+def test_a_voice_too_quiet_to_be_talking_to_it_gives_no_pitch_band():
+    """Its own listening sound came back at 425 Hz, level 0.022, and became "the voice that woke it": the owner at
+    151 Hz couldn't talk over the answer (the robot, 2026-12-12)."""
+    from littlebot.assistant.floor import Floor, Voice
+
+    floor = Floor()
+    floor.take(Voice(0.022, 425.0), 0.0)
+    assert floor.held and floor.holder.band() is None and not floor.holder.child_like
+    floor = Floor()
+    floor.take(Voice(0.19, 140.0), 0.0)  # someone talking to it
+    assert floor.holder.band() == (100.0, 196.0)

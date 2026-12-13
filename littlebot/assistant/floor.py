@@ -44,6 +44,11 @@ LEARN_MIN_S = 0.3  # less than this by the end of their turn: not enough to tell
 SEED_LOOKBACK_S = 0.6  # a turn's start: its first syllables were heard this long before speech-to-text said so
 PITCH_BAND = 1.4  # their pitch, give or take this factor (x / 1.4 .. x * 1.4), is theirs
 CHILD_HZ = 250.0  # a voice pitched above this (median) is probably a child's
+# Someone talking to the robot is at least this loud at its microphone. A quieter "voice" is a sound in the room (on
+# the robot, 2026-12-12: its own listening sound at 425 Hz, level 0.022, and the tail of its own answer at 239 Hz,
+# level 0.015, each became the voice to answer; people talking to it measured 0.19 and 0.25). Its pitch isn't
+# trusted: the floor is held without a pitch band, so any grown-up can talk over the answer, as with no floor.
+TRUST_LEVEL = 0.05
 OTHERS_RECENT_S = 0.5  # someone else talked this recently: the room is busy
 VOICED_R = 0.5  # normalised autocorrelation at the pitch: a voiced frame
 SAME_VOICE = 0.40  # voiceprints this alike (cosine) are the same person ...
@@ -142,6 +147,10 @@ class Floor:
 
     def take(self, voice: Voice, now: float) -> None:
         """``voice`` holds the floor now (the wake phrase's speaker)."""
+        if voice.pitch > 0 and voice.level < TRUST_LEVEL:
+            log.info("assistant: floor: a voice at %d Hz, but only %.3f loud: its pitch isn't used", round(voice.pitch),
+                     voice.level)
+            voice = dataclasses.replace(voice, pitch=0.0)
         self.holder, self._learning = voice, None
         self.last_own, self.answered = now, False
         log.info("assistant: floor to the voice that %s (%s)",
