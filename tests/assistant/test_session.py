@@ -1822,3 +1822,32 @@ async def test_family_voice_check_reads_voice_recognitions_answer(caplog) -> Non
     assert await ask("too_short") is None and await ask("nobody") is None
     assert await ask("ok", match=object(), best=0.7, game=True) is None  # a game: anyone may answer
     assert await ask("ok", match=object(), on=False) is None  # voice recognition off
+
+
+async def test_only_a_family_voices_turn_gets_an_answer() -> None:
+    import collections
+    import types
+
+    import numpy as np
+
+    from littlebot.assistant.session import VoiceSession
+
+    def me(answer: Any, *, listen_to: str = "family", voices: bool = True, stop: bool = False) -> Any:
+        async def family_voice(samples: Any, rate: int) -> Any:
+            me.asked.append(len(samples) / rate)
+            return answer
+
+        return types.SimpleNamespace(
+            cfg=types.SimpleNamespace(listen_to=listen_to, log_words=False), _voices=lambda: object() if voices else None,
+            _heard_audio=collections.deque([np.zeros(16000 * 5, dtype=np.float32)]), _says_stop=lambda text: stop,
+            _family_voice=family_voice, _now=lambda: 0.0)
+
+    me.asked = []
+    turn = VoiceSession._not_the_familys
+    assert await turn(me(False), 2000, "and then he said to me") is True  # someone else's: no answer
+    assert me.asked == [2.6]  # asked with their turn (and a little before it), not the whole five seconds
+    assert await turn(me(True), 2000, "what's the weather") is False
+    assert await turn(me(None), 300, "yes") is False  # too little to tell: nobody is turned away on one word
+    assert await turn(me(False, stop=True), 800, "stop talking") is False  # "stop" works for everyone
+    assert await turn(me(False, listen_to="anyone"), 2000, "hello there") is False
+    assert await turn(me(False, voices=False), 2000, "hello there") is False  # recognition off: never deaf

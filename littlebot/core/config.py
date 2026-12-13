@@ -196,10 +196,11 @@ class AudioConfig(_Section):
 class VoicesConfig(_Section):
     """Recognising the family's voices (littlebot/voices/; opt-in: privacy.voice_recognition_enabled)."""
 
-    # 3D-Speaker ERes2Net (VoxCeleb, 16 kHz) for sherpa-onnx: scripts/download_models.py voices
-    model: str = "models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx"  # relative to the project root
+    # WeSpeaker ResNet293-LM (VoxCeleb, 16 kHz) for sherpa-onnx: scripts/download_models.py voices (109 MB). The
+    # most accurate sherpa-onnx can load; while it isn't downloaded the older ERes2Net is used (voices/service.py).
+    model: str = "models/wespeaker_en_voxceleb_resnet293_LM.onnx"  # relative to the project root
     match_threshold: float = 0.5  # cosine similarity to a person's average voiceprint (plus a margin over the next)
-    threads: int = 2  # CPU threads for one voiceprint (2: ~0.1 s for 2 s of speech on a Pi 5, estimated)
+    threads: int = 3  # CPU threads for one voiceprint (3 s of speech took 0.37 s with 2 threads on a desktop CPU)
 
 
 class WakeConfig(_Section):
@@ -584,7 +585,15 @@ class AssistantConfig(_Section):
     # they say in the next second or two is compared with the family's voiceprints, and for anyone else it plays
     # on and their words are passed over. Too little speech to tell ("hm"), or in a game: as with anyone. The stop
     # words still work for everyone.
-    interrupt_voices: Literal["anyone", "family"] = "anyone"
+    # family since 2026-12-13 (the owner: in a loud room with several people it should only ever listen to the
+    # voices it knows).
+    interrupt_voices: Literal["anyone", "family"] = "family"
+    # Whose words LittleBot answers at all. family: before a turn is answered its voice is compared with the
+    # voiceprints on Who's who, and anyone else's words are passed over without an answer (a guest, the TV, people
+    # talking to each other). The same rules as interrupt_voices: needs "Recognise family voices" and a voice
+    # recording per person, else it listens to anyone and says so in the log; too little speech to tell is taken
+    # when someone of the family is being talked with; a game takes anyone's answer; "stop" works for everyone.
+    listen_to: Literal["anyone", "family"] = "family"
     # ... how alike (0..1) the voice must be to someone's voiceprint to count as family when it isn't sure who
     # (a sure match always counts). The log's "barge-in family voice" lines show the scores to set it from.
     interrupt_voice_score: float = Field(default=0.4, ge=0.1, le=0.9)

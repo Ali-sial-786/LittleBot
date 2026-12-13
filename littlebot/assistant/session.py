@@ -715,6 +715,10 @@ class VoiceSession:
                     log.info("assistant: %d words over its voice from a voice that isn't the family's: passed over",
                              len(text.split()))
                     return
+            if text and not game_on and await self._not_the_familys(spoke_ms, text):
+                if not self._answering():
+                    self._set_phase("listening")
+                return
             if not game_on and not getattr(audio, "interrupted", False) and self._floor_ignores(text):
                 return
             if text and self._aside(text):
@@ -1228,7 +1232,13 @@ class VoiceSession:
         except Exception:  # noqa: BLE001
             return
         if len(samples):
-            self._spawn(self._identify(samples, int(getattr(carry, "sample_rate", STT_RATE) or STT_RATE)))
+            rate = int(getattr(carry, "sample_rate", STT_RATE) or STT_RATE)
+            with contextlib.suppress(Exception):  # the wake phrase is part of their first turn's voice
+                from littlebot.audio import dsp  # noqa: PLC0415
+
+                self._keep_heard(np.asarray(dsp.resample(np.asarray(samples, dtype=np.float32), rate, STT_RATE),
+                                            dtype=np.float32))
+            self._spawn(self._identify(samples, rate))
 
     def _tracker(self) -> Any:
         if self.who is None:
@@ -1844,6 +1854,35 @@ class VoiceSession:
         heard = await voices.analyse(samples, rate, min_speech_s=0.6)
         return floor.same_voice(getattr(heard, "voiceprint", None))
 
+    async def _not_the_familys(self, spoke_ms: int, text: str) -> bool:
+        """assistant.listen_to: family. True when the turn just heard is in a voice that isn't one of the family's:
+        it gets no answer. Their voice is compared with the voiceprints on Who's who (``_family_voice``); too little
+        speech to tell is taken when one of the family is being talked with (by voice or face), and passed on
+        otherwise too (nobody can be turned away on a single word). "Stop" is always taken."""
+        if getattr(self.cfg, "listen_to", "anyone") != "family" or self._voices() is None or not self._heard_audio:
+            return False
+        if self._says_stop(text):
+            return False
+        t0 = self._now()
+        audio = np.concatenate(list(self._heard_audio))
+        keep = int(min(HEARD_KEEP_S, max(1.0, spoke_ms / 1000 + 0.6)) * STT_RATE)
+        try:
+            family = await asyncio.wait_for(self._family_voice(audio[-keep:], STT_RATE), IDENTIFY_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - voice recognition failing never makes it deaf
+            log.debug("assistant: the family-voice check of a turn failed", exc_info=True)
+            return False
+        finally:
+            del audio
+        if family is not False:
+            return False
+        log.info("assistant: %d words in a voice that isn't one of the family's (checked in %d ms): no answer",
+                 len(text.split()), int((self._now() - t0) * 1000))
+        if self.cfg.log_words:
+            log.info("assistant: passed over %r", text[:200])
+        return True
+
     async def _family_voice(self, samples: np.ndarray, rate: int) -> bool | None:
         """Is the voice talking over LittleBot one of the family's (assistant.interrupt_voices: family)? True /
         False, or None when it can't be told: voice recognition off, nobody has a voiceprint, too little speech,
@@ -1864,6 +1903,14 @@ class VoiceSession:
                  best, float(getattr(heard, "second", -1.0)), float(getattr(heard, "speech_s", 0.0)),
                  float(getattr(self.cfg, "interrupt_voice_score", 0.4)))
         return family
+
+    def _family_known(self) -> bool:
+        """Someone has a voiceprint (made with the voice model in use)."""
+        voices = self._voices()
+        try:
+            return voices is not None and bool(voices.store.known())
+        except Exception:  # noqa: BLE001
+            return False
 
     # ------------------------------------------------------------ barge-in
     def _setup_barge_in(self) -> None:
@@ -1890,10 +1937,10 @@ class VoiceSession:
             hooks["floor_band"] = self._floor_band
             hooks["same_voice"] = self._floor_same_voice
         if getattr(self.audio, "family_only", False):
-            if self._voices() is None:
-                log.warning("assistant: assistant.interrupt_voices is family, but voice recognition can't listen "
-                            "(switch on 'Recognise family voices' and record each person's voice on Who's who): "
-                            "anyone can interrupt")
+            if self._voices() is None or not self._family_known():
+                log.warning("assistant: only the family's voices should be listened to, but voice recognition "
+                            "can't tell them yet (switch on 'Recognise family voices' and record each person's "
+                            "voice on Who's who): it listens to anyone")
             hooks["family_voice"] = self._family_voice
         try:
             setup(**hooks)

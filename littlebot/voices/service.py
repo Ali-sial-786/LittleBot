@@ -60,7 +60,12 @@ from littlebot.voices.engine import (
 
 log = logging.getLogger("littlebot.voices")
 
-MODEL = "models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx"
+# WeSpeaker ResNet293 (large-margin fine-tuned, VoxCeleb): the most accurate of the models sherpa-onnx can load
+# (VoxCeleb1 O / E / H equal error 0.53 / 0.71 / 1.31 %, WeSpeaker's own table; 256 numbers per voiceprint). The one
+# before it, 3D-Speaker's ERes2Net (192 numbers), is used while the new file hasn't been downloaded yet. A voiceprint
+# belongs to the model that made it: after the change everyone records their voice again.
+MODEL = "models/wespeaker_en_voxceleb_resnet293_LM.onnx"
+OLDER_MODEL = "models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx"
 MATCH_THRESHOLD = 0.5  # default for voices.match_threshold (cosine similarity to a person's average)
 MATCH_MARGIN = 0.10  # ...and at least this much closer to them than to the next person
 MIN_SPEECH_S = 1.0  # identify() needs this much speech by default (pauses left out: about 1.5 s of talking)
@@ -227,7 +232,27 @@ class VoiceRecognition(Service):
         return self.models_problem()
 
     def _model_setting(self) -> str:
-        return str(getattr(getattr(self.ctx.config, "voices", None), "model", "") or MODEL)
+        """The model file to use: the configured one, or the older one while only that is on the robot."""
+        chosen = getattr(self, "_model_chosen", None)
+        if chosen is not None:
+            return chosen
+        wanted = str(getattr(getattr(self.ctx.config, "voices", None), "model", "") or MODEL)
+        chosen = wanted
+        if Path(wanted).name == Path(MODEL).name and not self._file(wanted).is_file() \
+                and self._file(OLDER_MODEL).is_file():
+            chosen = OLDER_MODEL
+            log.warning("voice recognition: the newer voice model isn't on the robot yet (scripts/download_models.py "
+                        "voices): the older one is used")
+        self._model_chosen = chosen  # for this run: the voiceprints kept belong to it
+        return chosen
+
+    def _file(self, setting: str) -> Path:
+        from littlebot.core.paths import PROJECT_ROOT  # noqa: PLC0415
+
+        p = Path(setting).expanduser()
+        if getattr(self, "_root", None) is not None:
+            return self._root / p.name
+        return p if p.is_absolute() else PROJECT_ROOT / p
 
     def model_path(self) -> Path:
         from littlebot.core.paths import PROJECT_ROOT  # noqa: PLC0415

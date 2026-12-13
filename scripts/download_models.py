@@ -120,6 +120,17 @@ MODELS: dict[str, Model] = {
     # Optional: recognise the family's voices (littlebot/voices/, opt-in in Privacy). 192 numbers per
     # voiceprint, kept on the robot. Needs the "voices" extra (sherpa-onnx). Get it with: download_models.py voices
     "speaker": Model(
+        filename="wespeaker_en_voxceleb_resnet293_LM.onnx",
+        sha256="2aabeca5e19cc249b2cffe709953ca7302e7eb6477b9e2ce81ab919be7e9ddcd",
+        size=114_336_566,
+        urls=["https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
+              "wespeaker_en_voxceleb_resnet293_LM.onnx"],
+        license="CC-BY-4.0 (WeSpeaker ResNet293-LM, VoxCeleb; exported for sherpa-onnx by k2-fsa)",
+        note="speaker embeddings for sherpa-onnx: recognises family voices (privacy.voice_recognition_enabled); "
+             "the most accurate one sherpa-onnx loads; everyone records their voice again after it is installed",
+    ),
+    # the model before it (26 MB): used while the one above isn't on the robot
+    "speaker_small": Model(
         filename="3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx",
         sha256="c59158379255ad66e161679cca6af8d52d51e389e3224ab7d7a7baae295c2db5",
         size=26_485_263,

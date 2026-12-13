@@ -67,7 +67,7 @@ CONFIG_KEYS = {
 ON_OFF = ("copy", "raised_pitch", "software_ec")
 # The combinations worth a try, each on top of "tonight" (what main does with nothing switched).
 TONIGHT = {"copy": "off", "software_ec": "on", "limit": "0", "match": "0.5", "raised_pitch": "on", "near": "0.1",
-           "interrupt": "talk", "voices": "anyone"}
+           "interrupt": "talk", "voices": "family"}
 PRESETS: dict[str, dict[str, str]] = {
     "tonight": {},  # the fixes already made, nothing new
     "before": {"raised_pitch": "off"},  # without the last fix (a shout at any pitch interrupts)
@@ -77,7 +77,7 @@ PRESETS: dict[str, dict[str, str]] = {
     "match": {"match": "0.7"},  # sounds that match what it played don't interrupt
     "limit+match": {"limit": "1.5", "match": "0.7"},
     "all": {"copy": "on", "limit": "1.5", "match": "0.7"},
-    "family": {"voices": "family"},  # only the voices on Who's who talk over it
+    "anyone": {"voices": "anyone"},  # anyone's voice talks over it again (as before 2026-12-13)
 }
 
 

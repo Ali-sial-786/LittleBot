@@ -88,9 +88,8 @@ limiter turned down, and `taken=` how often something cut in.
 
 ## Only the family's voices interrupt
 
-```bash
-.venv/bin/python scripts/echo_lab.py preset family
-```
+On by default since 2026-12-13 (`preset anyone` lets anyone's voice talk over it again). LittleBot also answers
+only the family's voices at all (`assistant.listen_to: family`; `anyone` in config/local.yaml switches that off).
 
 Needs "Recognise family voices" switched on (dashboard, Privacy) and a voice recording for each person (dashboard,
 Profile, Who's who). When LittleBot pauses for a voice, what that voice says in the next second or two is compared
