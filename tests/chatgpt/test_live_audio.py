@@ -90,6 +90,12 @@ def voice_frame(n: int = 960, amp: int = 8000) -> Any:
     return f
 
 
+def say(audio: LiveAudio) -> None:
+    """The voice's first 60 ms: it starts once it has that much in reserve (littlebot/audio/playout.py)."""
+    for _ in range(3):
+        audio.play_frame(voice_frame())
+
+
 async def test_opens_both_devices_at_supported_rates(setup):
     audio, sd, _ = setup
     audio.open(asyncio.get_running_loop())
@@ -124,7 +130,7 @@ async def test_half_duplex_mutes_the_mic_while_the_voice_plays(setup):
     audio.open(asyncio.get_running_loop())
     try:
         loud_mic = np.full((882, 1), 12000, dtype=np.int16)
-        audio.play_frame(voice_frame())
+        say(audio)
         out = np.zeros((960, 2), dtype=np.float32)
         audio._play_cb(out, 960, None, None)  # the speaker plays the model's voice
         assert audio.speaking and not audio.mic_open
@@ -135,7 +141,7 @@ async def test_half_duplex_mutes_the_mic_while_the_voice_plays(setup):
         clock.t += 0.5  # echo tail over
         assert (await asyncio.wait_for(audio.read_frame(), 1)).any()
         # the call's "still on" log line counts these (littlebot/chatgpt/live.py, _pulse)
-        assert (audio.frames_in, audio.frames_gated, audio.frames_out) == (2, 1, 1) and audio.peak_in > 0.3
+        assert (audio.frames_in, audio.frames_gated, audio.frames_out) == (2, 1, 3) and audio.peak_in > 0.3
     finally:
         audio.close()
 
@@ -151,7 +157,7 @@ async def test_mute_flushes_and_silences(setup):
         audio._play_cb(out, 960, None, None)
         assert not out.any()
         audio.play_frame(voice_frame())  # nothing more is queued after a mute
-        assert audio._out_queued == 0
+        assert audio.voice.queued_s == 0
     finally:
         audio.close()
 
@@ -160,9 +166,9 @@ async def test_backlog_is_capped(setup):
     audio, sd, _ = setup
     audio.open(asyncio.get_running_loop())
     try:
-        for _ in range(200):  # 4 s arrive at once
+        for _ in range(600):  # 12 s arrive at once: far behind
             audio.play_frame(voice_frame())
-        assert audio._out_queued <= RATE * 1.0 + 960
+        assert audio.voice.queued_s <= 8.1
     finally:
         audio.close()
 
@@ -184,7 +190,7 @@ async def test_mouth_follows_what_is_heard_not_what_arrived(setup):
     audio.open(asyncio.get_running_loop())
     try:
         assert audio.mouth == (0.0, "closed")
-        audio.play_frame(voice_frame())  # 20 ms of the model's voice
+        say(audio)  # the model's voice
         out = np.zeros((960, 2), dtype=np.float32)
         audio._play_cb(out, 960, TimeInfo(0.2), None)  # the speaker plays this 200 ms from now
         assert audio.mouth == (0.0, "closed")  # not heard yet: the mouth waits for the sound
@@ -193,6 +199,7 @@ async def test_mouth_follows_what_is_heard_not_what_arrived(setup):
         clock.t += 0.02
         level, shape = audio.mouth  # heard now (a little early, for the face's own delay)
         assert level > 0.5 and shape in VISEMES and shape != "closed"
+        audio.voice.clear()
         audio._play_cb(out, 960, TimeInfo(0.2), None)  # the queue ran dry: silence
         clock.t += 0.3
         assert audio.mouth == (0.0, "closed")
@@ -205,7 +212,7 @@ async def test_mouth_without_timing_info_uses_the_stream_latency(setup):
     audio.open(asyncio.get_running_loop())
     try:
         audio._out_stream.latency = 0.1
-        audio.play_frame(voice_frame())
+        say(audio)
         out = np.zeros((960, 2), dtype=np.float32)
         audio._play_cb(out, 960, None, None)
         assert audio.mouth == (0.0, "closed")
@@ -222,7 +229,7 @@ async def test_mute_closes_the_mouth(setup):
     audio, sd, clock = setup
     audio.open(asyncio.get_running_loop())
     try:
-        audio.play_frame(voice_frame())
+        say(audio)
         audio._play_cb(np.zeros((960, 2), dtype=np.float32), 960, None, None)
         assert audio.mouth[0] > 0.5
         audio.mute()
@@ -243,7 +250,7 @@ async def test_lip_sync_trouble_never_breaks_the_voice(setup):
                 raise RuntimeError("boom")
 
         audio._visemes = Broken()
-        audio.play_frame(voice_frame())
+        say(audio)
         out = np.zeros((960, 2), dtype=np.float32)
         audio._play_cb(out, 960, None, None)
         assert np.abs(out).max() > 0.05  # the voice still played

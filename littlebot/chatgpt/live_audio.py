@@ -46,13 +46,15 @@ import numpy as np
 
 from littlebot.audio import devices as dev
 from littlebot.audio import dsp
+from littlebot.audio.dsp import estimate_pitch
+from littlebot.audio.ears.rates import Resampler
 from littlebot.audio.errors import AudioDeviceError
+from littlebot.audio.playout import Playout
 
 log = logging.getLogger("littlebot.chatgpt.live")
 
 RATE = 48000  # WebRTC / Opus
 FRAME = RATE // 50  # 20 ms
-MAX_QUEUED_S = 1.0  # more than this waiting for the speaker = we fell behind: drop the oldest
 MOUTH_LEAD_S = 0.06  # report the mouth this early: polling (~20 Hz) and drawing the face take about that
 MAX_OUTPUT_DELAY_S = 0.5  # a reported speaker delay above this is nonsense: ignore it
 # CarryFeed: while frames wait to be sent, each pause is cut to KEEP_PAUSE_S (enough to keep words apart);
@@ -70,7 +72,6 @@ REOPEN_STEP_S = 0.5
 FRAME_S = FRAME / RATE
 PITCH_RATE = 8000  # the detector looks for a pitch in the microphone at this rate (48 kHz / 6)
 ADULT_MIN_HZ = 75.0  # grown-ups' voices: about 80-260 Hz; a baby's babble 300-600 Hz
-PITCH_MAX_HZ = 650.0
 VOICED_R = 0.5  # normalised autocorrelation at the pitch: a voiced (pitched) sound
 # Of a run's frames, at least this share voiced at a grown-up's pitch. Real speech through the ReSpeaker and the
 # echo canceller has far fewer clearly pitched frames than the synthetic voices in the tests: on the robot
@@ -100,7 +101,7 @@ PREROLL_MAX_S = 0.8  # the microphone kept for the pre-roll (in memory, the last
 PREROLL_LEAD_S = 0.1  # the pre-roll starts this long before their speech did
 QUIET_LEVEL = 0.0105  # RMS below which a frame of the pre-roll is a pause (as in littlebot/audio/carry.py)
 FADE_S = 0.05  # the voice fades out (and back in) over this long
-HOLD_MAX_S = 4.0  # the voice is held (not dropped) up to this long while deciding (FALSE_ALARM_MAX_S)
+AGAIN_S = 1.6  # a voice held by mistake says at most this much again, from the pause before
 STILL_TALKING_S = 0.3  # loud this recently: they are still talking (a false alarm waits for them)
 FALSE_ALARM_MAX_S = 4.0  # but no longer than this
 DROP_GAP_S = 0.25  # the turn they cut into has ended: the voice was quiet this long ...
@@ -132,39 +133,6 @@ class BargeInSettings:
                    min_level=float(getattr(cfg, "live_barge_in_min_level", d.min_level)),
                    max_pitch_hz=float(getattr(cfg, "live_barge_in_max_pitch_hz", d.max_pitch_hz)),
                    false_alarm_s=float(getattr(cfg, "live_barge_in_false_alarm_ms", d.false_alarm_s * 1000)) / 1000)
-
-
-def estimate_pitch(x: np.ndarray, rate: int, lo: float = ADULT_MIN_HZ - 5, hi: float = PITCH_MAX_HZ) -> tuple[float, float]:
-    """``(F0 in Hz, voicing 0..1)`` of a short mono stretch (40 ms) by normalised autocorrelation; F0 is 0 if none.
-
-    Autocorrelation also peaks at twice the period (half the pitch), so the *shortest* period whose peak is
-    nearly as high as the best one wins: a baby's 450 Hz must not read as a grown-up's 225 Hz."""
-    n = len(x)
-    if n < 16:
-        return 0.0, 0.0
-    x = x.astype(np.float64) - float(np.mean(x))
-    energy = float(np.dot(x, x))
-    if energy <= 1e-12:
-        return 0.0, 0.0
-    lag_min, lag_max = max(2, int(rate / hi)), min(n // 2, math.ceil(rate / lo))
-    if lag_max <= lag_min + 2:
-        return 0.0, 0.0
-    nfft = 1 << (2 * n - 1).bit_length()
-    spec = np.fft.rfft(x, nfft)
-    ac = np.fft.irfft(spec.real * spec.real + spec.imag * spec.imag, nfft)[:lag_max + 2]
-    lags = np.arange(lag_min - 1, lag_max + 2)
-    r = ac[lag_min - 1:lag_max + 2] / energy * (n / (n - lags))  # unbiased: long lags overlap less
-    mid = r[1:-1]
-    best = float(np.max(mid))
-    if best < 0.3:
-        return 0.0, max(0.0, best)
-    peaks = np.flatnonzero((mid >= r[:-2]) & (mid >= r[2:]) & (mid >= 0.85 * best))
-    i = int(peaks[0]) + 1 if len(peaks) else int(np.argmax(mid)) + 1
-    a, b, c = r[i - 1], r[i], r[i + 1]
-    den = a - 2 * b + c
-    shift = 0.5 * (a - c) / den if den < 0 else 0.0  # parabolic interpolation between lags
-    lag = lags[i] + max(-0.5, min(0.5, shift))
-    return float(rate / lag), float(max(0.0, min(1.0, b)))
 
 
 @dataclasses.dataclass
@@ -364,8 +332,8 @@ class LiveAudio:
         self._sd = sd
         self._now = now
         self._lock = threading.Lock()
-        self._out: collections.deque[np.ndarray] = collections.deque()
-        self._out_queued = 0
+        self.voice = Playout(RATE, now=now)  # the voice between the network and the speaker
+        self._chime = np.zeros(0, dtype=np.float32)
         self._in: collections.deque[np.ndarray] = collections.deque(maxlen=50)
         self._in_event: Any = None
         self._loop: Any = None
@@ -376,7 +344,7 @@ class LiveAudio:
         self._out_channels = 1
         self._in_resampler: Any = None
         self._pcm = np.zeros(0, dtype=np.int16)  # microphone audio at 48 kHz not yet sent
-        self._out_resampler: Any = None
+        self._to_speaker: Resampler | None = None
         self._muted = False
         self._vol, self._vol_at = 0.0, float("-inf")
         self._last_loud = float("-inf")
@@ -404,7 +372,6 @@ class LiveAudio:
         self._send_pause = 0
         self._hold = False  # the voice fades out and waits in the queue (PortAudio's thread reads this)
         self._hold_gain = 1.0  # PortAudio's thread only
-        self._queue_cap_s = MAX_QUEUED_S
         self._played: collections.deque[tuple[float, float]] = collections.deque(maxlen=48)  # (heard at, RMS)
         self._identify: Callable[..., Any] | None = None  # ctx.voices.identify (optional)
         self._talking_with: Callable[[], Any] | None = None  # the call's current grown-up (optional)
@@ -521,7 +488,8 @@ class LiveAudio:
         self.mic_rate = self._pick_rate(sd.check_input_settings, mic, 1)
         self.out_rate, self._out_channels = self._pick_output(sd, spk)
         self._in_resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
-        self._out_resampler = av.AudioResampler(format="s16", layout="mono", rate=self.out_rate)
+        self._to_speaker = Resampler(RATE, self.out_rate) if self.out_rate != RATE else None
+        self.voice = Playout(self.out_rate, now=self._now)
         with dev._PA_LOCK:  # noqa: SLF001 - same lock the audio service uses around PortAudio
             self._out_stream = sd.OutputStream(device=spk["index"], samplerate=self.out_rate, channels=self._out_channels,
                                                dtype="float32", blocksize=self.out_rate // 50, latency="high",
@@ -569,9 +537,8 @@ class LiveAudio:
 
     def close(self) -> None:
         self._close_streams()
+        self.voice.clear()
         with self._lock:
-            self._out.clear()
-            self._out_queued = 0
             self._in.clear()
         self._pcm = np.zeros(0, dtype=np.int16)
         self.level = self.mic_level = 0.0
@@ -648,9 +615,7 @@ class LiveAudio:
     def mute(self) -> None:
         """Silence the speaker at once and drop whatever is queued (safety cut, hang-up)."""
         self._muted = True
-        with self._lock:
-            self._out.clear()
-            self._out_queued = 0
+        self.voice.clear()
         self._mouths.clear()
         self._mouth = (0.0, "closed")
 
@@ -865,7 +830,6 @@ class LiveAudio:
         self._await_final = True
         self._user_final = False
         self._user_loud_at = now
-        self._queue_cap_s = max(MAX_QUEUED_S, HOLD_MAX_S)
         self._hold = True
         self._mouths.clear()
         self._mouth = (0.0, "closed")
@@ -898,8 +862,9 @@ class LiveAudio:
         if self._bstate != _HELD:
             return
         self._bstate, self._barge_run, self._await_final = _WATCH, None, False
+        self.voice.rewind(FADE_S, AGAIN_S)  # not from the middle of a word
         self._hold = False
-        if self._out_queued > 0:
+        if self.voice.queued_s > 0:
             self._last_loud = self._now()  # the voice comes back now: no gap in the gate
         self._sendq.clear()
         if self._detector is not None:
@@ -926,11 +891,8 @@ class LiveAudio:
     def _confirm(self) -> None:
         now = self._now()
         self._bstate, self._drop_at = _DROPPING, now
-        with self._lock:
-            self._out.clear()
-            self._out_queued = 0
+        self.voice.clear()
         self._hold = False
-        self._queue_cap_s = MAX_QUEUED_S
         self._quiet_since = None
         log.info("live voice: ChatGPT heard them %d ms after they cut in; the rest of that turn is dropped",
                   int((now - self._barge_at) * 1000))
@@ -939,11 +901,8 @@ class LiveAudio:
     def drop_voice(self) -> None:
         """They asked the voice to be quiet: what it was about to say is dropped at once (a short fade of the
         block playing is all that is left) and the microphone is theirs again."""
-        with self._lock:
-            self._out.clear()
-            self._out_queued = 0
+        self.voice.clear()
         self._hold = False
-        self._queue_cap_s = MAX_QUEUED_S
         if self._bstate != _WATCH:
             self._bstate, self._barge_run, self._await_final = _WATCH, None, False
             self._sendq.clear()
@@ -986,46 +945,39 @@ class LiveAudio:
         True: queued."""
         if self._muted or self._hold or self._bstate != _WATCH or self.speaking:
             return False
-        pcm = _thinking_sound(self.out_rate)
-        with self._lock:
-            if self._out_queued:
-                return False
-            self._out.append(pcm.copy())
-            self._out_queued += len(pcm)
+        if self.voice.queued_s > 0 or len(self._chime):
+            return False
+        self._chime = _thinking_sound(self.out_rate).copy()
         return True
 
     def play_frame(self, frame: Any) -> None:
         """Queue one decoded frame of the model's voice (an av.AudioFrame from the remote track)."""
         if self._muted:
             return
+        pcm = dsp.as_mono_float(frame.to_ndarray().reshape(-1, len(frame.layout.channels)))
+        rate = int(frame.sample_rate or RATE)
+        self.play_pcm(pcm if rate == RATE else dsp.resample(pcm, rate, RATE))
+
+    def play_pcm(self, pcm: np.ndarray) -> None:
+        """Queue the next stretch of the model's voice (mono float32 at 48 kHz)."""
+        if self._muted:
+            return
         self.frames_out += 1
-        for f in self._out_resampler.resample(frame):
-            pcm = f.to_ndarray().reshape(-1).astype(np.float32) / 32768.0
-            if self._bstate == _DROPPING and self._dropping(pcm):
-                continue
-            with self._lock:
-                self._out.append(pcm)
-                self._out_queued += len(pcm)
-                if not self._hold and self._out_queued <= MAX_QUEUED_S * self.out_rate:
-                    self._queue_cap_s = MAX_QUEUED_S  # a held voice that played on has caught up again
-                while self._out_queued > self._queue_cap_s * self.out_rate and len(self._out) > 1:
-                    self._out_queued -= len(self._out.popleft())
+        if not (self._bstate == _DROPPING and self._dropping(pcm)):
+            self.voice.push(pcm if self._to_speaker is None else self._to_speaker.step(pcm))
         self._frame_at = self._now()
 
+    @property
+    def voice_low(self) -> bool:
+        """The voice is about to run out: a lost packet is better filled in now than waited for."""
+        return self.voice.low
+
     def _take(self, n: int) -> np.ndarray:
-        out = np.zeros(n, dtype=np.float32)
-        filled = 0
-        with self._lock:
-            while filled < n and self._out:
-                head = self._out[0]
-                k = min(n - filled, len(head))
-                out[filled:filled + k] = head[:k]
-                filled += k
-                if k == len(head):
-                    self._out.popleft()
-                else:
-                    self._out[0] = head[k:]
-                self._out_queued -= k
+        out = self.voice.pull(n)
+        if len(self._chime):
+            chime, self._chime = self._chime[:n], self._chime[n:]
+            out = out.copy()
+            out[:len(chime)] += chime
         return out
 
     def _output_delay(self, time_info: Any) -> float:

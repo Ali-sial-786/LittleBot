@@ -1,0 +1,461 @@
+"""A call's sound with LittleBot's own ears (littlebot/chatgpt/full_duplex.py): both devices open all the time.
+
+The real engine (littlebot/audio/duplex.py) with a fake PortAudio, driven 20 ms at a time on a fake clock, and
+pretend ears that say what a test wants them to hear. How well the real ears hear is tested in tests/audio.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+
+pytest.importorskip("av")
+
+from littlebot.audio import devices as dev  # noqa: E402
+from littlebot.audio.duplex import FRAME, RATE  # noqa: E402
+from littlebot.audio.duplex_process import DuplexHere  # noqa: E402
+from littlebot.audio.errors import AudioDeviceError  # noqa: E402
+from littlebot.chatgpt.full_duplex import EarsMemory, FullDuplexAudio  # noqa: E402
+from littlebot.chatgpt.live_audio import BargeInSettings  # noqa: E402
+
+DEVICES = [
+    {"index": 0, "name": "ReSpeaker Lite", "hostapi": 0, "max_input_channels": 2, "max_output_channels": 2,
+     "default_samplerate": 16000.0},
+    {"index": 1, "name": "UACDemoV1.0", "hostapi": 0, "max_input_channels": 0, "max_output_channels": 2,
+     "default_samplerate": 48000.0},
+]
+TICK = FRAME / RATE
+
+
+class FakeStream:
+    latency = 0.08
+
+    def __init__(self, **kw: Any) -> None:
+        self.kw = kw
+        self.started = self.closed = False
+
+    def start(self) -> None:
+        self.started = True
+
+    def abort(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeSD:
+    def __init__(self) -> None:
+        self.streams: list[FakeStream] = []
+        self.busy = 0  # opening fails this many times
+
+    def check_input_settings(self, **kw: Any) -> None:
+        if kw["samplerate"] != 16000:
+            raise ValueError("rate")
+
+    def check_output_settings(self, **kw: Any) -> None:
+        if kw["samplerate"] != 48000:
+            raise ValueError("rate")
+
+    def OutputStream(self, **kw: Any) -> FakeStream:  # noqa: N802
+        if self.busy:
+            self.busy -= 1
+            raise AudioDeviceError("Device unavailable")
+        self.streams.append(FakeStream(**kw))
+        return self.streams[-1]
+
+    def InputStream(self, **kw: Any) -> FakeStream:  # noqa: N802
+        self.streams.append(FakeStream(**kw))
+        return self.streams[-1]
+
+
+class Clock:
+    t = 100.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+class PretendEars:
+    """Hears what the test says: ``person`` = (likely, pitch in Hz) while somebody talks, else None."""
+
+    def __init__(self) -> None:
+        self.delay: int | None = None
+        self.moved = 0
+        self.person: tuple[float, float] | None = None
+        self._phase = 0.0
+        self._silent = 99.0
+
+    def step(self, ref: np.ndarray, mic: np.ndarray) -> SimpleNamespace:
+        self.delay = 1000
+        self._silent = 0.0 if float(np.abs(ref).max()) > 1e-4 else self._silent + 0.01
+        if self.person is None:
+            return SimpleNamespace(audio=mic * 0.0, talk=0.02, level=0.0, echo=0.0, since_played=self._silent)
+        likely, f0 = self.person
+        ph = self._phase + 2 * np.pi * f0 * np.arange(1, len(mic) + 1) / 16000
+        self._phase = float(ph[-1])
+        audio = (0.05 * sum(np.sin(k * ph) / k for k in range(1, 6))).astype(np.float32)
+        return SimpleNamespace(audio=audio, talk=likely, level=0.05, echo=0.0, since_played=self._silent)
+
+
+class PretendStopWords:
+    def __init__(self) -> None:
+        self.hit: tuple[str, float] | None = None
+        self.pushed = self.quiets = 0
+        self.closed = False
+
+    def push(self, frame: np.ndarray, at: float | None = None) -> None:
+        assert frame.dtype == np.int16 and len(frame) == 320  # 20 ms at 16 kHz
+        self.pushed += 1
+
+    def quiet(self) -> None:
+        self.quiets += 1
+
+    def take(self) -> tuple[str, float] | None:
+        hit, self.hit = self.hit, None
+        return hit
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@dataclasses.dataclass
+class Match:
+    person_id: int
+    name: str
+    is_child: bool = False
+
+
+VOICE = (0.2 * np.sin(2 * np.pi * 220 * np.arange(RATE * 2) / RATE)).astype(np.float32)
+
+
+class Talk:
+    """One conversation: what arrives from the network, what the speaker plays, what goes to ChatGPT."""
+
+    def __init__(self, audio: FullDuplexAudio, clock: Clock, ears: PretendEars, sd: FakeSD) -> None:
+        self.audio, self.clock, self.ears, self.sd = audio, clock, ears, sd
+        self.events: list[tuple[str, dict[str, Any]]] = []
+        self.sent: list[np.ndarray] = []
+        self.played: list[np.ndarray] = []
+        self.at = 0
+
+    def hooks(self, **kw: Any) -> None:
+        self.audio.setup_barge_in(on_change=lambda what, info: self.events.append((what, info)), **kw)
+
+    @property
+    def what(self) -> list[str]:
+        return [w for w, _ in self.events]
+
+    async def tick(self, voice: bool = True, silence: bool = False) -> np.ndarray:
+        a = self.audio
+        if voice or silence:
+            i = self.at % len(VOICE)
+            a.play_pcm(VOICE[i:i + FRAME] if voice else np.zeros(FRAME, dtype=np.float32))
+            self.at += FRAME
+        out = np.zeros((FRAME, 1), dtype=np.float32)
+        a.engine._play_cb(out, FRAME, None, None)
+        self.played.append(out[:, 0].copy())
+        a.engine._record_cb(np.zeros((320, 1), dtype=np.int16), 320, None, None)
+        self.sent.append(await asyncio.wait_for(a.read_frame(), 1))
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.clock.t += TICK
+        return self.sent[-1]
+
+    async def ticks(self, seconds: float, **kw: Any) -> None:
+        for _ in range(round(seconds / TICK)):
+            await self.tick(**kw)
+
+    async def until_held(self, most: int = 60) -> float:
+        for i in range(most):
+            await self.tick()
+            if self.audio.interrupted:
+                return i * TICK
+        raise AssertionError("nobody stopped it")
+
+
+@pytest.fixture
+def make(monkeypatch):
+    monkeypatch.setattr(dev, "query_devices", lambda: [dict(d) for d in DEVICES])
+    monkeypatch.setattr(dev, "_ec_mode", "off")
+    clock = Clock()
+
+    def build(memory: EarsMemory | None = None, remember: Any = None, volume: Any = lambda: 0.5, **barge: Any) -> Talk:
+        ears, sd = PretendEars(), FakeSD()
+        engine = DuplexHere(ears=ears, sd=sd, now=clock, threaded=False)
+        audio = FullDuplexAudio(engine, memory=memory, remember=remember, mic="ReSpeaker", speaker="UACDemo",
+                                volume=volume, now=clock, barge_in=BargeInSettings(**{"mode": "auto", **barge}))
+        audio.open(asyncio.get_running_loop())
+        return Talk(audio, clock, ears, sd)
+
+    return build
+
+
+def loud(x: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(np.square(x, dtype=np.float64))))
+
+
+async def test_only_littlebot_talking_sends_silence_and_the_room_is_heard_as_soon_as_it_is_quiet(make):
+    t = make()
+    t.hooks()
+    await t.ticks(1.0)
+    assert t.audio.speaking and not np.any(np.concatenate(t.sent[-25:]))  # its own voice never goes to ChatGPT
+    assert loud(t.played[-1]) > 0.05
+    await t.ticks(0.6, voice=False)
+    t.ears.person = (0.95, 130.0)
+    assert np.any(await t.tick(voice=False))  # nobody else is talking: they are heard at once
+    assert not t.audio.interrupted and t.events == []
+    t.audio.close()
+    assert all(s.closed for s in t.sd.streams)
+
+
+async def test_somebody_talking_turns_the_voice_down_at_once_and_then_stops_it(make, caplog):
+    t = make()
+    t.hooks()
+    await t.ticks(1.0)
+    full = loud(t.played[-1])
+    t.ears.person = (0.95, 130.0)
+    with caplog.at_level(logging.INFO, logger="littlebot.chatgpt.live"):
+        await t.ticks(0.14)
+        assert loud(t.played[-1]) < 0.3 * full and not t.audio.interrupted  # softer already, still talking
+        held = 0.14 + await t.until_held()
+    assert held < 0.4
+    await t.ticks(0.1)
+    assert loud(t.played[-1]) == 0.0 and not t.audio.speaking and t.audio.mouth == (0.0, "closed")
+    assert t.what == ["interrupted"] and t.events[0][1]["pitch_hz"] == pytest.approx(130, abs=4)
+    assert "interrupted after" in caplog.text
+    # everything they said is on its way, from their first word on: a moment late, then caught up
+    await t.ticks(0.9)
+    assert sum(1 for f in t.sent[50:] if np.any(f)) * TICK > 0.9
+    t.audio.close()
+
+
+async def test_their_words_drop_the_rest_of_that_turn_and_the_next_one_plays(make):
+    t = make()
+    t.hooks()
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 130.0)
+    await t.until_held()
+    assert t.audio.barge_in_heard("what about", False) is None
+    assert t.what == ["interrupted", "heard"]
+    await t.ticks(0.5)  # the old turn still arrives from the network: dropped
+    assert not any(np.any(p) for p in t.played[-10:])
+    t.ears.person = None
+    t.audio.barge_in_heard("what about the moon", True)
+    await t.ticks(0.5, voice=False, silence=True)
+    assert t.audio.interrupted  # a pause, but nothing new yet
+    await t.ticks(0.4)  # the next turn
+    assert not t.audio.interrupted and loud(t.played[-1]) > 0.05 and t.audio.speaking
+    t.audio.close()
+
+
+async def test_a_false_alarm_lets_the_voice_go_on_from_the_pause_before(make, caplog):
+    t = make(false_alarm_s=1.0)
+    t.hooks()
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 130.0)
+    await t.until_held()
+    t.ears.person = None
+    with caplog.at_level(logging.INFO, logger="littlebot.chatgpt.live"):
+        await t.ticks(1.3)
+    assert t.what == ["interrupted", "carried_on"] and not t.audio.interrupted
+    assert "false alarm (no words within" in caplog.text
+    await t.ticks(0.3)
+    assert loud(t.played[-1]) > 0.05 and t.audio.speaking and not np.any(t.sent[-1])
+    assert t.audio.engine.voice.queued_s > 1.0  # what it said while it was stopped waited for it
+    t.audio.close()
+
+
+async def test_a_moment_of_noise_only_softens_the_voice(make):
+    t = make()
+    t.hooks()
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 0.0)
+    await t.ticks(0.06)
+    t.ears.person = None
+    await t.ticks(0.12)
+    assert min(loud(p) for p in t.played[-6:]) < 0.04  # turned down ...
+    await t.ticks(0.5)
+    assert loud(t.played[-1]) > 0.06 and t.what == [] and t.audio.ducks == 1  # ... and back; nobody was told
+    t.audio.close()
+
+
+async def test_a_small_childs_babble_does_not_stop_it_but_a_stop_word_of_a_grown_up_does(make):
+    t = make()
+    words = PretendStopWords()
+    t.hooks(stop_words=words)
+    await t.ticks(1.0)
+    assert words.pushed >= 40 and words.quiets <= 5
+    t.ears.person = (0.95, 420.0)
+    await t.ticks(2.0)
+    assert t.what == [] and not t.audio.interrupted
+    t.ears.person = None
+    await t.ticks(0.6)
+    t.ears.person = (0.95, 140.0)
+    await t.ticks(0.12)  # a very short "stop"
+    t.ears.person = None
+    assert t.what == []
+    await t.ticks(0.3)
+    words.hit = ("stop", t.clock.t - 0.35)  # recognised a third of a second later
+    await t.tick()
+    assert t.what == ["interrupted", "stop_word"] and t.events[1][1] == {"said": "stop"}
+    t.audio.close()
+    assert words.closed
+
+
+async def test_a_stop_word_nobody_said_is_littlebots_own(make, caplog):
+    t = make()
+    words = PretendStopWords()
+    t.hooks(stop_words=words, voice_said=lambda: "Please stop at the red light.")
+    await t.ticks(1.0)
+    words.hit = ("stop", t.clock.t)
+    with caplog.at_level(logging.INFO, logger="littlebot.chatgpt.live"):
+        await t.tick()
+    assert t.what == [] and "nobody was talking then" in caplog.text
+    # the same word from a person who is clearly talking stops it, although the voice said it too
+    t.ears.person = (0.97, 140.0)
+    await t.ticks(0.2)
+    words.hit = ("stop", t.clock.t)
+    await t.ticks(0.04)
+    assert "stop_word" in t.what
+    t.audio.close()
+
+
+async def test_a_childs_high_hang_on_carries_on(make):
+    t = make()
+    words = PretendStopWords()
+    t.hooks(stop_words=words)
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 420.0)
+    await t.ticks(0.4)
+    words.hit = ("hang on", t.clock.t)
+    await t.ticks(0.1)
+    assert "stop_word" not in t.what and not t.audio.interrupted
+    t.audio.close()
+
+
+async def test_voice_recognition_saying_child_or_someone_else_lets_it_carry_on(make):
+    for match, partner in ((Match(3, "Ira", True), None), (Match(2, "Sara"), 1)):
+        async def identify(samples: np.ndarray, rate: int, match: Match = match) -> Match:
+            assert rate == 16000 and samples.dtype == np.float32 and 0.3 < len(samples) / rate < 1.3
+            return match
+
+        t = make(speech_s=0.3)
+        t.hooks(identify=identify, talking_with=lambda partner=partner: partner)
+        await t.ticks(1.0)
+        t.ears.person = (0.95, 200.0)
+        await t.ticks(0.8)
+        assert t.what == ["interrupted", "carried_on"], match
+        assert not t.audio.interrupted
+        await t.ticks(1.0)
+        assert t.what == ["interrupted", "carried_on"]  # and they don't stop it again in the same breath
+        t.audio.close()
+
+
+async def test_voice_recognition_trouble_never_matters(make):
+    async def identify(samples: np.ndarray, rate: int) -> None:
+        raise RuntimeError("no model")
+
+    t = make()
+    t.hooks(identify=identify)
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 130.0)
+    await t.ticks(0.8)
+    assert t.what == ["interrupted"] and t.audio.interrupted
+    t.audio.close()
+
+
+async def test_talking_over_it_can_be_switched_off(make):
+    t = make(mode="off")
+    t.hooks()
+    assert not t.audio.barge_in_on
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 130.0)
+    await t.ticks(1.0)
+    assert t.what == [] and not t.audio.interrupted and not np.any(np.concatenate(t.sent[-25:]))
+    t.audio.close()
+
+
+async def test_mute_is_silence_at_once_and_a_new_call_is_heard_again(make):
+    t = make()
+    await t.ticks(1.0)
+    t.audio.mute()
+    await t.ticks(0.1)
+    assert loud(t.played[-1]) == 0.0 and t.audio.mouth == (0.0, "closed")
+    t.audio.close()
+    t.audio.engine.open("ReSpeaker", "UACDemo")  # the engine is kept for the next call
+    assert not t.audio.engine._muted
+    t.audio.engine.close()
+
+
+async def test_what_the_ears_learned_is_remembered_for_the_next_call(make):
+    kept: list[EarsMemory] = []
+    t = make(remember=kept.append)
+    t.hooks()
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 130.0)
+    await t.until_held()
+    t.audio.barge_in_heard("hello there", True)
+    t.audio.close()
+    assert len(kept) == 1 and kept[0].delay == 1000 and kept[0].devices == "ReSpeaker Lite / UACDemoV1.0"
+    assert kept[0].usual_level == pytest.approx(0.05, rel=0.3)
+    again = EarsMemory.from_dict(kept[0].as_dict())
+    assert again == kept[0]
+    assert EarsMemory.from_dict(None) == EarsMemory() and EarsMemory.from_dict({"delay": "x"}) == EarsMemory()
+
+
+async def test_the_volume_is_followed_and_the_thinking_sound_never_covers_a_voice(make):
+    now = {"volume": 0.5}
+    t = make(volume=lambda: now["volume"])
+    await t.ticks(0.6)
+    before = loud(t.played[-1])
+    now["volume"] = 0.25
+    await t.ticks(0.4)
+    assert loud(t.played[-1]) == pytest.approx(before / 2, rel=0.1)
+    assert not t.audio.play_thinking()
+    await t.ticks(1.0, voice=False)
+    assert t.audio.play_thinking()
+    await t.ticks(0.1, voice=False)
+    assert loud(t.played[-1]) > 0.01
+    t.audio.close()
+
+
+async def test_a_busy_device_is_tried_again_and_a_stalled_one_is_noticed(make, monkeypatch):
+    t = make()
+    t.audio.close()
+    t.sd.busy = 2
+    t.audio.open(asyncio.get_running_loop())
+    assert t.sd.busy == 0 and t.audio.stalled() is None
+    await t.ticks(0.2)
+    t.clock.t += 5.0
+    assert t.audio.stalled() == "microphone"
+    t.audio.reopen()
+    assert t.audio.stalled() is None
+    t.audio._event("gone", {})  # the sound process ended
+    assert t.audio.stalled() == "speaker"
+    t.audio.reopen()
+    assert t.audio.stalled() is None
+    t.audio.close()
+
+
+async def test_ears_that_break_leave_a_conversation_one_at_a_time(make, caplog):
+    t = make()
+    t.hooks()
+
+    def broken(ref: np.ndarray, mic: np.ndarray) -> Any:
+        raise ValueError("broken")
+
+    t.ears.step = broken  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING):
+        await t.ticks(1.0)
+    assert "ears stopped working" in caplog.text
+    assert not np.any(np.concatenate(t.sent[-10:])) and t.audio.speaking  # its own voice isn't sent
+    await t.ticks(1.0, voice=False)
+    assert not t.audio.speaking and t.what == []
+    t.audio.close()

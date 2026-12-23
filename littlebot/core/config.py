@@ -308,6 +308,10 @@ class ChatGPTConfig(_Section):
     live_session_minutes: float = 10.0  # hard limit per conversation
     live_idle_hangup_seconds: float = 90.0  # hang up after this long with nobody talking
     live_connect_timeout_seconds: float = 20.0
+    # LittleBot's own ears (docs/EARS.md): it hears people while it talks, however loud it is, and they can stop it
+    # at any time. auto: on; off: the microphone is shut while it talks, unless PipeWire's echo canceller is set up
+    # (live_half_duplex ... live_barge_in_* below then decide).
+    live_ears: Literal["auto", "off"] = "auto"
     # Don't send the microphone while LittleBot's voice plays (and for live_echo_tail_ms after), or the model
     # hears itself. With echo cancelling a grown-up can still talk over it (live_barge_in, below).
     live_half_duplex: bool = True

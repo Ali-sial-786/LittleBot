@@ -269,6 +269,7 @@ class Match:  # what ctx.voices.identify returns (littlebot/voices)
 
 
 SPEECH_START = 50  # frames: the voice plays alone for 1 s first (the echo is measured)
+RESERVE = 3  # frames: the voice starts this much after its first frame came in (littlebot/audio/playout.py)
 
 
 class Call:
@@ -308,8 +309,9 @@ class Call:
         return sent
 
     async def warm_up(self) -> None:
-        for _ in range(SPEECH_START):
-            assert not (await self.tick()).any()  # the gate is shut while the voice plays
+        for i in range(SPEECH_START):
+            sent = await self.tick()
+            assert not sent.any() or i <= RESERVE  # the gate is shut while the voice plays
         assert self.audio.speaking and not self.audio.mic_open and not self.audio.interrupted
 
     async def talk_over(self, secs: float, f0: float = 120.0, *, until_interrupted: bool = False, **kw: Any) -> int | None:
@@ -354,7 +356,7 @@ async def test_cutting_in_stops_the_voice_and_sends_them_from_their_first_word(c
         assert "live voice: interrupted by a grown-up after 0.3 s of speech (pitch 12" in caplog.text
         # the voice faded out in FADE_S (the next ~3 blocks) and is silent since
         k = SPEECH_START + 1 + cut  # the frame read when it decided
-        source = c.voice[k].astype(np.float32) / 32768 * 0.5  # what it would have played (tick 0 had no voice)
+        source = c.voice[k - RESERVE + 1].astype(np.float32) / 32768 * 0.5  # what it would have played
         ramp = np.clip(1 - np.arange(1, FRAME + 1) / (0.05 * RATE), 0, 1)
         assert np.abs(c.played[k]).max() > 0.05 and np.allclose(c.played[k + 1], source * ramp, atol=1e-4)
         assert all(not p.any() for p in c.played[k + 4:])
@@ -365,7 +367,7 @@ async def test_cutting_in_stops_the_voice_and_sends_them_from_their_first_word(c
         n = len(c.sent) - k
         assert all(np.array_equal(c.sent[k + j], c.mics[first + j]) for j in range(n))
         # the voice that kept coming is held, not played
-        assert audio._out_queued == (len(c.played) - (k + 4)) * FRAME
+        assert audio.voice.queued_s == pytest.approx((len(c.played) - (k + 4) + RESERVE - 1) * FRAME_S, abs=0.03)
     finally:
         audio.close()
 
@@ -376,7 +378,7 @@ async def test_their_words_drop_the_rest_of_that_turn_and_the_next_one_plays(cal
         await c.warm_up()
         await c.talk_over(1.0)
         assert audio.barge_in_heard("Wait, what is a", False) is None  # ChatGPT heard them
-        assert c.events == ["interrupted", "heard"] and audio._out_queued == 0
+        assert c.events == ["interrupted", "heard"] and audio.voice.queued_s == 0
         for u in frames_of(voiced(120, 0.5, 0.08, seed=2)):  # still talking; the turn they cut into still comes
             await c.tick(user=u)
         assert audio.interrupted and not any(p.any() for p in c.played[-25:])
@@ -413,9 +415,9 @@ async def test_drop_voice_empties_what_was_held_and_listens(call):
     audio, c = call()
     try:
         await c.warm_up()
-        assert await c.talk_over(0.5) is not None and audio.interrupted and audio._out_queued > 0
+        assert await c.talk_over(0.5) is not None and audio.interrupted and audio.voice.queued_s > 0
         audio.drop_voice()  # "stop": the call silences the voice
-        assert audio._out_queued == 0 and not audio.interrupted
+        assert audio.voice.queued_s == 0 and not audio.interrupted
         for _ in range(40):
             await c.tick(voice=False)
         assert audio.mic_open and not audio.speaking
@@ -442,10 +444,8 @@ async def test_a_false_alarm_lets_the_held_voice_play_on(call, caplog):
         for _ in range(8):
             await c.tick()
         assert not any(s.any() for s in c.sent[-8:])  # the gate is shut again
-        # it plays on from where it stopped: what it plays now is the voice from about 1.2 s ago
-        now = c.played[-1]
-        j = next(i for i, v in enumerate(c.voice[:c.vi]) if np.allclose(now, v.astype(np.float32) / 32768 * 0.5, atol=1e-4))
-        assert c.vi - j >= 50
+        # it plays on from where it stopped: all that came meanwhile still waits (it catches up bit by bit)
+        assert np.abs(c.played[-1]).max() > 0.05 and audio.voice.queued_s > 1.5
         assert audio.barge_in_heard("go ahead", True) is None  # too late for that
     finally:
         audio.close()

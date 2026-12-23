@@ -255,6 +255,7 @@ VOICE_FACE_CUES: tuple[tuple[re.Pattern[str], str | None], ...] = (
 )
 MAX_SEEN_TYPES = 40
 POLL_S = 0.05
+EARS_MEMORY = "live.ears"  # setting: what LittleBot's ears measured about its microphone and speaker (EarsMemory)
 GOODBYE_QUIET_S = 0.8
 GOODBYE_MAX_S = 10.0
 FIRST_WORDS_MIN_S = 30.0
@@ -566,6 +567,7 @@ class LiveVoiceService(Service):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subs: list[Subscription] = []
         self.last_call: dict[str, Any] | None = None
+        self._sound: Any = None  # the sound process (littlebot/audio/duplex_process.py), kept between calls
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -589,6 +591,9 @@ class LiveVoiceService(Service):
             s.cancel()
         self._subs.clear()
         await self.stop_session("service stop")
+        sound, self._sound = self._sound, None
+        if sound is not None:
+            await asyncio.to_thread(sound.quit)
         if self._provider is not None:
             await self._provider.aclose()
         if self._screen_provider is not None and self._screen_provider is not self._provider:
@@ -652,9 +657,28 @@ class LiveVoiceService(Service):
             except (TypeError, ValueError):
                 return 1.0
 
-        return LiveAudio(mic=a.microphone.device, speaker=a.speaker.device, volume=volume, mic_gain=gain,
-                         half_duplex=self.cfg.live_half_duplex, echo_tail_s=self.cfg.live_echo_tail_ms / 1000,
-                         voice_level=self.cfg.live_voice_level, barge_in=BargeInSettings.from_config(self.cfg))
+        kw: dict[str, Any] = {
+            "mic": a.microphone.device, "speaker": a.speaker.device, "volume": volume, "mic_gain": gain,
+            "half_duplex": self.cfg.live_half_duplex, "echo_tail_s": self.cfg.live_echo_tail_ms / 1000,
+            "voice_level": self.cfg.live_voice_level, "barge_in": BargeInSettings.from_config(self.cfg)}
+        if self.cfg.live_ears == "off":
+            return LiveAudio(**kw)
+        try:
+            from littlebot.audio.duplex_process import DuplexProcess  # noqa: PLC0415
+            from littlebot.chatgpt.full_duplex import EarsMemory, FullDuplexAudio  # noqa: PLC0415
+
+            if self._sound is None:
+                self._sound = DuplexProcess(on_piece=lambda p: None, on_event=lambda what, info: None)
+            memory = EarsMemory.from_dict(self.ctx.settings.get(EARS_MEMORY))
+            audio = FullDuplexAudio(self._sound, memory=memory, remember=self._remember_ears, **kw)
+            audio.fallback = lambda: LiveAudio(**kw)
+            return audio
+        except Exception:  # noqa: BLE001 - the way it was before still works
+            log.warning("live voice: LittleBot's own ears can't be used; the way it was before is", exc_info=True)
+            return LiveAudio(**kw)
+
+    def _remember_ears(self, memory: Any) -> None:
+        self.ctx.settings.set(EARS_MEMORY, memory.as_dict())
 
     def provider(self) -> BaseProvider:
         """The text model for hand-offs: ChatGPT, or Claude with ChatGPT behind it (``text.provider``,
@@ -832,6 +856,7 @@ class LiveCall:
         self._grown_up_spoke_at: float | None = None  # their latest turn in words (a grown-up, while the child can't talk)
         self._name_fixes = 0  # times the voice was told it called a grown-up by the child's name
         self._spoke_as_them = 0  # times the voice was told it said the person's part (SPOKE_AS_THEM)
+        self._voice_in: Any = None  # the voice's packets (voice_rtp.VoiceReceiver), when we take them ourselves
         self._cut_in = False  # someone talked over the voice: their first final words decide (_check_room_talk)
         self._pulse_counts: tuple[int, int, int, int] | None = None  # for _pulse
         self._reopens = 0  # times a stopped microphone / speaker was opened again (_check_audio)
@@ -936,8 +961,7 @@ class LiveCall:
             self._suspended_audio = True
         self._set_state(RobotState.LISTENING)
         self.audio = self.svc._audio_factory()
-        loop = asyncio.get_running_loop()
-        await asyncio.to_thread(self.audio.open, loop)
+        await self._open_audio(asyncio.get_running_loop())
         self._barge_in_setup()
         mic = self.audio
         if self.carry is not None:  # started by the wake word: what they said with it goes first
@@ -990,6 +1014,18 @@ class LiveCall:
             self._spawn(self._director.warm())  # the screen's first decision doesn't wait for a connection
         self._spawn(self._warm_text_model())  # nor the first hand-off
         self._spawn(self._warm_forecast())  # nor "what's the weather like?"
+
+    async def _open_audio(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Open the microphone and speaker; when LittleBot's own ears can't, the way it was before them."""
+        try:
+            await asyncio.to_thread(self.audio.open, loop)
+        except Exception as e:  # noqa: BLE001
+            other = getattr(self.audio, "fallback", None)
+            if other is None or self._ended.is_set():
+                raise
+            log.warning("live voice: LittleBot's own ears could not start (%s); trying without them", e)
+            self.audio = other()
+            await asyncio.to_thread(self.audio.open, loop)
 
     def _make_director(self) -> Any:
         """The screen director for this call, when there is a screen service and its cards are switched on."""
@@ -1126,8 +1162,24 @@ class LiveCall:
 
     # ------------------------------------------------------------ media
     def _on_track(self, track: Any) -> None:
-        if track.kind == "audio":
-            self._spawn(self._pump(track))
+        if track.kind != "audio":
+            return
+        play = getattr(self.audio, "play_pcm", None)
+        if callable(play):  # our own way from the network to the speaker (voice_rtp.py), else aiortc's
+            from littlebot.chatgpt.voice_rtp import take_over  # noqa: PLC0415
+
+            try:
+                receiver = next((r for r in self.pc.getReceivers() if r.track is track), None)
+                self._voice_in = take_over(receiver, self._voice_pcm, now=time.monotonic,
+                                           low=lambda: bool(getattr(self.audio, "voice_low", False)))
+            except Exception:  # noqa: BLE001 - optional
+                log.info("live voice: using aiortc's own way to receive the voice", exc_info=True)
+        self._spawn(self._pump(track))
+
+    def _voice_pcm(self, pcm: Any) -> None:
+        """A stretch of the voice as it came in (mono float32, 48 kHz)."""
+        if not self._ended.is_set() and self._quiet_at is None and not self._hush_pcm(pcm):
+            self.audio.play_pcm(pcm)
 
     async def _pump(self, track: Any) -> None:
         from aiortc.mediastreams import MediaStreamError  # noqa: PLC0415
@@ -1150,18 +1202,22 @@ class LiveCall:
             self._hush_release = True
 
     def _hushed(self, frame: Any) -> bool:
-        """Whether to hold back this frame of the voice's sound (see HUSH_MAX_S)."""
+        """:meth:`_hush_pcm` for a decoded frame (aiortc's own way)."""
+        try:
+            pcm = frame.to_ndarray().astype("float32") / 32768.0 if self._hush_job is not None else None
+        except Exception:  # noqa: BLE001 - an odd frame: treat it as sound
+            pcm = None
+        return self._hush_pcm(pcm)
+
+    def _hush_pcm(self, pcm: Any) -> bool:
+        """Whether to hold back this stretch of the voice's sound (see HUSH_MAX_S)."""
         now = self.svc._now()
         gap = self._last_frame_at is not None and now - self._last_frame_at >= HUSH_PAUSE_S
         self._last_frame_at = now
         job = self._hush_job
         if job is None:
             return False
-        try:
-            pcm = frame.to_ndarray().astype("float32") / 32768.0
-            quiet = float((pcm * pcm).mean()) ** 0.5 < HUSH_QUIET_LEVEL
-        except Exception:  # noqa: BLE001 - an odd frame: treat it as sound
-            quiet = False
+        quiet = pcm is not None and float((pcm * pcm).mean()) ** 0.5 < HUSH_QUIET_LEVEL
         if quiet:
             self._hush_quiet_since = self._hush_quiet_since if self._hush_quiet_since is not None else now
         else:
@@ -1292,7 +1348,8 @@ class LiveCall:
                 from littlebot.chatgpt.stop_words import StopWords  # noqa: PLC0415
 
                 wake = getattr(self.ctx.config, "wake", None)
-                hooks["stop_words"] = StopWords.from_model(getattr(wake, "model_path", None), rate=RATE)
+                hooks["stop_words"] = StopWords.from_model(getattr(wake, "model_path", None),
+                                                           rate=getattr(self.audio, "stop_words_rate", RATE))
             setup(**hooks)
 
     def _voice_said_lately(self) -> str:
@@ -2719,6 +2776,11 @@ class LiveCall:
                 await asyncio.wait_for(self.pc.close(), 5.0)
             except Exception:  # noqa: BLE001
                 log.debug("closing the peer connection failed", exc_info=True)
+        if self._voice_in is not None:
+            v = self._voice_in
+            v.close()
+            log.info("live voice: the voice came in %d packets, %d lost on the way (%d filled in), %d too late",
+                     v.packets, v.lost, v.repaired, v.late)
         if self._reopen_job is not None and not self._reopen_job.done():
             await asyncio.wait([self._reopen_job], timeout=10.0)  # opening them again: done before they close
         if self.audio is not None:
