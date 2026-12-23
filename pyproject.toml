@@ -59,7 +59,7 @@ littlebot = "littlebot.app.main:main"
 include = ["littlebot*"]
 
 [tool.setuptools.package-data]
-littlebot = ["dashboard/static/**/*", "media/static/**/*"]
+littlebot = ["dashboard/static/**/*", "media/static/**/*", "audio/ears/*.npz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,643 @@
+"""The microphone and the speaker of a conversation, both open all the time ("full duplex").
+
+A walkie-talkie lets one side talk at a time; people don't talk like that. :class:`Duplex` plays LittleBot's voice
+and listens *while* it plays:
+
+* everything the speaker plays also goes, sample by sample, to LittleBot's ears (littlebot/audio/ears/), which take
+  it out of what the microphone hears and say whether a person is talking;
+* when one does, the voice is turned down at once and stops as soon as that is sure
+  (littlebot/audio/ears/talk_over.py); what they said is handed over from their first word on (outbox.py);
+* while only LittleBot talks, silence is handed over, so the far end never hears itself;
+* the voice itself waits in a :class:`~littlebot.audio.playout.Playout`, which evens out the network.
+
+There is nothing here about calls, captions or ChatGPT: the owner (littlebot/chatgpt/full_duplex.py) gives it the
+voice with :meth:`play` and gets every 20 ms a :class:`Piece` of the microphone (``on_piece``) and, when somebody
+cuts in, an event (``on_event``), and answers with :meth:`drop` or :meth:`carry_on`.
+
+Threads: PortAudio's two callbacks only move samples; the work is done in one thread of its own ("littlebot-ears").
+Both callbacks need Python for a moment every 20 ms, so a busy program makes the sound choppy: on the robot all of
+this runs in a process of its own (littlebot/audio/duplex_process.py). Nothing is recorded: the last second of
+sound is kept in memory, nothing else.
+"""
+
+from __future__ import annotations
+
+import collections
+import logging
+import queue
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+
+import numpy as np
+
+from littlebot.audio import devices as dev
+from littlebot.audio import dsp
+from littlebot.audio.ears.echo import HOP, RATE as EARS_RATE
+from littlebot.audio.ears.outbox import Outbox
+from littlebot.audio.ears.rates import Resampler
+from littlebot.audio.ears.reference import AHEAD_S, Reference
+from littlebot.audio.ears.talk_over import DUCKED, HELD, Talk, TalkOver, TalkOverSettings, UsualLevel
+from littlebot.audio.errors import AudioDeviceError
+from littlebot.audio.playout import Playout
+
+log = logging.getLogger("littlebot.audio.duplex")
+
+RATE = 48000  # the voice that comes in and the microphone that goes out
+FRAME = RATE // 50  # 20 ms
+HOPS = FRAME * EARS_RATE // RATE // HOP  # blocks of the ears per piece (2)
+SPEAKER_LATENCY_S = 0.08  # the speaker's buffer: rides out a busy moment, and the voice still stops quickly
+DUCK_DB = 15.0  # the voice turned down as far as it goes (before it stops)
+LOW = 0.35  # a voice below this (-9 dB) counts as turned down
+DOWN_S, UP_S = 0.03, 0.18  # it goes down fast and comes back gently
+TAIL_S = 0.15  # the room still rings this long after the voice
+UNSURE_S = 1.0  # until the ears know how long sound takes from the speaker to the microphone: this long
+LEAD_S = 0.15  # what is handed over begins this long before the first sign of a person
+AGAIN_S = 1.6  # after a mistake the voice says at most this much again ...
+AGAIN_WITHIN_S = 20.0  # ... if it wasn't silent for so long that it would sound odd
+WHO_AFTER_S = 0.4  # voice recognition is asked once this much of somebody was heard
+LATE_BLOCKS = 25  # 0.5 s of microphone waiting for the ears: they can't keep up, skip some
+KEEP_BLOCKS = 4
+MAX_DELAY_S = 0.5  # a delay above this reported by PortAudio is nonsense
+FAILURES = 5  # blocks in a row the ears failed on: go on without them
+
+
+@dataclass(slots=True)
+class Piece:
+    """20 ms of the microphone."""
+
+    send: np.ndarray  # int16, 48 kHz: what the far end should get (silence while only LittleBot talks)
+    room: np.ndarray  # int16, 16 kHz: the microphone without LittleBot's voice, always
+    at: float  # when it was heard
+    sent: bool  # False: `send` is silence because only LittleBot was talking
+    voice_on: bool  # LittleBot's voice could be heard meanwhile
+    talking: bool  # a person was talking
+    level: float  # of the raw microphone (RMS)
+
+
+@dataclass
+class DuplexSettings:
+    talk_over: TalkOverSettings
+    can_stop: bool = True  # somebody talking stops the voice (False: they are only heard when it is silent)
+    always_open: bool = False  # hand the microphone over all the time, whoever talks
+    speaker_latency_s: float = SPEAKER_LATENCY_S
+
+
+class Duplex:
+    """See the module docstring. ``sd``: the sounddevice module (or a fake); ``threaded``: False does the ears' work
+    right in the microphone's callback (tests)."""
+
+    def __init__(self, *, on_piece: Callable[[Piece], None], on_event: Callable[[str, dict[str, Any]], None],
+                 settings: DuplexSettings | None = None, delay: int | None = None, drift: float = 0.0,
+                 usual_level: float | None = None, ears: Any = None, sd: Any = None,
+                 now: Callable[[], float] = time.monotonic, threaded: bool = True) -> None:
+        self.settings = settings or DuplexSettings(TalkOverSettings())
+        self._on_piece, self._on_event = on_piece, on_event
+        self._sd, self._now, self._threaded = sd, now, threaded
+        self._delay_hint, self._drift = delay, drift
+        self._ears = ears
+        self._lock = threading.RLock()  # the talk-over state and what is sent: the ears' thread and the owner's
+        self.talk_over = TalkOver(self.settings.talk_over, UsualLevel(usual_level))
+        self._box = Outbox()
+        # the speaker
+        self.volume = 1.0
+        self._vol = 1.0
+        self.voice = Playout(RATE, now=now)
+        self._to_speaker: Resampler | None = None
+        self._chime = np.zeros(0, dtype=np.float32)
+        self._goal = 1.0  # what the voice's loudness moves to (1: as it is, less: turned down, 0: held)
+        self._gain = 1.0
+        self._low_since: float | None = None  # from when on the turned-down voice is heard
+        self._soft = 0  # samples of the voice played turned down so far
+        self._held_at = 0.0
+        self._muted = False
+        self.out_rate, self._out_channels = RATE, 1
+        self.level = 0.0  # of the block being played, before the volume
+        self._played: collections.deque[tuple[float, np.ndarray]] = collections.deque(maxlen=50)
+        self._visemes: dsp.VisemeEstimator | None = None
+        self.mouths: collections.deque[tuple[float, float, str]] = collections.deque(maxlen=64)  # (heard at, ...)
+        self.voice_heard_at = float("-inf")  # the voice was last heard (loud enough to be speech) at
+        # the microphone
+        self.mic_gain = 1.0
+        self.mic_rate = EARS_RATE
+        self._blocks: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self._to_ears: Resampler | None = None
+        self._pending = np.zeros(0, dtype=np.float32)
+        self._to_call = Resampler(EARS_RATE, RATE)
+        self._out: list[np.ndarray] = []
+        self._room: list[np.ndarray] = []
+        self._talking = self._sent = self._voice_on = False
+        self._mic_level = 0.0
+        self._pitch = _Pitch()
+        self._reference: Reference | None = None
+        self._failed = 0
+        self._asked: set[int] = set()
+        # the devices
+        self._in_stream: Any = None
+        self._out_stream: Any = None
+        self._thread: threading.Thread | None = None
+        self.mic_at: float | None = None
+        self.speaker_at: float | None = None
+        self.underflows = self.overflows = self.late_blocks = 0
+        self.busy_s = 0.0  # time spent in the ears
+
+    # ------------------------------------------------------------ the devices
+    def open(self, mic: dict[str, Any], speaker: dict[str, Any]) -> None:
+        """Open both devices (as devices.query_devices() describes them) and start."""
+        sd = self._sd or dev.get_sounddevice()
+        if sd is None:
+            raise AudioDeviceError(f"PortAudio unavailable ({dev.sounddevice_error()})")
+        if self._ears is None:
+            from littlebot.audio.ears.front import Ears  # noqa: PLC0415 - loads the network
+
+            self._ears = Ears(self._delay_hint)
+        self._start_over()
+        self.mic_rate = _pick_rate(sd.check_input_settings, mic, (EARS_RATE, int(mic.get("default_samplerate") or 0),
+                                                                  48000, 44100, 32000))
+        self.out_rate, self._out_channels = _pick_output(sd, speaker)
+        self._to_ears = Resampler(self.mic_rate, EARS_RATE)
+        self._to_speaker = Resampler(RATE, self.out_rate) if self.out_rate != RATE else None
+        self.voice = Playout(self.out_rate, now=self._now)
+        with dev._PA_LOCK:  # noqa: SLF001 - same lock the audio service uses around PortAudio
+            self._out_stream = sd.OutputStream(device=speaker["index"], samplerate=self.out_rate,
+                                               channels=self._out_channels, dtype="float32",
+                                               blocksize=self.out_rate // 50, latency=self.settings.speaker_latency_s,
+                                               callback=self._play_cb)
+            dev._stream_opened()  # noqa: SLF001
+            try:
+                self._in_stream = sd.InputStream(device=mic["index"], samplerate=self.mic_rate, channels=1,
+                                                 dtype="int16", blocksize=self.mic_rate // 50, latency="low",
+                                                 callback=self._record_cb)
+                dev._stream_opened()  # noqa: SLF001
+            except Exception:
+                self._out_stream.close()
+                dev._stream_closed()  # noqa: SLF001
+                self._out_stream = None
+                raise
+        latency = _latency(self._out_stream) or self.settings.speaker_latency_s
+        self._reference = Reference(self.out_rate, drift=self._drift, ahead_s=max(0.0, latency - 0.03))
+        self.mic_at = self.speaker_at = None
+        self._start_thread()
+        try:
+            self._out_stream.start()
+            self._in_stream.start()
+        except Exception:
+            self.close()
+            raise
+
+    def _start_over(self) -> None:
+        """A new conversation: nothing of the last one is left, except what was learned about the devices."""
+        self.underflows = self.overflows = self.late_blocks = self._failed = 0
+        self.busy_s = 0.0
+        self._muted = False
+        self._gain, self._vol = 1.0, max(0.0, min(1.0, self.volume))
+        self._chime = np.zeros(0, dtype=np.float32)
+        self._pending = np.zeros(0, dtype=np.float32)
+        self._to_call = Resampler(EARS_RATE, RATE)
+        self._played.clear()
+        self.mouths.clear()
+        self._out.clear()
+        self._room.clear()
+        self._asked.clear()
+        self.voice_heard_at = float("-inf")
+        with self._lock:
+            self.talk_over = TalkOver(self.settings.talk_over, self.talk_over.usual)
+            self._box = Outbox()
+            self._set_goal()
+
+    def close(self) -> None:
+        """Close both devices; what was learned about them stays (:attr:`delay`, :attr:`drift`)."""
+        for name in ("_in_stream", "_out_stream"):
+            stream = getattr(self, name)
+            setattr(self, name, None)
+            if stream is None:
+                continue
+            with dev._PA_LOCK:  # noqa: SLF001
+                try:
+                    stream.abort()  # not stop(): that waits for a stream that stalled (a device that went away)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    stream.close()
+                except Exception:  # noqa: BLE001
+                    log.debug("closing a stream failed", exc_info=True)
+                dev._stream_closed()  # noqa: SLF001
+        thread, self._thread = self._thread, None
+        if thread is not None and thread is not threading.current_thread():
+            self._blocks.put(None)
+            thread.join(timeout=2.0)
+        if self._reference is not None:
+            self._drift = self._reference.drift
+        self._blocks = queue.SimpleQueue()
+        self.voice.clear()
+        with self._lock:
+            self.talk_over.reset()
+            self._box.shut()
+            self._set_goal()
+
+    def _start_thread(self) -> None:
+        if self._threaded and self._thread is None:
+            self._thread = threading.Thread(target=self._work, name="littlebot-ears", daemon=True)
+            self._thread.start()
+
+    @property
+    def latencies(self) -> tuple[float, float]:
+        """(microphone, speaker) in seconds, as PortAudio says."""
+        return _latency(self._in_stream), _latency(self._out_stream)
+
+    @property
+    def delay(self) -> int | None:
+        """What the ears measured between playing and hearing (samples at 16 kHz), to start with next time."""
+        return getattr(self._ears, "delay", None) if self._ears is not None else self._delay_hint
+
+    @delay.setter
+    def delay(self, value: int | None) -> None:  # only a hint, before the ears are there
+        self._delay_hint = value
+
+    @property
+    def drift(self) -> float:
+        """How much faster the speaker's clock runs than the microphone's (a fraction)."""
+        return self._reference.drift if self._reference is not None else self._drift
+
+    @drift.setter
+    def drift(self, value: float) -> None:
+        if self._reference is None:
+            self._drift = float(value)
+
+    @property
+    def usual_level(self) -> float | None:
+        """How loud the people here usually talk (talk_over.UsualLevel)."""
+        return self.talk_over.usual.level
+
+    @usual_level.setter
+    def usual_level(self, value: float | None) -> None:
+        self.talk_over.usual.level = value
+
+    @property
+    def low(self) -> bool:
+        """The voice is about to run out in the middle of what it says."""
+        return self.voice.low
+
+    # ------------------------------------------------------------ what the owner says
+    def play(self, pcm: np.ndarray) -> None:
+        """The next stretch of the voice (mono float32 at 48 kHz)."""
+        if self._muted:
+            return
+        self.voice.push(pcm if self._to_speaker is None else self._to_speaker.step(pcm))
+
+    def chime(self, pcm: np.ndarray) -> None:
+        """A short sound of LittleBot's own (mono float32 at 48 kHz), mixed in now."""
+        if not self._muted:
+            self._chime = np.array(pcm if self.out_rate == RATE else dsp.resample(pcm, RATE, self.out_rate),
+                                   dtype=np.float32)
+
+    def drop(self) -> None:
+        """Forget what the voice still wanted to say (they are heard, or asked it to be quiet)."""
+        self.voice.clear()
+        self._release()
+
+    def carry_on(self) -> None:
+        """Nobody after all: the voice goes on, from the pause before the words it was stopped in."""
+        if self.talk_over.state == HELD and self._now() - self._held_at < AGAIN_WITHIN_S:
+            self.voice.rewind(self._soft / self.out_rate, AGAIN_S)
+        self._release()
+
+    def _release(self) -> None:
+        with self._lock:
+            self.talk_over.release()
+            self._set_goal()
+
+    def stop_now(self, at: float, said: str, own: bool = False) -> None:
+        """The stop word ``said`` was understood in what was heard at ``at``: the voice stops now, and the event
+        "stopped" tells so, or "unheard" when nobody was talking then (it was LittleBot's own voice). ``own``: the
+        voice said that word itself lately."""
+        with self._lock:
+            was = self.talk_over.state
+            talk = self.talk_over.stop_now(at, own)
+            if talk is None:
+                self._emit("unheard", {"said": said})
+                return
+            self._set_goal()
+            if was != HELD:
+                self._begin(talk, self._now(), said=said)
+            self._emit("stopped", {"said": said, "number": talk.number, "young": talk.sounds_young,
+                                   "pitch_hz": round(talk.pitch)})
+
+    def judge(self, number: int, *, stops: bool, name: str | None = None, why: str = "") -> None:
+        """Voice recognition's answer to a "who" event."""
+        with self._lock:
+            mistaken = self.talk_over.judge(number, stops=stops, name=name, why=why)
+        if mistaken:
+            self._emit("mistaken", {"number": number, "why": why})
+
+    def understood(self, level: float | None = None) -> None:
+        """What was said last was meant for LittleBot: people here talk about this loud."""
+        with self._lock:
+            talks = [t for t in (self.talk_over.talk, *reversed(self.talk_over.recent)) if t is not None]
+            if level is None and talks:
+                level = talks[0].level
+            if level:
+                self.talk_over.usual.learn(level)
+
+    def mute(self) -> None:
+        """Silence at once, and nothing more from the voice (hang-up, safety)."""
+        self._muted = True
+        self.voice.clear()
+        self._chime = np.zeros(0, dtype=np.float32)
+        self.mouths.clear()
+
+    # ------------------------------------------------------------ the speaker (PortAudio's thread)
+    def _set_goal(self) -> None:
+        over = self.talk_over
+        self._goal = 0.0 if over.state == HELD else 10 ** (-DUCK_DB * over.softer / 20.0) if over.softer else 1.0
+
+    def _play_cb(self, outdata: Any, frames: int, time_info: Any, status: Any) -> None:
+        now = self.speaker_at = self._now()
+        if status and getattr(status, "output_underflow", False):
+            self.underflows += 1
+        heard_at = now + _output_delay(time_info, self._out_stream)
+        goal, gain = self._goal, self._gain
+        if self._muted or (goal <= 0.0 and gain <= 0.0):  # held: the voice waits where it is
+            x = np.zeros(frames, dtype=np.float32)
+        else:
+            x = self.voice.pull(frames)
+            self._soft = self._soft + frames if goal < 1.0 else 0
+        if goal != gain:
+            x = x * self._ramp(goal, gain, frames, heard_at)
+        elif gain != 1.0:
+            x = x * np.float32(gain)
+        if len(self._chime):
+            chime, self._chime = self._chime[:frames], self._chime[frames:]
+            x = x.copy()
+            x[:len(chime)] += chime
+        self.level = float(np.sqrt(np.dot(x, x) / frames)) if frames else 0.0
+        self._played.append((heard_at, x))
+        volume = max(0.0, min(1.0, self.volume))
+        if volume != self._vol:
+            y = x * np.linspace(self._vol, volume, frames, dtype=np.float32)
+            self._vol = volume
+        else:
+            y = x * np.float32(volume)
+        if self._reference is not None:
+            self._reference.played(y, heard_at)
+        outdata[:] = y[:, None] if self._out_channels == 1 else np.repeat(y[:, None], self._out_channels, axis=1)
+
+    def _ramp(self, goal: float, gain: float, frames: int, heard_at: float) -> np.ndarray:
+        """The voice's loudness on its way from ``gain`` to ``goal`` during this block."""
+        down = goal < gain
+        step = (-1.0 / DOWN_S if down else 1.0 / UP_S) / self.out_rate
+        ramp = gain + step * np.arange(1, frames + 1, dtype=np.float32)
+        ramp = np.maximum(ramp, goal) if down else np.minimum(ramp, goal)
+        self._gain = float(ramp[-1])
+        if self._gain > LOW:
+            self._low_since = None
+        elif self._low_since is None:
+            self._low_since = heard_at + int(np.argmax(ramp <= LOW)) / self.out_rate
+        return ramp
+
+    # ------------------------------------------------------------ the microphone
+    def _record_cb(self, indata: Any, frames: int, time_info: Any, status: Any) -> None:  # PortAudio's thread
+        now = self.mic_at = self._now()
+        if status and getattr(status, "input_overflow", False):
+            self.overflows += 1
+        at = now - _input_delay(time_info, frames / max(1, self.mic_rate))
+        block = np.array(indata[:, 0], dtype=np.int16, copy=True)
+        if self._threaded:
+            self._blocks.put((block, at))
+        else:
+            self._hear(block, at)
+
+    def _work(self) -> None:
+        blocks = self._blocks
+        while True:
+            item = blocks.get()
+            if item is None:
+                return
+            if blocks.qsize() > LATE_BLOCKS:  # the computer is far too busy: better a hole than a growing delay
+                while blocks.qsize() > KEEP_BLOCKS and item is not None:
+                    self.late_blocks += 1
+                    if self._reference is not None:
+                        self._reference.skip(round(len(item[0]) * EARS_RATE / self.mic_rate))
+                    item = blocks.get()
+                if item is None:
+                    return
+            began = time.perf_counter()
+            self._hear(*item)
+            self.busy_s += time.perf_counter() - began
+
+    def _hear(self, block: np.ndarray, at: float) -> None:
+        x = block.astype(np.float32) / 32768.0
+        self._mic_level = float(np.sqrt(np.dot(x, x) / len(x))) if len(x) else 0.0
+        if self.mic_gain != 1.0:
+            x = np.clip(x * np.float32(self.mic_gain), -1.0, 1.0)
+        assert self._to_ears is not None
+        x = np.concatenate([self._pending, self._to_ears.step(x)])
+        end = at + len(block) / self.mic_rate
+        used = len(x) // HOP * HOP
+        for i in range(0, used, HOP):
+            self._hop(x[i:i + HOP], end - (len(x) - i) / EARS_RATE)
+        self._pending = x[used:]
+
+    def _hop(self, mic: np.ndarray, at: float) -> None:
+        """10 ms of the microphone that began at ``at``."""
+        audio, talk, level, since = mic, 0.0, 0.0, float("inf")
+        if self._failed < FAILURES:
+            try:
+                assert self._reference is not None
+                heard = self._ears.step(self._reference.read(HOP, at), mic)
+                audio, talk, level, since = heard.audio, heard.talk, heard.level, heard.since_played
+                if self._ears.delay is None and since < UNSURE_S:
+                    talk = 0.0  # the first second with a new device: its echo can't be told from a person yet
+                self._failed = 0
+            except Exception:  # noqa: BLE001 - the conversation must go on, if need be one at a time
+                self._failed += 1
+                log.warning("the ears failed (%d)", self._failed, exc_info=self._failed == 1)
+                if self._failed == FAILURES:
+                    self._emit("deaf", {})
+        if self._failed:
+            since = at - self.voice_heard_at if self.level < 1e-3 else 0.0
+        self._move_mouth()
+        voice_on = since < TAIL_S
+        with self._lock:
+            self._decide(audio, talk, level, at, voice_on)
+            self._out.append(self._box.take())
+        self._room.append(audio)
+        self._voice_on |= voice_on
+        if len(self._out) == HOPS:
+            self._hand_over(at)
+
+    def _decide(self, audio: np.ndarray, likely: float, level: float, at: float, voice_on: bool) -> None:
+        over = self.talk_over
+        pitch = self._pitch.step(audio, likely >= over.s.likely)
+        before = over.state
+        what = over.step(likely, level, at, voice_on=voice_on and self.settings.can_stop,
+                         turned_down=self._is_low(at), pitch=pitch)
+        talk = over.talk
+        speech = talk is not None and at - talk.last < 0.1
+        self._talking |= speech
+        self._box.add(audio, speech)
+        self._set_goal()
+        if what == "hold" and talk is not None:
+            self._begin(talk, at)
+        elif what == "duck" and talk is not None:
+            self._emit("ducked", {"number": talk.number})
+        elif what == "back" and before == DUCKED:
+            self._emit("back", {})
+        self._ask_who(talk, voice_on, at)
+        wanted = self.settings.always_open or not voice_on or over.state == HELD
+        if wanted:
+            self._box.open(at - talk.onset + LEAD_S if talk is not None else 0.0)
+        else:
+            self._box.finish()
+        self._sent |= self._box.is_open
+
+    def _begin(self, talk: Talk, at: float, said: str = "") -> None:
+        """Somebody stopped the voice."""
+        self._held_at = self._now()
+        self.mouths.clear()
+        self._box.open(at - talk.onset + LEAD_S)
+        self._emit("interrupted", {"number": talk.number, "speech_s": round(talk.speech_s, 2),
+                                   "after_s": round(at - talk.onset, 2), "pitch_hz": round(talk.pitch),
+                                   "name": talk.name, "level": round(talk.level, 4), "said": said})
+
+    def _is_low(self, at: float) -> bool:
+        """What the microphone heard at ``at`` had the voice turned down already."""
+        since = self._low_since
+        if since is None:
+            return False
+        delay = self.delay
+        ahead = self._reference.ahead_s if self._reference is not None else AHEAD_S
+        return at >= since + max(0.0, (delay or 0) / EARS_RATE - ahead)
+
+    def _ask_who(self, talk: Talk | None, voice_on: bool, at: float) -> None:
+        if talk is None or not voice_on or talk.speech_s < WHO_AFTER_S or talk.number in self._asked:
+            return
+        self._asked.add(talk.number)
+        self._emit("who", {"number": talk.number, "samples": self._box.last(at - talk.onset + 0.05)})
+
+    def _hand_over(self, at: float) -> None:
+        send = self._to_call.step(np.concatenate(self._out))
+        room = np.concatenate(self._room)
+        piece = Piece(send=_int16(send), room=_int16(room), at=at, sent=self._sent, voice_on=self._voice_on,
+                      talking=self._talking, level=self._mic_level)
+        self._out.clear()
+        self._room.clear()
+        self._talking = self._sent = self._voice_on = False
+        try:
+            self._on_piece(piece)
+        except Exception:  # noqa: BLE001 - the owner's trouble must not stop the ears
+            log.debug("handing a piece over failed", exc_info=True)
+
+    def _emit(self, what: str, info: dict[str, Any]) -> None:
+        try:
+            self._on_event(what, info)
+        except Exception:  # noqa: BLE001
+            log.debug("event %r failed", what, exc_info=True)
+
+    def _move_mouth(self) -> None:
+        """The mouth shapes of what was just given to the speaker (here, not in the speaker's own callback)."""
+        while self._played:
+            heard_at, x = self._played.popleft()
+            est = self._visemes
+            if est is None or est.sample_rate != self.out_rate:
+                est = self._visemes = dsp.VisemeEstimator(self.out_rate)
+            try:
+                level, shape = est.process(x) if len(x) else (0.0, "closed")
+            except Exception:  # noqa: BLE001 - only the lips
+                level, shape = 0.0, "closed"
+            if float(np.dot(x, x)) / max(1, len(x)) >= 1e-6:
+                self.voice_heard_at = heard_at + len(x) / self.out_rate
+            self.mouths.append((heard_at, level, shape))
+
+    @property
+    def state(self) -> str:
+        """clear, ducked or held (talk_over.py)."""
+        return self.talk_over.state
+
+    def counts(self) -> dict[str, float]:
+        """How it went so far, for the log and the dashboard (numbers only)."""
+        ref = self._reference
+        return {"gaps": self.voice.gaps, "gap_ms": round(self.voice.gap_s * 1000), "underflows": self.underflows,
+                "overflows": self.overflows, "late_blocks": self.late_blocks, "busy_s": round(self.busy_s, 2),
+                "ducks": self.talk_over.ducks, "holds": self.talk_over.holds, "jumps": ref.jumps if ref else 0,
+                "drift_ppm": round(self.drift * 1e6, 1), "delay": self.delay if self.delay is not None else -1,
+                "moved": getattr(self._ears, "moved", 0),
+                "usual_level": round(self.talk_over.usual.level or 0.0, 5),
+                "reserve_ms": round(self.voice.target_s * 1000)}
+
+
+class _Pitch:
+    """The pitch of the last 40 ms, every 20 ms while somebody may be talking."""
+
+    def __init__(self) -> None:
+        self._last = np.zeros(4 * HOP, dtype=np.float32)
+        self._even = False
+
+    def step(self, audio: np.ndarray, wanted: bool) -> float:
+        self._last[:-HOP] = self._last[HOP:]
+        self._last[-HOP:] = audio
+        self._even = not self._even
+        if not wanted or not self._even:
+            return 0.0
+        low = self._last.reshape(-1, 2).mean(axis=1)  # 8 kHz is plenty for a pitch
+        f0, voicing = dsp.estimate_pitch(low, EARS_RATE // 2)
+        return f0 if voicing >= 0.5 and f0 >= dsp.PITCH_LOWEST_HZ else 0.0
+
+
+def _int16(x: np.ndarray) -> np.ndarray:
+    return np.clip(np.rint(x * 32767.0), -32768, 32767).astype(np.int16)
+
+
+def _latency(stream: Any) -> float:
+    try:
+        return max(0.0, float(getattr(stream, "latency", 0.0) or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _output_delay(time_info: Any, stream: Any) -> float:
+    """Seconds until the block being filled is heard: PortAudio's DAC time, else the stream's latency."""
+    try:
+        delay = float(time_info.outputBufferDacTime) - float(time_info.currentTime)
+        if 0.0 < delay <= MAX_DELAY_S:
+            return delay
+    except Exception:  # noqa: BLE001 - no timing (some hosts, fakes)
+        pass
+    latency = _latency(stream)
+    return latency if latency <= MAX_DELAY_S else 0.0
+
+
+def _input_delay(time_info: Any, block_s: float) -> float:
+    """Seconds since the first sample of the block just received was heard."""
+    try:
+        delay = float(time_info.currentTime) - float(time_info.inputBufferAdcTime)
+        if 0.0 < delay <= MAX_DELAY_S:
+            return delay
+    except Exception:  # noqa: BLE001
+        pass
+    return block_s
+
+
+def _pick_rate(check: Callable[..., Any], d: dict[str, Any], rates: tuple[int, ...]) -> int:
+    for rate in dict.fromkeys(r for r in rates if r > 0):
+        try:
+            check(device=d["index"], channels=1, samplerate=rate, dtype="int16")
+            return rate
+        except Exception:  # noqa: BLE001
+            continue
+    raise AudioDeviceError(f"{d['name']}: no usable sample rate")
+
+
+def _pick_output(sd: Any, d: dict[str, Any]) -> tuple[int, int]:
+    rates = dev._rate_candidates(RATE, d.get("default_samplerate") or 0)  # noqa: SLF001
+    for channels in (1, 2):
+        if channels > max(1, int(d.get("max_output_channels") or 1)):
+            continue
+        for rate in rates:
+            try:
+                sd.check_output_settings(device=d["index"], channels=channels, samplerate=rate, dtype="float32")
+                return rate, channels
+            except Exception:  # noqa: BLE001
+                continue
+    raise AudioDeviceError(f"{d['name']}: no usable sample rate / channel layout")

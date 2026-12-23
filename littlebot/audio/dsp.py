@@ -64,6 +64,44 @@ def duration(samples: np.ndarray, sample_rate: int) -> float:
     return len(samples) / float(sample_rate) if sample_rate else 0.0
 
 
+# ---------------------------------------------------------------- pitch
+PITCH_LOWEST_HZ = 75.0  # grown-ups' voices: about 80-260 Hz; a baby's babble 300-600 Hz
+PITCH_HIGHEST_HZ = 650.0
+
+
+def estimate_pitch(x: np.ndarray, rate: int, lo: float = PITCH_LOWEST_HZ - 5, hi: float = PITCH_HIGHEST_HZ) -> tuple[float, float]:
+    """``(F0 in Hz, voicing 0..1)`` of a short mono stretch (40 ms) by normalised autocorrelation; F0 is 0 if none.
+
+    Autocorrelation also peaks at twice the period (half the pitch), so the *shortest* period whose peak is
+    nearly as high as the best one wins: a baby's 450 Hz must not read as a grown-up's 225 Hz."""
+    n = len(x)
+    if n < 16:
+        return 0.0, 0.0
+    x = x.astype(np.float64) - float(np.mean(x))
+    energy = float(np.dot(x, x))
+    if energy <= 1e-12:
+        return 0.0, 0.0
+    lag_min, lag_max = max(2, int(rate / hi)), min(n // 2, math.ceil(rate / lo))
+    if lag_max <= lag_min + 2:
+        return 0.0, 0.0
+    nfft = 1 << (2 * n - 1).bit_length()
+    spec = np.fft.rfft(x, nfft)
+    ac = np.fft.irfft(spec.real * spec.real + spec.imag * spec.imag, nfft)[:lag_max + 2]
+    lags = np.arange(lag_min - 1, lag_max + 2)
+    r = ac[lag_min - 1:lag_max + 2] / energy * (n / (n - lags))  # unbiased: long lags overlap less
+    mid = r[1:-1]
+    best = float(np.max(mid))
+    if best < 0.3:
+        return 0.0, max(0.0, best)
+    peaks = np.flatnonzero((mid >= r[:-2]) & (mid >= r[2:]) & (mid >= 0.85 * best))
+    i = int(peaks[0]) + 1 if len(peaks) else int(np.argmax(mid)) + 1
+    a, b, c = r[i - 1], r[i], r[i + 1]
+    den = a - 2 * b + c
+    shift = 0.5 * (a - c) / den if den < 0 else 0.0  # parabolic interpolation between lags
+    lag = lags[i] + max(-0.5, min(0.5, shift))
+    return float(rate / lag), float(max(0.0, min(1.0, b)))
+
+
 # --------------------------------------------------------------- shaping
 def fade(samples: np.ndarray, sample_rate: int, fade_in: float = 0.005, fade_out: float = 0.01) -> np.ndarray:
     """Raised-cosine fade in/out (removes clicks at the edges)."""
