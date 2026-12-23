@@ -222,6 +222,8 @@ class TimerCard(Card):
         if action in ("new", "start"):
             seconds = _seconds(args)
             return seconds is not None and self.add_timer(seconds, args.get("label")) is not None
+        if action == "hush":  # "stop" while one rings: that one is done, the others run on
+            return self._put_away([t for t in self.timers if t.state == "ringing"])
         found = self._find(args)
         if not found:
             return False
@@ -253,13 +255,16 @@ class TimerCard(Card):
                     t.state, t.end = "running", now + t.left
             return True
         if action in ("cancel", "stop"):
-            for t in found:
-                self.timers.remove(t)
-            self._retitle()
-            if not self.timers:
-                self.done = True
-            return True
+            return self._put_away(found)
         return False
+
+    def _put_away(self, timers: list[Timer]) -> bool:
+        for t in timers:
+            self.timers.remove(t)
+        self._retitle()
+        if not self.timers:
+            self.done = True
+        return bool(timers)
 
     def tap(self, x: float, y: float) -> bool:
         rings = self._layout()

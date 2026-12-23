@@ -15,11 +15,12 @@ Output
     Digital gain = volume (clamped to ``audio.speaker.max_volume``) and is
     re-read every chunk, so volume changes apply immediately.
 
-Input (half-duplex echo prevention)
+Input
     The microphone stream is only open while ``listen()`` / ``test_microphone()``
     run. ``listen()`` first waits (bounded) for output to finish, then for
     ``audio.post_speech_mute_seconds``; any audio captured while LittleBot is
-    (or just was) making sound is discarded. Recorded audio lives in memory
+    (or just was) making sound is discarded, unless LittleBot's own ears (``audio.ears``,
+    littlebot/audio/ears_input.py) took that sound out of it. Recorded audio lives in memory
     only and is dropped after transcription (``audio.store_recordings`` must be
     true to keep WAVs). ``inject_utterance()`` satisfies a pending or the next
     ``listen()`` (simulator / tests).
@@ -84,6 +85,7 @@ MAX_QUEUE = 16  # pending output items
 OUTPUT_WAIT_LIMIT = 30.0  # listen() waits at most this long for output to finish
 IDLE_RELEASE_SECONDS = 3.0  # close the speaker stream after this much silence
 INJECT_TTL_SECONDS = 120.0  # injected utterances expire
+EARS_MEMORY = "audio.ears_between"  # setting: what the ears measured about the microphone and speaker
 MIN_INPUT_GAIN, MAX_INPUT_GAIN = 0.1, 8.0
 HANDBACK_WAIT_S = 3.0  # speaker_back(): how long to keep trying to open the speaker after a hand-back
 HANDBACK_RETRY_S = 0.1
@@ -220,6 +222,10 @@ class AudioService(Service):
         self.mic_level = 0.0
         # Who has borrowed the speaker + microphone (live voice); None = this service owns them.
         self._suspended: str | None = None
+        # The process with LittleBot's own ears (sound_process), and when the sound playing now began.
+        self._sound: Any = None
+        self._sound_lock = threading.Lock()
+        self._item_at = 0.0
         # Background listener (wake word) sharing the microphone, and why it can't have it now
         # (reason -> count). Listener calls happen under _claim_lock, so they arrive in order.
         self._bg_listener: Any = None
@@ -262,6 +268,10 @@ class AudioService(Service):
             if backend is not None:
                 with contextlib.suppress(Exception):
                     backend.close()
+        with self._sound_lock:
+            sound, self._sound = self._sound, None
+        if sound is not None:
+            await asyncio.to_thread(sound.quit)
         for s in self._subs:
             s.cancel()
         self._subs.clear()
@@ -284,7 +294,7 @@ class AudioService(Service):
                     log.warning("speaker unavailable: %s", e)
             if self._inp is None:
                 res = dev.resolve_input(mic.backend, mic.device, mic.sample_rate, mic.channels)
-                self._inp = res.backend
+                self._inp = self._with_ears(res.backend)
                 if res.note:
                     log.warning("microphone: %s", res.note)
             else:
@@ -313,6 +323,35 @@ class AudioService(Service):
         """Both devices are PipeWire's echo-cancelled ones."""
         return dev.is_echo_cancel_device(getattr(self._out, "device_name", None), "output") and \
             dev.is_echo_cancel_device(getattr(self._inp, "device_name", None), "input")
+
+    # ------------------------------------------------------------ LittleBot's own ears
+    def sound_process(self) -> Any:
+        """The process with LittleBot's own ears (littlebot/audio/duplex_process.py), for the wake word and live
+        voice; it starts when one of them needs it. None: ``audio.ears`` is off."""
+        if self.cfg.ears == "off":
+            return None
+        with self._sound_lock:
+            if self._sound is None and not self._shutdown:
+                from littlebot.audio.duplex_process import DuplexProcess  # noqa: PLC0415
+
+                self._sound = DuplexProcess(on_piece=lambda p: None, on_event=lambda what, info: None)
+            return self._sound
+
+    def _with_ears(self, backend: InputBackend) -> InputBackend:
+        """The same microphone, without what the speaker plays (littlebot/audio/ears_input.py): ``audio.ears``."""
+        if self.cfg.ears != "auto" or type(backend) is not SoundDeviceInput or backend.sample_rate != 16000:
+            return backend
+        from littlebot.audio.ears_input import EarsInput  # noqa: PLC0415
+
+        return EarsInput.instead_of(backend, sound=self.sound_process, speaker=self.cfg.speaker.device,
+                                    usable=lambda: dev.plays_through_pipewire(self._out),
+                                    memory=lambda: self.ctx.settings.get(EARS_MEMORY),
+                                    remember=lambda d: self.ctx.settings.set(EARS_MEMORY, d))
+
+    def _heard_through(self) -> bool:
+        """What LittleBot plays right now is taken out of the microphone."""
+        through = getattr(self._inp, "through", None)
+        return bool(through(self._item_at)) if through is not None else False
 
     def _ensure_ready(self) -> None:
         if not self._devices_ready:
@@ -448,14 +487,20 @@ class AudioService(Service):
         with self._cv:
             return self._current is not None or bool(self._pending)
 
+    @property
+    def making_sound(self) -> bool:
+        """A line, a sound or a melody of LittleBot's is playing or waiting to."""
+        return self._output_busy()
+
     def _mic_muted(self) -> bool:
-        """Half-duplex: ignore the microphone while (and shortly after) making sound."""
+        """Half-duplex: ignore the microphone while (and shortly after) making sound, unless it hears through it."""
         if not self.cfg.half_duplex:
             return False
-        if self._output_busy():
-            return True
-        mute = self._clock.scaled(self.cfg.post_speech_mute_seconds)
-        return self._last_output_end > 0 and time.monotonic() - self._last_output_end < mute
+        if not self._output_busy():
+            mute = self._clock.scaled(self.cfg.post_speech_mute_seconds)
+            if self._last_output_end <= 0 or time.monotonic() - self._last_output_end >= mute:
+                return False
+        return not self._heard_through()
 
     def _post_mute_remaining(self) -> float:
         if self._last_output_end <= 0:
@@ -551,7 +596,8 @@ class AudioService(Service):
         return inp
 
     def mic_muted(self) -> bool:
-        """True while (and just after) LittleBot makes sound: the microphone hears itself (half-duplex)."""
+        """True while (and just after) LittleBot makes sound: the microphone hears itself (half-duplex). Never with
+        LittleBot's own ears (``audio.ears``): they take that sound out."""
         return self._mic_muted()
 
     def output_note(self) -> str:
@@ -632,6 +678,8 @@ class AudioService(Service):
                     break
                 item = self._pending.popleft() if self._pending else None
                 self._current = item
+                if item is not None:
+                    self._item_at = time.monotonic()
             if item is None:
                 self._idle_tick(idle_since)
                 continue
@@ -1246,7 +1294,7 @@ class AudioService(Service):
         mic = self.cfg.microphone
         res = dev.resolve_input(mic.backend, mic.device, mic.sample_rate, mic.channels)
         if res.backend.real and res.backend.status == dev.STATUS_OK:
-            self._inp = res.backend
+            self._inp = self._with_ears(res.backend)
             self._publish_device("microphone")
 
     async def test_speaker(self) -> dict[str, Any]:

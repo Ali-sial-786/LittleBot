@@ -157,14 +157,15 @@ async def rig():
     """Real AudioService (mock speaker, exclusive mock mic) + WakeWordService with a fake recogniser."""
     made: list[Any] = []
 
-    async def _make(*, error: str | None = None, connect: bool = True, start_wake: bool = True, **cfg: Any):
+    async def _make(*, error: str | None = None, connect: bool = True, start_wake: bool = True, mic: Any = None,
+                    out: Any = None, **cfg: Any):
         cfg.setdefault("wake", {})
         cfg["wake"] = {"cooldown_seconds": 0.3, **cfg["wake"]}
         ctx = make_test_context(fakes=False, **cfg)
         from littlebot.audio.service import AudioService
 
-        mic = ExclusiveMic()
-        out = MockOutput(time_scale=0.0)
+        mic = mic or ExclusiveMic()
+        out = out or MockOutput(time_scale=0.0)
         audio = AudioService(ctx, output=out, input=mic, tts=MockTTS(), stt=MockSTT())
         ctx.audio = audio
         live = FakeLive(ctx, error=error, connect=connect)

@@ -48,9 +48,11 @@ def build_defaults(cfg: LittleBotConfig) -> dict[str, Any]:
         "audio.input_gain": cfg.audio.microphone.input_gain,
         # wake word: "Hey LittleBot" starts live voice (heard on the robot, offline)
         "wake.enabled": cfg.wake.enabled,
-        # what LittleBot's ears measured about its microphone and speaker (littlebot/chatgpt/full_duplex.py): numbers
-        # only (how long sound takes from one to the other, how loud people here talk), no sound
-        "live.ears": {},
+        # what LittleBot's ears measured about its microphone and speaker, in conversations (littlebot/chatgpt/
+        # full_duplex.py) and between them (littlebot/audio/ears_input.py): numbers only (how long sound takes from
+        # one to the other, how loud people here talk), no sound
+        "audio.ears_calls": {},
+        "audio.ears_between": {},
         # ai
         "ai.enabled": False,  # cloud conversation, parent must opt in
         "ai.provider": cfg.ai.provider,

@@ -11,7 +11,8 @@ and videos.
 :class:`DuplexProcess` is the side LittleBot sees and behaves like :class:`~littlebot.audio.duplex.Duplex`. The two
 talk over a socket pair (nothing leaves the robot; no port is opened), one message per piece of sound or command.
 If the process dies, the owner is told (event "gone") and opens the sound again, which starts a new one. It has
-one user at a time (``open`` for a conversation, ``listen`` for everything else); closing only counts from that one.
+one user at a time (``open`` for a conversation, ``listen`` for everything else): whoever opens it takes it over (the
+one before is told: event "taken"), and only that one can close it.
 
 ``python -m littlebot.audio.duplex_process FD`` is the other side; LittleBot starts it itself.
 """
@@ -145,14 +146,11 @@ class Host:
         elif do == "close":
             self._close()
             self._tell("closed")
-        elif do == "set":
-            if self._listening is not None:
-                self._listening.mic_gain = float(msg.get("mic_gain", self._listening.mic_gain))
-            if d is not None:
-                d.volume = float(msg.get("volume", d.volume))
-                d.mic_gain = float(msg.get("mic_gain", d.mic_gain))
         elif d is None:
             pass
+        elif do == "set":
+            d.volume = float(msg.get("volume", d.volume))
+            d.mic_gain = float(msg.get("mic_gain", d.mic_gain))
         elif do in ("drop", "carry_on", "mute", "stop_now", "judge", "understood"):
             getattr(d, do)(**msg)
         return True
@@ -185,7 +183,7 @@ class Host:
         self._tell("opened", mic=labels[0], speaker=labels[1], names=found, mic_rate=d.mic_rate,
                    out_rate=d.out_rate, mic_ms=round(mic_s * 1000), speaker_ms=round(speaker_s * 1000))
 
-    def _listen(self, mic: Any, speaker: Any, delay: int | None, drift: float, names: str, mic_gain: float) -> None:
+    def _listen(self, mic: Any, speaker: Any, delay: int | None, drift: float, names: str) -> None:
         try:
             self._close()
             mic_dev, speaker_dev = self._devices.find(mic, speaker)
@@ -198,7 +196,6 @@ class Host:
             if w is None:
                 w = self._listener(on_piece=self._heard, on_event=self._event,
                                    delay=delay if names == found else None, drift=drift if names == found else 0.0)
-            w.mic_gain = mic_gain
             self._listening = self._kept_listening = w
             self._listening_names = found
             w.open(mic_dev, monitor, getattr(self._devices, "around_monitor", None))
@@ -267,9 +264,10 @@ class _Forward(logging.Handler):
             pass
 
 
-def main(argv: list[str], devices: Any = None, engine: Callable[..., Duplex] = Duplex) -> int:
-    """The process: messages in on the socket, messages out on it, until it closes. ``devices`` and ``engine``:
-    for tests."""
+def main(argv: list[str], devices: Any = None, engine: Callable[..., Duplex] = Duplex,
+         listener: Callable[..., Listening] = Listening) -> int:
+    """The process: messages in on the socket, messages out on it, until it closes. ``devices``, ``engine`` and
+    ``listener``: for tests."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C is for LittleBot; the socket then closes
     sock = socket.socket(fileno=int(argv[1]))
     lock = threading.Lock()
@@ -298,7 +296,7 @@ def main(argv: list[str], devices: Any = None, engine: Callable[..., Duplex] = D
 
         devices = RawDevices()
         atexit.register(devices.close)
-    host = Host(send, devices, engine)
+    host = Host(send, devices, engine, listener)
     while True:
         try:
             data = sock.recv(_MAX)
@@ -323,7 +321,8 @@ class DuplexProcess:
     def __init__(self, *, on_piece: Callable[[Piece], None], on_event: Callable[[str, dict[str, Any]], None],
                  settings: DuplexSettings | None = None, delay: int | None = None, drift: float = 0.0,
                  usual_level: float | None = None, command: list[str] | None = None) -> None:
-        self.on_piece, self.on_event = on_piece, on_event
+        self.on_piece, self.on_event = on_piece, on_event  # for the next conversation
+        self._pieces_to, self._events = on_piece, on_event  # of whoever has it open
         self.settings = settings or DuplexSettings(TalkOverSettings())
         self.delay, self.drift, self.usual_level = delay, drift, usual_level
         self.names = ""  # of the devices these were measured with
@@ -395,19 +394,23 @@ class DuplexProcess:
     def open(self, mic: Any, speaker: Any, user: Any = None) -> None:
         """Open the devices (``audio.microphone.device`` and ``audio.speaker.device``) for a conversation. Blocks;
         raises AudioDeviceError when they can't be opened."""
-        self._begin(user, "open", mic=mic, speaker=speaker, settings=asdict(self.settings), delay=self.delay,
-                    drift=self.drift, usual_level=self.usual_level, names=self.names, volume=self._volume,
-                    mic_gain=self._mic_gain)
+        self._begin(user, "open", self.on_piece, self.on_event, mic=mic, speaker=speaker,
+                    settings=asdict(self.settings), delay=self.delay, drift=self.drift, usual_level=self.usual_level,
+                    names=self.names, volume=self._volume, mic_gain=self._mic_gain)
 
-    def listen(self, mic: Any, speaker: Any, user: Any = None, *, delay: int | None = None, drift: float = 0.0,
+    def listen(self, mic: Any, speaker: Any, user: Any, *, on_piece: Callable[[Piece], None],
+               on_event: Callable[[str, dict[str, Any]], None], delay: int | None = None, drift: float = 0.0,
                names: str = "") -> None:
         """Listen to the microphone without what the speaker plays (littlebot/audio/listening.py). As ``open``;
-        ``delay`` and ``drift`` measured by an earlier ``listen`` with the devices ``names``."""
-        self._begin(user, "listen", mic=mic, speaker=speaker, delay=delay, drift=drift, names=names,
-                    mic_gain=self._mic_gain)
+        ``delay`` and ``drift``: measured by an earlier ``listen`` with the devices ``names`` (:attr:`listened`)."""
+        self._begin(user, "listen", on_piece, on_event, mic=mic, speaker=speaker, delay=delay, drift=drift,
+                    names=names)
 
-    def _begin(self, user: Any, how: str, **args: Any) -> None:
+    def _begin(self, user: Any, how: str, on_piece: Callable[[Piece], None],
+               on_event: Callable[[str, dict[str, Any]], None], **args: Any) -> None:
         with self._asking:
+            if self.is_open and user is not self.user:
+                self._events("taken", {})
             self.is_open = False
             self.start()
             self.user = user
@@ -417,13 +420,12 @@ class DuplexProcess:
             if answer.get("what") != "opened":
                 raise AudioDeviceError(str(answer.get("error") or "the sound process didn't answer"))
             self.info = answer
-            self.mode = how
             if how == "open":
                 self.names = str(answer.get("names") or "")
             self._waiting = -1.0
+            self._pieces_to, self._events = on_piece, on_event
             self.is_open = True
 
-    mode = ""  # "open" or "listen"
     listened: dict[str, Any] = {}  # what the last listen() measured: "delay", "drift", "names"
 
     def close(self, user: Any = None) -> None:
@@ -558,7 +560,7 @@ class DuplexProcess:
         if sock is self._sock and self.is_open:
             self.is_open = False
             log.warning("the sound process ended by itself")
-            self.on_event("gone", {})
+            self._events("gone", {})
 
     def _got(self, data: bytes) -> None:
         kind = data[:1]
@@ -569,14 +571,14 @@ class DuplexProcess:
             self.level, self.mic_at, self.speaker_at = r.level, r.mic_at or None, r.speaker_at or None
             self._waiting, self._waiting_at = r.waiting, time.monotonic()
             self.mouths.extend(r.mouths)
-            self.on_piece(r.piece)
+            self._pieces_to(r.piece)
         elif kind == b"E":
             n = struct.unpack_from("<I", data, 1)[0]
             msg = json.loads(data[5:5 + n])
             info = msg["info"]
             if len(data) > 5 + n:
                 info["samples"] = _floats(data[5 + n:])
-            self.on_event(msg["what"], info)
+            self._events(msg["what"], info)
         elif kind == b"J":
             msg = json.loads(data[1:])
             what = msg.get("what")
@@ -611,12 +613,15 @@ class DuplexHere(Duplex):
         self.names = ""
         self.info: dict[str, Any] = {}
 
-    def open(self, mic: Any, speaker: Any) -> None:
+    def open(self, mic: Any, speaker: Any, user: Any = None) -> None:
         find = self._devices.find if self._devices is not None else _find
         mic_dev, speaker_dev = find(mic, speaker)
         super().open(mic_dev, speaker_dev)
         self.names = f"{mic_dev['name']} / {speaker_dev['name']}"
         self.info = {"mic": mic_dev["name"], "speaker": speaker_dev["name"], "names": self.names}
+
+    def close(self, user: Any = None) -> None:
+        super().close()
 
     def quit(self) -> None:
         self.close()

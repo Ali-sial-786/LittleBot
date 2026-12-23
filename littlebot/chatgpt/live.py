@@ -255,7 +255,7 @@ VOICE_FACE_CUES: tuple[tuple[re.Pattern[str], str | None], ...] = (
 )
 MAX_SEEN_TYPES = 40
 POLL_S = 0.05
-EARS_MEMORY = "live.ears"  # setting: what LittleBot's ears measured about its microphone and speaker (EarsMemory)
+EARS_MEMORY = "audio.ears_calls"  # setting: what LittleBot's ears measured about its devices (EarsMemory)
 GOODBYE_QUIET_S = 0.8
 GOODBYE_MAX_S = 10.0
 FIRST_WORDS_MIN_S = 30.0
@@ -567,7 +567,7 @@ class LiveVoiceService(Service):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subs: list[Subscription] = []
         self.last_call: dict[str, Any] | None = None
-        self._sound: Any = None  # the sound process (littlebot/audio/duplex_process.py), kept between calls
+        self._sound: Any = None  # a sound process of our own, when the audio service has none to share
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -661,21 +661,30 @@ class LiveVoiceService(Service):
             "mic": a.microphone.device, "speaker": a.speaker.device, "volume": volume, "mic_gain": gain,
             "half_duplex": self.cfg.live_half_duplex, "echo_tail_s": self.cfg.live_echo_tail_ms / 1000,
             "voice_level": self.cfg.live_voice_level, "barge_in": BargeInSettings.from_config(self.cfg)}
-        if self.cfg.live_ears == "off":
+        if a.ears == "off":
             return LiveAudio(**kw)
         try:
-            from littlebot.audio.duplex_process import DuplexProcess  # noqa: PLC0415
             from littlebot.chatgpt.full_duplex import EarsMemory, FullDuplexAudio  # noqa: PLC0415
 
-            if self._sound is None:
-                self._sound = DuplexProcess(on_piece=lambda p: None, on_event=lambda what, info: None)
             memory = EarsMemory.from_dict(self.ctx.settings.get(EARS_MEMORY))
-            audio = FullDuplexAudio(self._sound, memory=memory, remember=self._remember_ears, **kw)
+            audio = FullDuplexAudio(self._sound_process(), memory=memory, remember=self._remember_ears, **kw)
             audio.fallback = lambda: LiveAudio(**kw)
             return audio
         except Exception:  # noqa: BLE001 - the way it was before still works
             log.warning("live voice: LittleBot's own ears can't be used; the way it was before is", exc_info=True)
             return LiveAudio(**kw)
+
+    def _sound_process(self) -> Any:
+        """The process with the ears and the voice: the one the wake word listens with, else one of our own."""
+        shared = getattr(self.ctx.audio, "sound_process", None)
+        sound = shared() if callable(shared) else None
+        if sound is not None:
+            return sound
+        if self._sound is None:
+            from littlebot.audio.duplex_process import DuplexProcess  # noqa: PLC0415
+
+            self._sound = DuplexProcess(on_piece=lambda p: None, on_event=lambda what, info: None)
+        return self._sound
 
     def _remember_ears(self, memory: Any) -> None:
         self.ctx.settings.set(EARS_MEMORY, memory.as_dict())

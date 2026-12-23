@@ -164,3 +164,24 @@ async def test_closing_a_timer_card_from_the_chat_keeps_its_timer(svc, sctx, clo
     spec = next(s for s in RobotToolbox(sctx, mode="live").specs() if s["name"] == "change_card")
     assert spec["description"].endswith("none on the screen; running off it: timer (Timer: 1:30 left), actions: "
                                          "add, new, pause, resume, cancel.")
+
+
+async def test_stop_puts_only_the_ringing_timer_away(svc, sctx, clock):
+    """ "Stop!" heard while a timer chimes (littlebot/audio/wakeword.py): that one is done, the others run on."""
+    assert (await svc.show({"card": "timer", "seconds": 60}))["ok"]
+    timer = svc.current
+    assert timer.command("new", {"seconds": 300, "label": "pasta"})
+    assert not svc.ringing and svc.hush() is False
+    run(svc, clock, 60.5)
+    assert svc.ringing and len(timer.timers) == 2
+    assert svc.hush() is True
+    assert not svc.ringing and timer.describe() == "Pasta timer: 4:00 left" and svc.current is timer
+
+
+async def test_stop_reaches_a_timer_ringing_behind_a_video(svc, sctx, clock):
+    assert (await svc.show({"card": "timer", "seconds": 60}))["ok"]
+    timer = svc.current
+    sctx.state.transition(RobotState.PLAYING_MEDIA, "video", force=True)
+    run(svc, clock, 60.5)
+    assert svc.current is None and svc.behind == [timer] and svc.ringing
+    assert svc.hush() is True and svc.behind == [] and not svc.ringing

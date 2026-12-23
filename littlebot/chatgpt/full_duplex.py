@@ -101,7 +101,7 @@ class FullDuplexAudio(la.LiveAudio):
         while True:
             tries += 1
             try:
-                e.open(self.mic_spec, self.speaker_spec)
+                e.open(self.mic_spec, self.speaker_spec, self)
                 break
             except AudioDeviceError as err:  # busy for a moment, or still coming back after a reset
                 if time.monotonic() + la.OPEN_RETRY_STEP_S > deadline:
@@ -133,7 +133,7 @@ class FullDuplexAudio(la.LiveAudio):
     def _close_streams(self) -> None:
         e = self.engine
         try:
-            e.close()
+            e.close(self)
         except Exception:  # noqa: BLE001 - it is closed either way
             log.debug("closing the sound failed", exc_info=True)
         self._keep(e)

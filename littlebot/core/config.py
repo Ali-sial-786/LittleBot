@@ -171,7 +171,11 @@ class AudioConfig(_Section):
     speaker: SpeakerConfig = Field(default_factory=SpeakerConfig)
     tts: TTSConfig = Field(default_factory=TTSConfig)
     stt: STTConfig = Field(default_factory=STTConfig)
-    half_duplex: bool = True  # never listen while speaking (echo prevention)
+    half_duplex: bool = True  # never listen while speaking (echo prevention), except through LittleBot's own ears
+    # LittleBot's own ears (docs/EARS.md): they take what the speaker plays out of the microphone, so people are
+    # heard while LittleBot talks, sings or shows a video. auto: in conversations and for the wake word; calls: only
+    # in conversations; off: the microphone is shut while LittleBot makes a sound (or as echo_cancel says).
+    ears: Literal["auto", "calls", "off"] = "auto"
     # PipeWire's echo-cancelled microphone + speaker (scripts/setup_echo_cancel.sh): auto = use them when both
     # exist (with device: null), on = the same but warn when they're missing, off = always the USB devices.
     echo_cancel: Literal["auto", "on", "off"] = "auto"
@@ -215,14 +219,20 @@ class WakeConfig(_Section):
     distractors: bool = True  # also offer common words to the recogniser: far fewer false triggers
     cooldown_seconds: float = Field(default=4.0, ge=0.0)  # no new trigger this soon after the last one
     sound: str = "listen"  # earcon played when a phrase is heard
-    # --- while a video plays: its sound reaches the microphone too (no echo cancellation) ---
+    # "stop", "be quiet" ... said on their own end LittleBot's song, story or ringing timer, without the wake word;
+    # a video needs its name ("stop the video", "LittleBot, stop": it is paused). They are heard while LittleBot
+    # plays something, so only with its own ears (audio.ears: auto).
+    stop_commands: bool = True
+    # --- while a video plays ---
     # The phrase pauses the video (position kept), the face comes back and live voice starts; see
     # docs/YOUTUBE_ON_PI.md section 10 for the measurements behind these defaults.
     during_videos: bool = True  # False: not listening while a video plays
-    # Only these count while a video plays ([] = all of ``phrases``): "hey bot" alone is what videos say
+    # Only these count while a video (or anything else) plays ([] = all of ``phrases``): "hey bot" is what videos say
     # by mistake most ("hey, but...", "hey buddy"); measured: about 4x fewer false triggers.
     video_phrases: list[str] = Field(default_factory=lambda: ["hey little bot", "hey lil bot"])
-    video_min_confidence: float = Field(default=0.7, ge=0.0, le=1.0)  # stricter than min_confidence
+    # Stricter than min_confidence, because the video's sound reaches the microphone too; not used with LittleBot's
+    # own ears (audio.ears: auto), which take it out.
+    video_min_confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     # Turn the video down after a "hey ..." so the rest of the phrase is heard over loud videos. Off by
     # default: videos say "hey" often, and every one dips the sound for video_duck_seconds.
     video_duck: bool = False
@@ -308,10 +318,9 @@ class ChatGPTConfig(_Section):
     live_session_minutes: float = 10.0  # hard limit per conversation
     live_idle_hangup_seconds: float = 90.0  # hang up after this long with nobody talking
     live_connect_timeout_seconds: float = 20.0
-    # LittleBot's own ears (docs/EARS.md): it hears people while it talks, however loud it is, and they can stop it
-    # at any time. auto: on; off: the microphone is shut while it talks, unless PipeWire's echo canceller is set up
-    # (live_half_duplex ... live_barge_in_* below then decide).
-    live_ears: Literal["auto", "off"] = "auto"
+    # The next settings, live_half_duplex to live_barge_in_*, are how a conversation works without LittleBot's own
+    # ears (audio.ears); with them only live_barge_in: off, live_barge_in_max_pitch_hz, live_barge_in_false_alarm_ms
+    # and live_half_duplex: false still mean something.
     # Don't send the microphone while LittleBot's voice plays (and for live_echo_tail_ms after), or the model
     # hears itself. With echo cancelling a grown-up can still talk over it (live_barge_in, below).
     live_half_duplex: bool = True

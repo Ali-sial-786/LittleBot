@@ -45,6 +45,7 @@ class EchoCanceller:
     YOUNG = 100  # active blocks (1 s) in which the filter is kept open to learn
     FIRST_GUESS = 0.33  # how strong the echo may be to begin with, going by the two levels
     ALWAYS = 0.02  # and how much of that doubt always stays, so an echo that was away can come back
+    QUIET_AFTER = 40  # blocks after the last sound from the speaker, only the room is left
     TOO_LOUD = 1.5  # a predicted echo with this times the microphone's whole power cannot be right
 
     def __init__(self, parts: int = PARTS) -> None:
@@ -55,6 +56,8 @@ class EchoCanceller:
         self._X2 = np.zeros((self.parts, BINS), dtype=np.float32)
         self._decay = np.exp(-0.08 * np.arange(self.parts, dtype=np.float32))[:, None]
         self.corrections = 0  # times the prediction was turned down at once
+        self._quiet = 0.0  # the room by itself (mean square); 0: not known yet
+        self._since_played = 0  # blocks
         self.reset()
 
     def reset(self) -> None:
@@ -63,7 +66,6 @@ class EchoCanceller:
         self.P = np.zeros((self.parts, BINS), dtype=np.float32)
         self._noise: np.ndarray | None = None
         self._ref_level = self._mic_level = 0.0
-        self._quiet: float | None = None
         self._echo_power = self._mic_power = 0.0
         self.age = 0  # blocks with something playing since the last reset
 
@@ -79,13 +81,21 @@ class EchoCanceller:
         X2[0] = _power(X[0])
         echo = self._predict()
         level = float(np.dot(mic, mic)) / HOP
-        if self._quiet is None:
-            self._quiet = level
-        self._quiet = 0.7 * self._quiet + 0.3 * level if level < self._quiet else self._quiet * 1.003 + _EPS
-        if float(np.dot(ref, ref)) / HOP >= SILENT:
+        playing = float(np.dot(ref, ref)) / HOP >= SILENT
+        self._since_played = 0 if playing else self._since_played + 1
+        self._listen_to_the_room(level)
+        if playing:
             echo = self._not_too_loud(echo, level)
             self._learn(mic - echo, level)
         return echo
+
+    def _listen_to_the_room(self, level: float) -> None:
+        """How loud the microphone is without any echo: only what it hears while nothing plays can tell (rain or a
+        fan played by the speaker is as steady as a room's own noise)."""
+        if level < self._quiet:
+            self._quiet += 0.3 * (level - self._quiet)
+        elif self._since_played > self.QUIET_AFTER:
+            self._quiet = min(level, self._quiet * 1.003 + _EPS) if self._quiet else level
 
     def _predict(self) -> np.ndarray:
         return _irfft(np.einsum("pk,pk->k", self.W, self._X), WIN)[HOP:].astype(np.float32)
@@ -115,7 +125,7 @@ class EchoCanceller:
         self.age += 1
         a = max(0.01, 1.0 / self.age)
         self._ref_level += a * (float(X2.mean()) - self._ref_level)
-        self._mic_level += a * (max(0.0, level - 2.0 * (self._quiet or 0.0)) * HOP - self._mic_level)
+        self._mic_level += a * (max(0.0, level - 2.0 * self._quiet) * HOP - self._mic_level)
         possible = self._mic_level / max(self._ref_level, _EPS) * self._decay
         if self.age <= self.YOUNG:
             np.maximum(P, self.FIRST_GUESS * possible, out=P)

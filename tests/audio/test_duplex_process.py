@@ -127,3 +127,58 @@ def test_the_voice_about_to_run_out_is_known(process):
     wait_for(lambda: process._waiting >= 0.0)
     assert not process.low
     wait_for(lambda: process.low, 2.0)
+
+
+# ------------------------------------------------------------------ between conversations
+class Listener:
+    def __init__(self) -> None:
+        self.pieces: list[Piece] = []
+        self.events: list[str] = []
+
+    def listen(self, process: DuplexProcess, **known: Any) -> None:
+        process.listen(None, None, self, on_piece=self.pieces.append,
+                       on_event=lambda what, info: self.events.append(what), **known)
+
+
+@needs_unix
+def test_between_conversations_it_listens_without_what_another_program_plays(process):
+    wake = Listener()
+    wake.listen(process)
+    assert process.is_open and process.info["mic"] == "pretend microphone"
+    wait_for(lambda: len(wake.pieces) > 150)
+    last = wake.pieces[100:]
+    assert all(p.voice_on for p in last) and process.pieces == []  # it is this listener's, not the conversation's
+    heard = np.sqrt(np.mean([p.level**2 for p in last]))
+    left = np.sqrt(np.mean(np.concatenate([p.room for p in last]).astype(np.float64)**2)) / 32768.0
+    assert heard > 0.01 and left < heard / 5
+    process.close(wake)
+    known = process.listened
+    assert known["delay"] is not None and known["names"] == "pretend microphone / pretend speaker"
+    assert process.delay is None  # a conversation hears its own voice another way: measured by itself
+    wake.listen(process, **known)
+    assert process.is_open
+
+
+@needs_unix
+def test_a_conversation_takes_the_microphone_and_gives_it_back(process):
+    wake, call = Listener(), object()
+    wake.listen(process)
+    pid = process._process.pid
+    process.open(None, None, call)
+    assert wake.events == ["taken"] and process.is_open and process._process.pid == pid
+    process.close(wake)  # it isn't the listener's any more
+    assert process.is_open
+    before, there = len(process.pieces), len(wake.pieces)
+    wait_for(lambda: len(process.pieces) > before + 5)
+    assert len(wake.pieces) == there
+    process.close(call)
+    assert not process.is_open
+    wake.listen(process)
+    wait_for(lambda: len(wake.pieces) > there + 5)
+
+
+@needs_unix
+def test_nothing_to_listen_in_on_is_an_error(process):
+    with pytest.raises(AudioDeviceError, match="no microphone found"):
+        process.listen("missing", None, object(), on_piece=lambda p: None, on_event=lambda what, info: None)
+    assert not process.is_open and process.running

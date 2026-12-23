@@ -1,0 +1,233 @@
+"""The wake word and "stop" while LittleBot plays something, heard through its own ears (audio.ears: auto): the real
+AudioService and wake word service, a fake recogniser and a microphone that knows what littlebot/audio/ears_input.py
+would (does the speaker play something, is somebody in the room talking)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "media"))
+from test_wakeword import ExclusiveMic, _listening, _sounds, rig, until  # noqa: E402,F401
+from test_wakeword_video import _video  # noqa: E402
+
+from littlebot.audio.devices import MockOutput  # noqa: E402
+from littlebot.core.state import RobotState  # noqa: E402
+
+SONG = [("C4", 1.0), ("E4", 1.0), ("G4", 1.0), ("C5", 1.0)] * 10  # 40 beats
+
+
+class HearingMic(ExclusiveMic):
+    """The microphone without what the speaker plays."""
+
+    own_ears = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.playing = False  # the speaker plays something
+        self.talk_s = 0.0  # somebody in the room was talking for this long lately
+        self.talking = False  # ...and still is
+
+    def talked(self, seconds: float) -> float:
+        return self.talk_s if seconds > 1.0 else seconds * self.talking
+
+    def through(self, since: float) -> bool:
+        return True
+
+
+@pytest.fixture
+async def erig(rig):
+    """The rig with LittleBot's own ears and a speaker that takes as long as a real one."""
+    async def _make(**kw: Any) -> Any:
+        return await rig(mic=HearingMic(), out=MockOutput(time_scale=1.0), **kw)
+    return _make
+
+
+async def _singing(r: Any) -> None:
+    await r.audio.play_melody(SONG, tempo_bpm=60, wait=False)
+    await until(lambda: r.audio.making_sound, what="the song")
+    r.mic.playing = True
+
+
+async def _stays(what: Any, seconds: float = 0.4) -> None:
+    for _ in range(round(seconds / 0.02)):
+        assert what()
+        await asyncio.sleep(0.02)
+
+
+class Activity:
+    """Enough of the activity engine: a story that runs until it is stopped."""
+
+    def __init__(self) -> None:
+        self.running = True
+        self.stopped: list[str] = []
+
+    def status(self) -> dict[str, Any]:
+        return {"running": self.running}
+
+    async def stop(self, reason: str = "stopped") -> None:
+        self.running = False
+        self.stopped.append(reason)
+
+
+# ------------------------------------------------------------------ "Hey LittleBot"
+async def test_its_name_is_heard_while_it_sings_and_ends_the_song(erig, caplog):
+    caplog.set_level(logging.INFO, logger="littlebot.wake")
+    r = await erig()
+    r.ctx.activities = Activity()
+    await _listening(r)
+    assert "wake word: heard also while LittleBot plays something" in caplog.text
+    await _singing(r)
+    r.mic.talk_s = 0.8
+    fed = r.rec.fed
+    await until(lambda: r.rec.fed > fed, what="listening while it sings")  # (without the ears it is deaf then)
+    r.rec.say("hey little bot", conf=0.5)
+    await until(lambda: r.live.calls, what="live voice started")
+    assert r.ctx.activities.stopped == ["called"]
+    assert not r.audio.making_sound  # the song doesn't go on under the call
+    assert _sounds(r.out)[-1] == "sound:listen"  # heard over a quiet speaker
+    assert r.live.carries[0] is not None
+
+
+async def test_a_song_that_says_its_name_does_not_call_it(erig, caplog):
+    caplog.set_level(logging.INFO, logger="littlebot.wake")
+    r = await erig()
+    await _listening(r)
+    await _singing(r)
+    r.rec.say("hey little bot")  # nobody in the room is talking: it is the song
+    await until(lambda: r.wake.video_ignored == 1, what="ignored")
+    r.mic.talk_s = 0.8
+    r.rec.say("hey bot")  # and while something plays, only the long phrases count
+    await until(lambda: r.wake.video_ignored == 2, what="ignored")
+    await _stays(lambda: not r.live.calls)
+    assert "'hey little bot' ignored while something plays (nobody in the room was talking)" in caplog.text
+    assert "'hey bot' ignored while something plays (only 'hey little bot' / 'hey lil bot' counts then)" in caplog.text
+    assert r.audio.making_sound
+    r.audio.stop_output()
+
+
+async def test_when_nothing_plays_the_usual_rules_apply(erig):
+    r = await erig()
+    await _listening(r)
+    r.rec.say("hey bot")
+    await until(lambda: r.live.calls, what="live voice started")
+
+
+async def test_a_question_asked_during_a_video_goes_into_the_call(erig):
+    r = await erig()
+    media = await _video(r)
+    await _listening(r)
+    st = r.wake.status()
+    assert st["through_sound"] is True and st["stop_commands"] is True
+    assert st["detail"].endswith(", also while it plays something.")
+    r.mic.playing, r.mic.talk_s = True, 2.0
+    r.rec.say("hey little bot what is the weather", wake_ended_ago=1.0)
+    await until(lambda: r.live.calls, what="live voice started")
+    assert media.status()["held"]["reason"] == "wake word"
+    assert r.live.carries[0] is not None and r.live.carries[0].kept_talking
+    await media.close()
+
+
+# ------------------------------------------------------------------ "Stop"
+async def test_stop_ends_its_story_without_a_call(erig, caplog):
+    caplog.set_level(logging.INFO, logger="littlebot.wake")
+    r = await erig()
+    r.ctx.activities = Activity()
+    await _listening(r)
+    await _singing(r)
+    r.mic.talk_s, r.mic.talking = 0.3, True
+    r.rec.partial_text = "stop"
+    await _stays(lambda: r.audio.making_sound, 0.3)  # they may go on: "stop hitting your brother"
+    r.mic.talking = False
+    await until(lambda: not r.audio.making_sound, what="silence")
+    await until(lambda: r.ctx.activities.stopped == ["asked to stop"], what="the story ended")
+    r.rec.partial_text = ""
+    assert r.live.calls == [] and r.wake.status()["stops"] == 1
+    assert r.wake.status()["last_stop"]["said"] == "stop" and r.wake.status()["last_stop"]["what"] == "sound"
+    assert "wake word: heard 'stop': stopping what LittleBot was saying" in caplog.text
+    await _stays(lambda: r.wake.status()["listening"], 0.2)  # and it goes on listening
+
+
+@pytest.mark.parametrize(("said", "talk_s"), [("stop hitting", 0.5), ("don't stop", 0.5), ("stop", 0.0)])
+async def test_what_is_not_meant_for_it_stops_nothing(erig, said, talk_s):
+    """Said to somebody else, or by the song itself (nobody in the room talks)."""
+    r = await erig()
+    await _listening(r)
+    await _singing(r)
+    r.mic.talk_s = talk_s
+    r.rec.partial_text = said
+    r.rec.say(said)
+    await _stays(lambda: r.audio.making_sound and not r.live.calls)
+    r.audio.stop_output()
+
+
+async def test_stop_with_nothing_to_stop_does_nothing(erig):
+    r = await erig()
+    await _listening(r)
+    r.mic.talk_s = 0.5
+    r.rec.say("stop")
+    await _stays(lambda: r.wake.status()["stops"] == 0 and not r.live.calls)
+
+
+async def test_a_video_is_stopped_by_name_only(erig):
+    r = await erig()
+    media = await _video(r)
+    await _listening(r)
+    r.mic.playing, r.mic.talk_s = True, 0.5
+    r.rec.say("stop it")  # said to somebody in the room
+    await _stays(lambda: r.ctx.state.state == RobotState.PLAYING_MEDIA)
+    r.rec.say("stop the video please")
+    await until(lambda: media.status()["held"], what="the video paused")
+    assert media.status()["held"]["reason"] == "asked to stop" and r.live.calls == []
+    assert r.ctx.state.state == RobotState.IDLE  # the face is back
+    await media.close()
+
+
+async def test_a_ringing_timer_is_put_away_even_while_a_video_plays(erig):
+    r = await erig()
+    media = await _video(r)
+    hushed: list[bool] = []
+
+    class Screens:
+        ringing = True
+
+        def hush(self) -> bool:
+            self.ringing = False
+            hushed.append(True)
+            return True
+
+    r.ctx.screens = Screens()
+    await _listening(r)
+    r.mic.playing, r.mic.talk_s = True, 0.5
+    r.rec.say("okay stop")
+    await until(lambda: hushed, what="the timer put away")
+    await _stays(lambda: r.ctx.state.state == RobotState.PLAYING_MEDIA, 0.2)
+    await media.close()
+
+
+async def test_stop_the_game(erig):
+    r = await erig()
+    stopped: list[str] = []
+    r.ctx.games = SimpleNamespace(active=True, stop=stopped.append)
+    await _listening(r)
+    r.mic.talk_s = 0.5
+    r.rec.say("stop the game")
+    await until(lambda: stopped, what="the game stopped")
+    assert stopped == ["asked to stop"]
+
+
+async def test_stop_commands_can_be_switched_off(erig):
+    r = await erig(wake={"stop_commands": False})
+    await _listening(r)
+    await _singing(r)
+    r.mic.talk_s = 0.5
+    r.rec.say("stop")
+    await _stays(lambda: r.audio.making_sound)
+    assert r.wake.status()["stop_commands"] is False
+    r.audio.stop_output()

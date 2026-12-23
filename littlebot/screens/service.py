@@ -419,6 +419,16 @@ class ScreenService(Service):
         """The cards running off the screen (timers behind another card, a video or a game), oldest first."""
         return [b.card for b in self._behind]
 
+    @property
+    def ringing(self) -> bool:
+        """A timer is ringing (its chimes, "Done!" on the screen)."""
+        return any(getattr(c, "ringing", False) for c in (self.current, *self.behind))
+
+    def hush(self) -> bool:
+        """Put a ringing timer away ("stop!"); the others run on. False: none is ringing."""
+        ringing = [c for c in (self.current, *self.behind) if getattr(c, "ringing", False)]
+        return any([self.command("hush", card=c) for c in ringing])
+
     def timers_now(self) -> str:
         """Every timer LittleBot has, on the screen or behind it: "Pasta timer: 7:59 left (on the screen)";
         "" when there are none."""

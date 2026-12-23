@@ -218,6 +218,15 @@ def is_echo_cancel_device(d: dict[str, Any] | str | None, kind: str | None = Non
     return any(name == n or name.startswith((n + " ", n + ":")) for n in names)
 
 
+def plays_through_pipewire(out: Any) -> bool:
+    """Whether what ``out`` (an OutputBackend) plays goes through PipeWire, where LittleBot's own ears can listen in
+    (littlebot/audio/listening.py), not straight to a sound card (``hw:``), which would also keep PipeWire off it."""
+    if not isinstance(out, SoundDeviceOutput):
+        return False
+    name = str(out.device_name or "").strip().lower()
+    return is_echo_cancel_device(name, "output") or name in ("default", "pipewire", "pulse")
+
+
 def echo_cancel_devices(devs: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """PipeWire's echo-cancelled ``(microphone, speaker)``, or None unless *both* are listed.
 

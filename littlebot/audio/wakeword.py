@@ -22,15 +22,29 @@ Sharing the microphone
     else needs it. Before ``listen()``, the microphone test, ``suspend()`` (live voice) and its
     own ``stop()`` the AudioService calls ``release_mic()``, which returns once this listener
     has closed the stream; ``mic_free()`` hands it back. The listener also pauses while live
-    voice is on, while the privacy microphone switch or the ``wake.enabled`` setting is off; while
-    LittleBot itself makes sound (half-duplex) the audio is discarded.
+    voice is on, while the privacy microphone switch or the ``wake.enabled`` setting is off.
 
-While a video plays
-    It keeps listening (``wake.during_videos``), but the video's own sound reaches the microphone
-    too (there is no echo cancellation), so stricter rules apply: only ``wake.video_phrases``
-    count ("hey little bot"), each word needs ``wake.video_min_confidence``, and with
-    ``wake.video_duck`` the video is turned down for a moment after a "hey ...". What was heard
-    but didn't count is logged ("ignored while a video plays"), to check on the robot.
+While something plays: LittleBot's own ears
+    With ``audio.ears: auto`` the microphone comes without whatever the speaker plays
+    (littlebot/audio/ears_input.py), so LittleBot is called while it sings, tells a story or shows a
+    video as when it is quiet. Two things stay stricter while the speaker plays something: only
+    ``wake.video_phrases`` count, and only when the ears heard somebody in the room talking (a song
+    may say "hey little bot" itself). A song or story ends when LittleBot is called; a video is paused
+    (below). In a simulated living room with a video or music playing, "hey little bot" was heard 52 of
+    64 times when it was at least as loud as that sound, as often as in a quiet room; with PipeWire's
+    echo canceller 3 of 64 times.
+    "Stop" works then too (``wake.stop_commands``): "stop", "be quiet" ... said on their own end what
+    LittleBot sings or says and a ringing timer, "stop the video" / "LittleBot, stop" pause a video
+    (littlebot/audio/stop_commands.py). No call is started for that, nothing leaves the robot.
+    Without the ears (no PipeWire, ``audio.ears: calls`` or ``off``) the microphone hears the speaker:
+    what it hears while LittleBot itself makes a sound is discarded (half-duplex), and
+
+While a video plays without the ears
+    it keeps listening (``wake.during_videos``), but the video's own sound reaches the microphone
+    too, so stricter rules apply: only ``wake.video_phrases`` count ("hey little bot"), each word
+    needs ``wake.video_min_confidence``, and with ``wake.video_duck`` the video is turned down for a
+    moment after a "hey ...". What was heard but didn't count is logged ("ignored while a video
+    plays"), to check on the robot.
 
 When a wake phrase is heard
     During a video, the video is paused first (``ctx.media.hold``: its position is kept, the player
@@ -52,8 +66,8 @@ Carrying what was said into the call ("Hey LittleBot, what's the weather today?"
     and catches up with real time by shortening the pauses (littlebot/chatgpt/live_audio.py,
     ``CarryFeed``). If the recogniser heard more words after the wake phrase, they are talking:
     no earcon, live voice starts at once. In memory only (littlebot/audio/carry.py); dropped if
-    live voice can't start, doesn't connect, or when the call ends. Not during a video: the
-    video's own sound reaches the microphone too, so nothing is carried then.
+    live voice can't start, doesn't connect, or when the call ends. During a video only with
+    LittleBot's own ears: without them the video's sound would be sent as their words.
 """
 
 from __future__ import annotations
@@ -75,6 +89,8 @@ from littlebot.audio import dsp
 from littlebot.audio.carry import QUIET_RATIO, PreRoll, SpeechCarry
 from littlebot.audio.devices import SoundDeviceInput
 from littlebot.audio.errors import AudioDeviceError
+from littlebot.audio.stop_commands import PHRASES as STOP_PHRASES
+from littlebot.audio.stop_commands import SaidStop, StopCommand, stop_command
 from littlebot.audio.stt.vosk import load_model, model_present, resolve_model_path, vosk_installed
 from littlebot.core.events import Event, Subscription, Topics
 from littlebot.core.paths import PROJECT_ROOT
@@ -118,6 +134,13 @@ CARRY_WAIT_SECONDS = 5.0  # after the wake phrase: keep what they say this long 
 # (in a noisy room there may be none: that is what the wait can cost).
 HANDOVER_QUIET_SECONDS = 0.1
 HANDOVER_WAIT_SECONDS = 0.4  # well within RELEASE_TIMEOUT
+# With LittleBot's own ears (audio.ears), while the speaker plays something:
+PLAYING_KEEP_SECONDS = 1.5  # words decided this soon after the last sound were said while it played
+HEARD_BACK_SECONDS = 4.0  # looking this far back for somebody talking (the recogniser may be a bit behind)
+WAKE_TALK_SECONDS = 0.25  # a wake phrase counts when somebody in the room talked for this long...
+STOP_TALK_SECONDS = 0.1  # ...and "stop" for this long
+STOP_QUIET_SECONDS = 0.24  # "stop" was all they said: nobody has been talking for this long
+STOP_AGAIN_SECONDS = 1.0  # after a "stop" that worked, the next one counts this much later
 
 # Pauses after which the model is unloaded (they usually last long; ~130 MB back for a video).
 _LONG_PAUSES = {"disabled", "microphone_off", "video", "stopped"}
@@ -158,6 +181,9 @@ PAUSE_TEXT: dict[str, str] = {
 }
 
 
+_STOPPED = {"timer": "the timer", "video": "the video", "sound": "what LittleBot was saying", "game": "the game"}
+
+
 class KeywordRecognizer(Protocol):
     """Streaming recogniser: 16-bit mono PCM in, a final result dict when an utterance ended."""
 
@@ -168,7 +194,7 @@ class KeywordRecognizer(Protocol):
 
     def reset(self) -> None: ...
 
-    # Optional: ``partial() -> str``, the words of the utterance so far (for ``wake.video_duck``).
+    # Optional: ``partial() -> str``, the words of the utterance so far (``wake.video_duck``, ``stop_commands``).
 
 
 def normalise_phrase(text: str) -> str:
@@ -180,9 +206,10 @@ def normalise_phrase(text: str) -> str:
     return " ".join(words)
 
 
-def build_grammar(phrases: Sequence[str], *, known: Callable[[str], bool] | None = None,
-                  distractors: bool = True) -> tuple[list[str], list[tuple[str, tuple[str, ...]]], list[str]]:
-    """(Vosk grammar, usable phrases as (phrase, words), dropped phrases with unknown words)."""
+def build_grammar(phrases: Sequence[str], *, known: Callable[[str], bool] | None = None, distractors: bool = True,
+                  also: Sequence[str] = ()) -> tuple[list[str], list[tuple[str, tuple[str, ...]]], list[str]]:
+    """(Vosk grammar, usable phrases as (phrase, words), dropped phrases with unknown words). ``also``: more
+    phrases to recognise that aren't wake phrases."""
     usable: list[tuple[str, tuple[str, ...]]] = []
     dropped: list[str] = []
     for phrase in dict.fromkeys(normalise_phrase(p) for p in phrases):
@@ -193,7 +220,8 @@ def build_grammar(phrases: Sequence[str], *, known: Callable[[str], bool] | None
             dropped.append(phrase)
             continue
         usable.append((phrase, words))
-    extra = [w for w in DISTRACTOR_WORDS if known is None or known(w)] if distractors else []
+    extra = [p for p in also if known is None or all(known(w) for w in p.split())]
+    extra += [w for w in DISTRACTOR_WORDS if known is None or known(w)] if distractors else []
     grammar = list(dict.fromkeys([p for p, _ in usable] + extra)) + ["[unk]"]
     return grammar, usable, dropped
 
@@ -338,6 +366,13 @@ class WakeWordService(Service):
         self.ducks = 0
         self._duck_until = 0.0
         self._last_partial = ""
+        self._through = False  # the microphone comes without what the speaker plays (audio.ears)
+        self._through_noted = False
+        self._played_at = float("-inf")  # the speaker last played something then (only with the ears)
+        self._said_stop = SaidStop()
+        self._stop_again_at = 0.0
+        self.stops = 0
+        self.last_stop: dict[str, Any] | None = None
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -555,7 +590,9 @@ class WakeWordService(Service):
         known = None
         if hasattr(model, "vosk_model_find_word"):
             known = lambda w: model.vosk_model_find_word(w) >= 0  # noqa: E731
-        grammar, usable, dropped = build_grammar(self.cfg.phrases, known=known, distractors=self.cfg.distractors)
+        also = STOP_PHRASES if self.cfg.stop_commands and self.ctx.config.audio.ears == "auto" else ()
+        grammar, usable, dropped = build_grammar(self.cfg.phrases, known=known, distractors=self.cfg.distractors,
+                                                 also=also)
         if dropped:
             log.warning("wake word: ignoring phrase(s) with words the model doesn't know: %s", ", ".join(dropped))
         if not usable:
@@ -632,7 +669,9 @@ class WakeWordService(Service):
                      "try" if self._mic_failures == 1 else "tries")
         self._mic_failures = 0
         rec.reset()
+        self._said_stop.reset()
         self._refresh_gain()
+        self._through = bool(getattr(inp, "own_ears", False))
         self._listening, self._paused = True, ""
         if not self._listened_once:
             self._listened_once = True
@@ -642,6 +681,11 @@ class WakeWordService(Service):
             log.info("wake word: listening again")
         else:
             log.debug("wake word: listening")
+        if self._through and not self._through_noted:
+            self._through_noted = True
+            log.info("wake word: heard also while LittleBot plays something%s",
+                     "; 'stop' ends its songs, stories and timers, 'stop the video' a video"
+                     if self.cfg.stop_commands else "")
         self._update_health()
         pending: list[np.ndarray] = []
         pending_n = 0
@@ -671,6 +715,7 @@ class WakeWordService(Service):
                 if self._muted():  # LittleBot is making sound: never listen to itself
                     if not muted:
                         rec.reset()
+                        self._said_stop.reset()
                         pending, pending_n, muted = [], 0, True
                         heard.clear()
                         muted_since = now
@@ -701,19 +746,26 @@ class WakeWordService(Service):
                 self._fed += len(block)
                 del block
                 video = self._video_on()
+                playing = self._playing(inp, now)
+                if self._stop_heard(rec, inp, result):
+                    rec.reset()
+                    heard.clear()
+                    self._last_partial = ""
+                    continue
                 if not result:
                     if video and self.cfg.video_duck:
                         self._maybe_duck(rec)
                     continue
                 self._last_partial = ""
-                phrase = self._match(result, video)
-                if phrase is None and not video:
+                phrase = self._match_playing(result, inp) if playing else self._match(result, video and not self._through)
+                if phrase is None and not video and not playing:
                     phrase = FOLLOW_UP if self._follow_up(result) else None
                     if phrase is None:
                         self._note_unsure(result)
                 if phrase is not None and not self._audio_busy and not self._stop.is_set():
-                    # Not during a video: its soundtrack reaches the microphone and would be sent as their words.
-                    carry = None if video else self._carry_from(heard, result, phrase, rec.sample_rate)
+                    # Not during a video without the ears: its sound reaches the microphone and would be sent too.
+                    carry = None if video and not self._through else \
+                        self._carry_from(heard, result, phrase, rec.sample_rate)
                     self._detected(phrase, carry)
                     if carry is not None:
                         self._carry_on(inp, rec.sample_rate, carry)
@@ -721,11 +773,124 @@ class WakeWordService(Service):
                 heard.decided()  # no wake phrase in that sentence: it is forgotten
             return False
         finally:
-            self._listening = False
+            self._listening = self._through = False
             pending.clear()
             heard.clear()
             with contextlib.suppress(Exception):
                 inp.close()
+
+    # ------------------------------------------------------------ while something plays: LittleBot's own ears
+    def _playing(self, inp: Any, now: float) -> bool:
+        """The speaker plays something (or did a moment ago), and the microphone comes without it."""
+        if self._through and bool(getattr(inp, "playing", False)):
+            self._played_at = now
+        return self._through and now - self._played_at < PLAYING_KEEP_SECONDS
+
+    @staticmethod
+    def _talked(inp: Any, seconds: float) -> bool:
+        """Somebody in the room has been talking for ``seconds`` lately (not only the speaker)."""
+        talked = getattr(inp, "talked", None)
+        return talked is None or float(talked(HEARD_BACK_SECONDS)) >= seconds
+
+    def _match_playing(self, result: dict[str, Any], inp: Any) -> str | None:
+        """The wake phrase in a final result while the speaker plays something that the ears take out."""
+        phrase = match_wake_phrase(result, self._video_phrases, self.cfg.min_confidence)
+        why = ""
+        if phrase is not None and not self._talked(inp, WAKE_TALK_SECONDS):
+            phrase, why = None, "nobody in the room was talking"
+        if phrase is None:
+            heard = match_wake_phrase(result, self._phrases, 0.0)
+            if heard is None:
+                _note_near_miss(result)
+                return None
+            self.video_ignored += 1
+            if not why:
+                why = ("only " + " / ".join(f"'{p}'" for p, _ in self._video_phrases) + " counts then"
+                       if not any(p == heard for p, _ in self._video_phrases)
+                       else f"word confidence below wake.min_confidence {self.cfg.min_confidence:g}")
+            log.info("wake word: '%s' ignored while something plays (%s)", heard, why)
+        return phrase
+
+    def _stop_heard(self, rec: KeywordRecognizer, inp: Any, result: dict[str, Any] | None) -> bool:
+        """"Stop", "be quiet", "stop the video" ... was all they said, and there is something it stops: stop it."""
+        if not self._through or not self.cfg.stop_commands:
+            return False
+        if result:
+            self._said_stop.reset()
+            command = stop_command(str(result.get("text") or "").split())
+        else:
+            partial = getattr(rec, "partial", None)
+            try:
+                words = str(partial() or "").split() if partial is not None else []
+            except Exception:  # noqa: BLE001
+                words = []
+            talked = getattr(inp, "talked", None)
+            command = self._said_stop.step(words, talked is None or float(talked(STOP_QUIET_SECONDS)) <= 0.0)
+        now = time.monotonic()
+        if command is None or now < self._stop_again_at or not self._talked(inp, STOP_TALK_SECONDS):
+            return False
+        what = self._what_stops(command)
+        loop = self._loop
+        if what is None or loop is None or loop.is_closed():
+            return False
+        self._stop_again_at = now + STOP_AGAIN_SECONDS
+        self.stops += 1
+        self.last_stop = {"said": command.said, "what": what, "at": time.time()}
+        log.info("wake word: heard '%s': stopping %s", command.said, _STOPPED[what])
+        if what == "sound":
+            with contextlib.suppress(Exception):
+                self.ctx.audio.stop_output()  # at once; the rest on the event loop
+        with contextlib.suppress(RuntimeError):  # loop closed meanwhile
+            asyncio.run_coroutine_threadsafe(self._stop_it(what), loop)
+        return True
+
+    def _what_stops(self, command: StopCommand) -> str | None:
+        """What ``command`` ends right now ("timer", "video", "sound", "game"), or None: nothing it is about."""
+        ctx, about = self.ctx, command.about
+        try:
+            screens = ctx.screens
+            if about in ("", "timer") and screens is not None and bool(getattr(screens, "ringing", False)):
+                return "timer"
+            if self._video_on():  # people talk to each other while a video plays: only by name
+                return "video" if about == "video" or (command.named and about in ("", "sound")) else None
+            if about in ("", "sound") and (self._making_sound() or self._activity_on()):
+                return "sound"
+            games = ctx.games
+            if (about == "game" or (command.named and about == "")) and games is not None and games.active:
+                return "game"
+        except Exception:  # noqa: BLE001 - a missing part of the robot is nothing to stop
+            log.debug("wake word: looking for what to stop failed", exc_info=True)
+        return None
+
+    def _making_sound(self) -> bool:
+        return bool(getattr(self.ctx.audio, "making_sound", False))
+
+    def _activity_on(self) -> bool:
+        activities = self.ctx.activities
+        return activities is not None and bool((activities.status() or {}).get("running"))
+
+    async def _stop_it(self, what: str) -> None:
+        ctx = self.ctx
+        try:
+            if what == "timer":
+                ctx.screens.hush()
+            elif what == "game":
+                ctx.games.stop("asked to stop")
+            elif what == "video":
+                if not await ctx.media.hold("asked to stop"):  # paused: "Hey LittleBot, keep watching" goes on
+                    await ctx.media.stop("asked to stop")
+            else:
+                await self._hush("asked to stop")
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("wake word: stopping %s failed", _STOPPED.get(what, what))
+
+    async def _hush(self, why: str) -> None:
+        """End what LittleBot itself sings or says."""
+        if self._activity_on():
+            await self.ctx.activities.stop(why)
+        self.ctx.audio.stop_output()
 
     def _match(self, result: dict[str, Any], video: bool) -> str | None:
         """The wake phrase in a final result; while a video plays only the video phrases, more confident."""
@@ -963,6 +1128,11 @@ class WakeWordService(Service):
         try:
             with contextlib.suppress(Exception):
                 ctx.bus.publish(WAKE_TOPIC, {"phrase": phrase}, source="wake")
+            if self._making_sound():  # heard through its own song or story: that ends now
+                try:
+                    await self._hush("called")
+                except Exception:  # noqa: BLE001 - live voice stops it in any case
+                    log.exception("wake word: stopping what LittleBot was saying failed")
             video = await self._pause_video()  # first: the earcon is then heard over a quiet speaker
             with contextlib.suppress(Exception):
                 entered = ctx.state.state != RobotState.LISTENING and ctx.state.transition(RobotState.LISTENING,
@@ -1213,11 +1383,13 @@ class WakeWordService(Service):
         state = self._state()
         unavailable = self._unavailable if self._recognizer is None else None
         video = state == "listening" and self.cfg.during_videos and self._video_on()
-        if video:
+        through = state == "listening" and self._through
+        if video and not through:
             detail = ("Listening for " + " or ".join(f"“{p}”" for p, _ in self._video_phrases)
                       + " (a video is playing).")
         elif state == "listening":
-            detail = "Listening for " + " or ".join(f"“{p}”" for p, _ in self._phrases) + "."
+            detail = "Listening for " + " or ".join(f"“{p}”" for p, _ in self._phrases)
+            detail += ", also while it plays something." if through else "."
         elif state == "unavailable":
             detail = (unavailable or ("", "Not available."))[1]
         elif state == "disabled":
@@ -1242,6 +1414,10 @@ class WakeWordService(Service):
             "short_ignored": self.short_ignored,
             "follow_ups": self.follow_ups,
             "ducks": self.ducks,
+            "through_sound": through,  # hears through what the speaker plays (audio.ears)
+            "stop_commands": through and self.cfg.stop_commands,
+            "stops": self.stops,
+            "last_stop": dict(self.last_stop) if self.last_stop else None,
             "triggers": self.triggers,
             "last_heard": dict(self.last_heard) if self.last_heard else None,
         }

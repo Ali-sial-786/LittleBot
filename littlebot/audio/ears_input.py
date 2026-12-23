@@ -1,0 +1,199 @@
+"""The microphone for the wake word and push-to-talk, heard through LittleBot's own ears.
+
+:class:`EarsInput` is the usual microphone backend (:class:`~littlebot.audio.devices.SoundDeviceInput`) with the
+sound process (littlebot/audio/duplex_process.py) in front of it: whatever the speaker plays is taken out, so
+LittleBot can be called while it sings or shows a video. It needs PipeWire (Raspberry Pi OS has it), and LittleBot's
+own sound must go through PipeWire too (it does with scripts/setup_echo_cancel.sh). Where that doesn't work the plain
+microphone is used exactly as before, and the ears are tried again now and then.
+"""
+
+from __future__ import annotations
+
+import collections
+import logging
+import threading
+import time
+from typing import Any, Callable
+
+import numpy as np
+
+from littlebot.audio import devices as dev
+from littlebot.audio.devices import SoundDeviceInput
+from littlebot.audio.duplex import Piece
+from littlebot.audio.errors import AudioDeviceError
+
+log = logging.getLogger("littlebot.audio")
+
+AGAIN_S = 600.0  # the ears could not listen: not tried again this soon
+RATE = 16000
+PIECE_S = 0.02
+GRACE_S = 1.5  # a sound LittleBot plays reaches the ears within this time, or they don't hear that speaker
+PLAYING_S = 1.0  # after the last sound from the speaker it still counts as playing this long
+TALK_S = 4.0  # how far back talked() can look
+
+
+class EarsInput(SoundDeviceInput):
+    """``sound()``: the DuplexProcess; ``speaker``: the setting ``audio.speaker.device``; ``usable()``: whether
+    LittleBot's own sound goes where the ears can hear it; ``memory()`` / ``remember(d)``: what was measured before
+    (delay, clocks) and where to keep what is measured now."""
+
+    def __init__(self, device: int | str | None, sample_rate: int, channels: int, *, sound: Callable[[], Any],
+                 speaker: Any = None, usable: Callable[[], bool] = lambda: True,
+                 memory: Callable[[], Any] | None = None, remember: Callable[[dict[str, Any]], None] | None = None,
+                 now: Callable[[], float] = time.monotonic, **kw: Any) -> None:
+        super().__init__(device, sample_rate, channels, **kw)
+        self._get_sound, self._speaker, self._usable = sound, speaker, usable
+        self._memory, self._remember, self._now = memory, remember, now
+        self._sound: Any = None  # while the ears are listening (else the plain microphone, when open)
+        self._again_at = float("-inf")
+        self._noted = False
+        self._ready = threading.Condition()
+        self._pieces: collections.deque[np.ndarray] = collections.deque(maxlen=250)  # 5 s
+        self._talking: collections.deque[bool] = collections.deque(maxlen=round(TALK_S / PIECE_S))
+        self._piece_at = self._played_at = float("-inf")
+        self._gone = False
+
+    @classmethod
+    def instead_of(cls, plain: SoundDeviceInput, **kw: Any) -> EarsInput:
+        """The same microphone, already looked for by ``plain``."""
+        own = cls(plain.device_spec, plain.sample_rate, plain.channels, chunk_seconds=plain.chunk_seconds,
+                  stall_seconds=plain.stall_seconds, **kw)
+        own._index, own._dev_rate, own._dev_channels = plain._index, plain._dev_rate, plain._dev_channels
+        own.device_name = plain.device_name
+        own._set_status(plain.status, plain.detail)
+        return own
+
+    # ------------------------------------------------------------ what the ears know
+    @property
+    def own_ears(self) -> bool:
+        """What the speaker plays is being taken out of the microphone."""
+        return self._sound is not None
+
+    def through(self, since: float) -> bool:
+        """Whether what LittleBot has been playing ``since`` is taken out: the ears listen, and heard it played."""
+        if self._sound is None:
+            return False
+        return self._played_at >= since - 0.2 or self._now() - since < GRACE_S
+
+    @property
+    def playing(self) -> bool:
+        """The speaker played something just now: LittleBot, a video, anything."""
+        return self._sound is not None and self._now() - self._played_at < PLAYING_S
+
+    def talked(self, seconds: float) -> float:
+        """For how many of the last ``seconds`` somebody in the room was talking."""
+        with self._ready:
+            flags = list(self._talking)[-round(seconds / PIECE_S):]
+        return sum(flags) * PIECE_S
+
+    def info(self) -> dict[str, Any]:
+        return {**super().info(), "own_ears": self.own_ears}
+
+    # ------------------------------------------------------------ opening
+    @property
+    def is_open(self) -> bool:
+        return self._sound is not None or super().is_open
+
+    def open(self) -> None:
+        if self.is_open:
+            return
+        if self._now() >= self._again_at and self._usable() and self._open_ears():
+            return
+        super().open()
+
+    def _open_ears(self) -> bool:
+        sound = self._get_sound()
+        if sound is None:
+            return False
+        known = self._memory() if self._memory is not None else None
+        known = known if isinstance(known, dict) else {}
+        self._gone = False
+        with self._ready:
+            self._pieces.clear()
+            self._talking.clear()
+        try:
+            sound.listen(self.device_spec, self._speaker, self, delay=known.get("delay"),
+                         drift=float(known.get("drift") or 0.0), names=str(known.get("names") or ""),
+                         on_piece=self._piece, on_event=self._event)
+        except Exception as e:  # noqa: BLE001 - the plain microphone still works
+            self._again_at = self._now() + AGAIN_S
+            (log.debug if self._noted else log.info)(
+                "audio: LittleBot can't hear the wake word while it plays something (%s)", e)
+            self._noted = True
+            if not isinstance(e, AudioDeviceError):
+                log.debug("opening the ears failed", exc_info=True)
+            return False
+        self._piece_at, self._played_at = self._now(), float("-inf")
+        self._sound = sound
+        name = str(sound.info.get("mic") or self.device_name or "microphone")
+        self.device_name = name
+        self._set_status(dev.STATUS_OK, f"{name} (listening, through whatever {sound.info.get('speaker')} plays)")
+        if self._noted:
+            self._noted = False
+            log.info("audio: LittleBot hears the wake word also while it plays something, again")
+        return True
+
+    # ------------------------------------------------------------ from the sound process (its thread)
+    def _piece(self, p: Piece) -> None:
+        with self._ready:
+            self._piece_at = self._now()
+            if p.voice_on:
+                self._played_at = self._piece_at
+            self._talking.append(p.talking)
+            self._pieces.append(p.room.astype(np.float32) / 32768.0)
+            self._ready.notify()
+
+    def _event(self, what: str, info: dict[str, Any]) -> None:
+        with self._ready:
+            if what in ("gone", "deaf"):
+                self._gone = True
+            elif what == "taken":  # a conversation has the microphone now: closed, nothing went wrong
+                self._sound = None
+                self._pieces.clear()
+            else:
+                return
+            self._ready.notify()
+
+    # ------------------------------------------------------------ like any microphone
+    def read(self, timeout: float) -> np.ndarray | None:
+        if self._sound is None:
+            return super().read(timeout)
+        with self._ready:
+            if not self._pieces and not self._gone:
+                self._ready.wait(max(0.0, timeout))
+            if self._pieces:
+                return self._pieces.popleft()
+        if self._gone:
+            why = "the sound process ended"
+        elif self._now() - self._piece_at > self.stall_seconds:
+            why = "microphone stopped delivering audio (unplugged?)"
+        else:
+            return None
+        gone = self._gone
+        self.close(keep_status=True)
+        if not gone:
+            self._set_status(dev.STATUS_DISCONNECTED, why)
+            self._index = None
+        raise AudioDeviceError(why)
+
+    def flush(self) -> None:
+        super().flush()
+        with self._ready:
+            self._pieces.clear()
+
+    def close(self, keep_status: bool = False) -> None:
+        sound, self._sound = self._sound, None
+        if sound is not None:
+            sound.close(self)
+            measured = dict(getattr(sound, "listened", None) or {})
+            if self._remember is not None and measured.get("delay") is not None:
+                try:
+                    self._remember(measured)
+                except Exception:  # noqa: BLE001 - next time it is measured again
+                    log.debug("remembering the ears' measurements failed", exc_info=True)
+            if not keep_status and self.status == dev.STATUS_OK:
+                self._set_status(dev.STATUS_OK, f"{self.device_name} (idle)")
+            with self._ready:
+                self._pieces.clear()
+                self._ready.notify_all()
+        super().close(keep_status)

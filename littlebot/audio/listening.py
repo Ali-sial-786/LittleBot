@@ -6,7 +6,8 @@ may be playing: the voice lines, the songs, the browser with a video. :class:`Li
 speaker's own signal too, the sum of everything that any program on the robot plays (PipeWire calls that the
 "monitor" of the speaker; littlebot/audio/raw_devices.py), and the same ears take it out of the microphone.
 
-The microphone waits :data:`HOLD_S` before it is looked at, so that what was played then has arrived for sure.
+The microphone waits :data:`HOLD_S` before it is looked at, so that what was played then (and :data:`AHEAD_S`
+more, should the times of the two be off) has arrived for sure.
 
 Like the conversation's sound this runs in the sound process (littlebot/audio/duplex_process.py). Nothing is
 recorded: sound is looked at once, passed on in memory and forgotten.
@@ -32,7 +33,8 @@ from littlebot.audio.errors import AudioDeviceError
 
 log = logging.getLogger("littlebot.audio.duplex")
 
-HOLD_S = 0.08
+HOLD_S = 0.15
+AHEAD_S = 0.05
 LIKELY = 0.5  # somebody is talking
 
 
@@ -48,7 +50,6 @@ class Listening:
         self._sd, self._now, self._sleep, self._threaded = sd, now, sleep, threaded
         self._delay_hint, self._drift = delay, drift
         self._ears = ears
-        self.mic_gain = 1.0
         self.mic_rate = self.monitor_rate = EARS_RATE
         self._blocks: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._to_ears: Resampler | None = None
@@ -101,7 +102,7 @@ class Listening:
                 dev._stream_closed()  # noqa: SLF001
                 self._monitor = None
                 raise
-        self._reference = Reference(self.monitor_rate, drift=self._drift, ahead_s=0.0)
+        self._reference = Reference(self.monitor_rate, drift=self._drift, ahead_s=AHEAD_S)
         self.mic_at = self.monitor_at = None
         if self._threaded:
             self._thread = threading.Thread(target=self._work, name="littlebot-ears", daemon=True)
@@ -213,8 +214,6 @@ class Listening:
     def _hear(self, block: np.ndarray, at: float) -> None:
         x = block.astype(np.float32) / 32768.0
         self._level = float(np.sqrt(np.dot(x, x) / len(x))) if len(x) else 0.0
-        if self.mic_gain != 1.0:
-            x = np.clip(x * np.float32(self.mic_gain), -1.0, 1.0)
         assert self._to_ears is not None
         x = np.concatenate([self._pending, self._to_ears.step(x)])
         end = at + len(block) / self.mic_rate
