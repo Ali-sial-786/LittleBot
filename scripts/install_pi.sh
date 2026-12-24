@@ -60,9 +60,9 @@ Options:
                        "local-stt" extra (Vosk, offline) and its 40 MB English model
   --no-audio-default   do not make the USB speaker / USB microphone the default sound devices
                        (scripts/set_default_speaker.sh; otherwise sound may go to the HDMI screen)
-  --echo-cancel        set up PipeWire's echo canceller for the USB microphone and speaker
-                       (scripts/setup_echo_cancel.sh, user-level; undo: setup_echo_cancel.sh --remove).
-                       Lets a grown-up talk over the live voice; untested on a real Pi
+  --echo-cancel        let LittleBot's sound go through PipeWire, so that it hears "Hey LittleBot" and "stop"
+                       also while it sings or shows a video (docs/EARS.md); with PipeWire's own echo canceller
+                       (scripts/setup_echo_cancel.sh, user-level; undo: setup_echo_cancel.sh --remove)
   --allow-non-pi       allow running on a non-Raspberry-Pi Debian system (testing)
   -h, --help           show this help
 EOF
@@ -149,7 +149,7 @@ render() {
     sed -e "s|@REPO_DIR@|$esc_repo|g" -e "s|@USER@|$CURRENT_USER|g" -e "s|@UID@|$CURRENT_UID|g" "$1"
 }
 
-pkg_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
+pkg_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep "install ok installed" >/dev/null; }
 pkg_available() {
     local cand
     cand="$(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
@@ -316,7 +316,8 @@ else
     info "               ~/.config/wireplumber, scripts/set_default_speaker.sh; a failure only warns)"
 fi
 if ((ECHO_CANCEL)); then
-    info "echo cancelling: PipeWire's echo canceller for the USB microphone + speaker, for $CURRENT_USER"
+    info "echo cancelling: PipeWire's echo canceller for the USB microphone + speaker, for $CURRENT_USER: LittleBot"
+    info "               then also hears \"Hey LittleBot\" and \"stop\" while it sings or shows a video"
     info "               (~/.config/pipewire, ~/.asoundrc; scripts/setup_echo_cancel.sh; a failure only warns)"
 fi
 ((WITH_SERVICE)) && info "autostart: systemd user service + ~/.config/autostart/littlebot.desktop"
@@ -354,7 +355,7 @@ for g in "${GROUPS_WANTED[@]}"; do
     if ! getent group "$g" >/dev/null; then
         continue
     fi
-    if id -nG "$CURRENT_USER" | tr ' ' '\n' | grep -qx "$g"; then
+    if id -nG "$CURRENT_USER" | tr ' ' '\n' | grep -x "$g" >/dev/null; then
         info "$CURRENT_USER is in '$g'"
     else
         run sudo usermod -aG "$g" "$CURRENT_USER"

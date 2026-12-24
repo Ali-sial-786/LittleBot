@@ -6,8 +6,12 @@
 #   scripts/setup_echo_cancel.sh --check      # is it working? (PASS / WARN / FAIL per item, changes nothing)
 #   scripts/setup_echo_cancel.sh --remove     # undo everything it did
 #
-# UNTESTED ON A REAL RASPBERRY PI: written from the PipeWire / WirePlumber / ALSA documentation and
-# tested only against a fake PipeWire (tests/test_echo_cancel_script.py). Run --check on the robot.
+# What LittleBot uses of it today (docs/EARS.md): it plays through littlebot_ec_speaker, like every other program here,
+# and its own ears listen to what the USB speaker plays and to the USB microphone itself, so it hears "Hey LittleBot"
+# and "stop" while it sings or shows a video. The canceller's microphone (littlebot_ec_mic) is only used when
+# LittleBot's own ears can't work or are switched off (audio.ears).
+#
+# Tested against a fake PipeWire (tests/test_echo_cancel_script.py). Run --check on the robot.
 #
 # Run it as the desktop user (no sudo). It only changes files in your home directory:
 #   1. ~/.config/pipewire/pipewire.conf.d/60-littlebot-echo-cancel.conf loads PipeWire's
@@ -486,8 +490,9 @@ do_check() {
         else cwarn "default microphone is ${def:-unknown}, not $EC_SOURCE"; fi
     fi
     if have arecord && have aplay; then
-        if arecord -L 2>/dev/null | grep -qx "$EC_SOURCE"; then pass "arecord -L lists $EC_SOURCE"; else fail "arecord -L doesn't list $EC_SOURCE ($ASOUNDRC not read?)"; fi
-        if aplay -L 2>/dev/null | grep -qx "$EC_SINK"; then pass "aplay -L lists $EC_SINK"; else fail "aplay -L doesn't list $EC_SINK"; fi
+        # (not grep -q: it stops reading at the first match, the lister then fails, and with pipefail so does the check)
+        if arecord -L 2>/dev/null | grep -x "$EC_SOURCE" >/dev/null; then pass "arecord -L lists $EC_SOURCE"; else fail "arecord -L doesn't list $EC_SOURCE ($ASOUNDRC not read?)"; fi
+        if aplay -L 2>/dev/null | grep -x "$EC_SINK" >/dev/null; then pass "aplay -L lists $EC_SINK"; else fail "aplay -L doesn't list $EC_SINK"; fi
         # Opens the microphone for 1 s; the sound goes to /dev/null (nothing is kept).
         if timeout 5 arecord -q -D "$EC_SOURCE" -d 1 -f S16_LE -r 48000 -c 1 /dev/null 2>/dev/null; then
             pass "$EC_SOURCE opens through ALSA (1 s read, discarded)"
