@@ -2,10 +2,12 @@
 
 LittleBot talks and listens at the same time. You can call it while it sings, talk over it, and say "stop" in the
 middle of its sentence. This page explains how that works, how to check it in your own room, and what to do when it
-doesn't hear you.
+doesn't hear you. It is the same for both of its voices, the assistant ([ASSISTANT.md](ASSISTANT.md)) and GPT-Live
+([CHATGPT.md](CHATGPT.md)).
 
 * [What was wrong before](#what-was-wrong-before)
 * [How it works now](#how-it-works-now)
+* [What it gets used to by itself](#what-it-gets-used-to-by-itself)
 * [What you notice](#what-you-notice)
 * [Try it in your room: the hearing test](#try-it-in-your-room-the-hearing-test)
 * [If it doesn't hear you](#if-it-doesnt-hear-you)
@@ -44,8 +46,8 @@ the echo is, because they get an **exact copy of everything the speaker plays**.
 
 **The decision to stop has two steps**, so it can be quick without being nervous. At the first sign of somebody talking,
 LittleBot turns its voice *down*. That costs nothing if it was only a cough, and it makes you easier to hear. If it
-is you, it stops, and ChatGPT gets everything you said from your first word on. If it wasn't anybody, its voice comes
-back up.
+is you, it stops, and everything you said, from your first word on, goes on to whoever answers. If it wasn't anybody,
+its voice comes back up.
 
 A single "stop" is over before that is decided. So the word itself counts too, together with how clearly a person is
 talking: what LittleBot's own voice leaves behind sounds like "stop" now and then, but not like somebody talking at the
@@ -62,6 +64,22 @@ Wi-Fi packet is filled in instead of stopping the voice for a third of a second
 (`littlebot/chatgpt/voice_rtp.py`, `littlebot/audio/playout.py`). Songs, stories and typed answers are played by LittleBot's
 own process as before, but with 0.3 s of sound in reserve instead of 35 ms (`littlebot/audio/devices.py`).
 
+## What it gets used to by itself
+
+* **A microphone that is far too loud** (some USB microphones give six times as much as others). People are turned down to
+  the usual loudness before speech recognition gets them, so they don't arrive distorted. Even with one sample in seven cut
+  off it still hears people over its voice.
+* **A quiet microphone, or somebody at the other end of the room.** Nothing has to be "loud enough": it is about somebody
+  talking, not about how loud.
+* **The television in the next room.** After you have said a few things it knows how loud people who talk with it are. A
+  voice far quieter than that doesn't stop it.
+* **Being moved**, or somebody standing in front of it: the filter learns the new echo while it talks.
+* **A moment in which this computer is too busy.** When a few hundredths of a second of sound are missing, its ears need a
+  moment to find their place again. For that long they don't decide anything.
+* **Unplugging.** With the USB microphone or speaker unplugged, PipeWire moves LittleBot to another one and leaves it there.
+  LittleBot notices and goes back to the right one once it is plugged in again. When its ears couldn't start at all (right after switching on,
+  for example), it listens the way it did before, and tries them again every now and then.
+
 ## What you notice
 
 **In a conversation**
@@ -69,8 +87,10 @@ own process as before, but with 0.3 s of sound in reserve instead of 35 ms (`lit
 * Just talk. Its voice gets softer at once and stops within about half a second.
 * "Stop", "wait", "hold on" and "be quiet" stop it however short they are.
 * A cough, a clatter or a baby's babbling turns the voice down for a moment, no more.
-* If you didn't mean to interrupt, say "sorry, go on", and it carries on from where it was. The same helps when it
+* If you didn't mean to interrupt, say "sorry, go on", and it carries on with what it was saying. The same helps when it
   stopped although nobody said anything.
+* With **Recognise family voices** on, only the family's voices stop it (`assistant.interrupt_voices`). "Stop" works for
+  everybody.
 
 **Between conversations**, also while it sings, tells a story, or shows a video:
 
@@ -135,16 +155,20 @@ There is normally nothing to set. In `config/local.yaml`:
 | Key | Default | |
 |---|---|---|
 | `audio.ears` | `auto` | `auto`: in conversations and for the wake word. `calls`: only in conversations. `off`: the way it was before |
-| `chatgpt.live_barge_in` | `auto` | `off`: one at a time; LittleBot finishes its sentence whatever you say |
+| `assistant.interrupt` | `talk` | what interrupts the assistant. `talk`: somebody talking, at once. `words`: it talks on, softer, and stops when speech recognition has their words. `stop_word`: only "stop", "wait" ... |
+| `assistant.interrupt_voices` | `family` | whose voice can interrupt the assistant: `family` (those on Who's who, with voice recognition on) or `anyone` |
+| `chatgpt.live_barge_in` | `auto` | `off`: one at a time; LittleBot finishes its sentence whatever you say (for the assistant: `assistant.barge_in: false`) |
 | `chatgpt.live_barge_in_max_pitch_hz` | `260` | a voice higher than this is a small child's and doesn't stop it (a "stop" still does, up to 400 Hz) |
-| `chatgpt.live_barge_in_false_alarm_ms` | `2500` | no words from you by then: its voice carries on |
+| `chatgpt.live_barge_in_false_alarm_ms` | `2500` | no words from you by then: its voice carries on (the assistant already after 1.2 s) |
 | `chatgpt.live_stop_words` | `true` | "stop", "wait", "be quiet" stop it however short |
 | `chatgpt.live_half_duplex` | `true` | `false`: the microphone is always open to ChatGPT (only for headsets) |
 | `wake.stop_commands` | `true` | "stop" ends a song or story without a conversation |
 
 These still exist for the old way and do nothing while LittleBot uses its own ears: `live_echo_tail_ms`,
 `live_barge_in_speech_ms`, `live_barge_in_over_echo_db`, `live_barge_in_min_level`, `live_voice_level`,
-`wake.video_min_confidence`, `audio.echo_cancel` (which now only chooses the speaker LittleBot plays through).
+`wake.video_min_confidence`, `audio.echo_cancel` (which now only chooses the speaker LittleBot plays through); for the
+assistant `interrupt_near_level`, `interrupt_raised_at_their_pitch`, `interrupt_own_match`; and everything the echo lab
+switches in PipeWire and in the microphone's chip ([ECHO_LAB.md](ECHO_LAB.md)).
 
 ## What the journal says
 
@@ -159,12 +183,14 @@ journalctl --user-unit littlebot -f | grep -E "live audio|live voice|wake word|a
 | `live voice: interrupted after 0.42 s (…)` | somebody talked over it and it stopped, this long after they began |
 | `live voice: interrupted by 'stop' after 0.35 s` | the same, because of a stop word |
 | `live voice: ChatGPT heard them 850 ms after they cut in; …` | it understood words, so the rest of its old answer is dropped |
+| `live voice: listening to somebody after 0.42 s of talking (…): the voice, softer, talks on until their words come` | the same with `assistant.interrupt: words` |
 | `live voice: false alarm (…), the voice carried on` | nobody said any words after all |
 | `live voice: heard 'stop' while the voice talked, but nobody was talking then: it carried on` | LittleBot had said the word itself |
 | `live audio: sound of this call: 2 gap(s) in the voice (90 ms), 0 speaker and 0 microphone dropout(s), … ears busy 9.1 s, echo after 112 ms, …` | the summary of a conversation. Gaps come from the internet connection, dropouts from this computer |
 | `audio: 3 gap(s) in 41.2 s of sound (120 ms): this computer was too busy to keep up` | a song, story or answer had gaps although 0.3 s of it was in reserve. Now and then is harmless; after every song something keeps the robot very busy (`top` shows what) |
 | `wake word: heard also while LittleBot plays something; 'stop' ends its songs …` | its own ears are listening between conversations |
-| `audio: LittleBot can't hear the wake word while it plays something (…)` | they aren't; the reason is in the brackets |
+| `audio: LittleBot can't hear the wake word while it plays something (…)` | they aren't; the reason is in the brackets. They are tried again every now and then |
+| `audio: LittleBot hears the wake word also while it plays something, again` | ... and now they are |
 | `wake word: LittleBot's own ears heard its name (0.97, sure)` | why a conversation starts: they were sure, *so did the recogniser*, or it was *said twice* |
 | `wake word: perhaps LittleBot's name (0.72), but its ears aren't sure enough: it counts when it is said again` | nothing happened yet; many of these when nobody calls it are harmless |
 | `wake word: heard 'stop': stopping what LittleBot was saying` | a stop command |
@@ -182,18 +208,26 @@ that sound. The hearing test shows where you are in your room.
 | | 12 dB quieter | 6 dB quieter | as loud | 6 dB louder |
 |---|---|---|---|---|
 | a sentence, before | 0 % | 17 % | 42 % | 42 % |
-| **a sentence, now** | **83 %** | **100 %** | **100 %** | **92 %** |
+| **a sentence, now** | **83 %** | **100 %** | **100 %** | **100 %** |
 | "stop", before | 8 % | 0 % | 8 % | 25 % |
 | **"stop", now** | **67 %** | **100 %** | **100 %** | **100 %** |
 | "no", "yes", "go" …, before | 0 % | 0 % | 17 % | 17 % |
 | **"no", "yes", "go" …, now** | **50 %** | **83 %** | **100 %** | **100 %** |
 
-The voice is turned down 0.1 to 0.3 s after they begin and stops after 0.4 to 0.6 s. Speech recognition, which also listens
-for "stop" in both, isn't part of these numbers.
+The voice is turned down 0.1 to 0.3 s after they begin and stops after 0.4 to 0.6 s. It never stopped without a reason in
+these conversations. Speech recognition, which also listens for "stop" in both, isn't part of these numbers.
 
 What that costs, in 71 minutes of LittleBot talking with nobody else in the room: once it stopped because it thought that
 somebody was talking (it carries on by itself after 2.5 s), and twice it heard a "stop" nobody had said (it is quiet then,
 as after a real one, until you say "go on"). About once a minute it turned its voice down for a moment.
+
+**When not everything goes well**, also in simulated conversations:
+
+| | |
+|---|---|
+| a few hundredths of a second of sound are missing (40 times) | it never stopped because of it (an earlier version of its ears did 5 times) |
+| a microphone so loud that 14.5 % of what it hears is cut off | a sentence stops it as often as with a good one, from 6 dB quieter than its voice on |
+| people so far away that they are 30 to 58 dB below full scale, with nothing playing | noticed 85 to 91 % of the time |
 
 **Between conversations**: how often it was heard.
 
@@ -236,6 +270,7 @@ LittleBot" (before 1.5 s). "Stop" ends a story after 0.3 s, "be quiet" after 0.4
 | `ears/bands.py`, `ears/net.py`, `ears/listen.npz` | the 31 bands, the recurrent networks in plain numpy, and the hearing network's weights |
 | `ears/words.py`, `ears/words.npz` | the word spotter |
 | `ears/front.py` | all of these together, 10 ms at a time |
+| `ears/loudness.py` | people as loud as speech recognition is used to, whatever the microphone |
 | `ears/talk_over.py`, `ears/outbox.py` | softer, stop or carry on; what is sent of the microphone, from the first word on |
 | `littlebot/audio/duplex.py` | microphone and speaker of a conversation |
 | `littlebot/audio/listening.py` | between conversations: the microphone, and the speaker's monitor as the copy of what is played |

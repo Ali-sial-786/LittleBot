@@ -3,8 +3,8 @@
 _Last updated: 2026-12-24._
 
 **Summary:** LittleBot runs on its Raspberry Pi 5 (4 GB) with the real screen, camera, microphone and speaker, talks with
-the family through live voice, and shows cards, videos and games. **All of its more than 5,300 automated tests pass**, the
-39 that click through the dashboard and the video page in a browser among them. The table
+the family (through the assistant, `docs/ASSISTANT.md`, or GPT-Live), and shows cards, videos and games. **All of its more
+than 7,700 automated tests pass**, those that click through the dashboard and the video page in a browser among them. The table
 "[What was changed last](#what-was-changed-last-2026-12-24)" says what is new and what still has to be tried on the
 robot. Everything below it is the state of the first software build (2026-10-20), kept because its evidence is still
 valid; where it says that something awaits the hardware, the newer pages under `docs/` are right.
@@ -13,7 +13,7 @@ valid; where it says that something awaits the hardware, the newer pages under `
 
 | What | Tested how | Try on the robot |
 |---|---|---|
-| **LittleBot's own ears**: it hears people while it talks, sings or shows a video, instead of choosing between "hears itself" and "doesn't hear you" (`docs/EARS.md`) | simulated rooms, recordings of real loudspeakers in rooms, a real PipeWire with virtual devices, a real WebRTC call to a local stand-in | the hearing test on the dashboard (**Audio & devices**), then a conversation |
+| **LittleBot's own ears**: it hears people while it talks (with the assistant's voice and GPT-Live's), sings or shows a video, instead of choosing between "hears itself" and "doesn't hear you" (`docs/EARS.md`) | simulated rooms, recordings of real loudspeakers in rooms, a real PipeWire with virtual devices, a real WebRTC call to a local stand-in | the hearing test on the dashboard (**Audio & devices**), then a conversation |
 | **Its own word spotter** for "Hey LittleBot", "stop", "wait", "be quiet" | the same | "Hey LittleBot" during a song and a video; "stop" in the middle of an answer |
 | **"Stop" without a conversation**: ends a song, story or timer; "stop the video" | unit tests, simulated rooms | say it during a song |
 | **Smooth voice on bad Wi-Fi**: lost packets are filled in instead of stopping the voice for 0.3 s | simulated networks from good to bad | a conversation far away from the router |
@@ -21,7 +21,7 @@ valid; where it says that something awaits the hardware, the newer pages under `
 | **Self-check**: what is wrong with LittleBot and what to do, on the Home page and by voice (`littlebot/core/health.py`) | unit tests, screenshots | unplug the camera for two minutes |
 | **Night time**: quieter and darker between two times of the day, off until you want it (Settings page, or by voice) | unit tests, screenshots | switch it on for an evening |
 | **Watchdog**: systemd restarts LittleBot when it hangs | a real systemd | nothing to do |
-| **Backups** every day, a damaged database repairs itself from the last one, `scripts/update.py` updates with a way back | unit tests with real files and a real git | `scripts/update.py` for the next update |
+| **Backups** every day, a damaged database repairs itself from the last one, `scripts/update.py` updates with a way back | unit tests with real files and a real git; the whole update from the robot's version rehearsed on a stand-in, a good one and a broken one | the update itself |
 | **The face comes back** when the desktop or the screen went away | a virtual desktop | switch the screen off and on |
 
 Legend:

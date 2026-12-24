@@ -100,14 +100,15 @@ camera thread → detector → tracker → `vision.person_present` + `vision.fac
 **A voice conversation (Hey LittleBot, or SPACE on the robot)**
 wake word → `assistant.voice_front(ctx).start_session()` → speech-to-text ends the turn → `care.py` checks (worrying words → parent alert; personal details scrubbed; age gate; daily cap) → `agent.Brain.respond()` streams sentences, each through `validate_reply()` → the voice says them while the face follows their mood → follow-up listening, then back to the wake word.
 
-**Somebody talks over the live voice**
+**Somebody talks over the voice** (the assistant's or GPT-Live's)
 sound process: microphone − what is being played → "a person is talking" → the voice is turned down (0.1–0.2 s) → sure:
-it stops and `interrupted` goes to `chatgpt/full_duplex.py`, what they said from their first word on goes to ChatGPT →
-ChatGPT hears words: the rest of the old answer is dropped; no words within 2.5 s: the voice carries on.
+it stops and `interrupted` goes to `chatgpt/full_duplex.py`, what they said from their first word on goes to speech-to-text
+(or ChatGPT) → words: the rest of the old answer is dropped; no words within 1.2 s (GPT-Live: 2.5 s): the voice carries on.
 
 **"Hey LittleBot"**
 the word spotter (sound process) is sure, or Vosk is, or each of them half → `audio/wakeword.py`: a song or story ends, a
-video pauses → listening sound → `ctx.live.start_session(...)`. "Stop" alone ends LittleBot's own song, story or timer without a conversation.
+video pauses → listening sound → `assistant.voice_front(ctx).start_session(...)` (the assistant, or GPT-Live). "Stop" alone
+ends LittleBot's own song, story or timer without a conversation.
 
 **Video**
 `media.play(id)` → age gate + limits → lease (screen, speaker, face; priority MEDIA) → `PLAYING_MEDIA` →

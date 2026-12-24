@@ -4,6 +4,12 @@ LittleBot's own voice sometimes gets past the echo canceller, loud, and it takes
 `scripts/echo_lab.py` switches each fix on and off, alone or together, and measures what the microphone hears.
 Nothing here is proven on the robot yet: that is what this page is for.
 
+> **Since 2026-12-24 LittleBot has its own ears** ([EARS.md](EARS.md)), which take its voice out of the microphone
+> themselves, past PipeWire's echo canceller and whatever the microphone's chip makes of a copy. While they are on
+> (`audio.ears: auto`), only `interrupt`, `voices` and `limit` change anything in a conversation, and the hearing
+> test on the dashboard is the thing to measure with. The other switches, the presets and this page are for
+> **the way before**: `.venv/bin/python scripts/set_config.py audio.ears off`, then restart LittleBot.
+
 Every command below runs on the robot. From another computer, put it in quotes after
 `ssh -t alisial3@littlebot.local`, for example:
 

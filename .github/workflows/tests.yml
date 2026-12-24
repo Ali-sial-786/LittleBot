@@ -1,5 +1,6 @@
-# LittleBot's own tests, on a computer without a robot: for every pull request and every change on the default branch.
-# Also by hand from the Actions tab. Python 3.13 is what Raspberry Pi OS (Trixie) has.
+# LittleBot's own tests, on a computer without a robot: for every pull request, and every change on `main` (the
+# robot's version) and on the default branch. Also by hand from the Actions tab. Python 3.13 is what Raspberry Pi OS
+# (Trixie) has.
 name: Tests
 
 on:
@@ -17,17 +18,22 @@ concurrency:
 jobs:
   tests:
     # Other branches only when asked (a skipped job costs nothing).
-    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
+    if: >-
+      github.event_name != 'push' || github.ref_name == 'main'
+      || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         part:
-          - tests/brain tests/browser tests/decide tests/info tests/power tests/vision tests/voices tests/screens
-          - tests/activities tests/games tests/motion tests/face tests/media
           - tests/audio
-          - tests/chatgpt tests/dashboard tests/test_*.py
+          - tests/chatgpt tests/dashboard
+          - tests/assistant tests/screens tests/test_*.py
+          - >-
+            tests/activities tests/android tests/base tests/brain tests/browser tests/calls tests/capture tests/core
+            tests/decide tests/doorcam tests/face tests/games tests/homecams tests/info tests/media tests/mirror
+            tests/motion tests/nanit tests/power tests/skills tests/vision tests/voices
     env:
       SDL_VIDEODRIVER: dummy
       SDL_AUDIODRIVER: dummy
@@ -41,9 +47,9 @@ jobs:
       - name: Sound library
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libportaudio2
       - name: Install LittleBot
-        run: python -m pip install --quiet --prefer-binary -e '.[all,local-stt,claude,pi,browser-tests]'
+        run: python -m pip install --quiet --prefer-binary -e '.[all,assistant,local-stt,claude,mirror,pi,browser-tests]'
       - name: Browser (the dashboard and the video page are clicked through in it)
-        if: contains(matrix.part, 'tests/media') || contains(matrix.part, 'tests/test_')
+        if: contains(matrix.part, 'tests/browser') || contains(matrix.part, 'tests/test_')
         run: python -m playwright install --with-deps chromium
       - name: Test
         run: python -m pytest -q ${{ matrix.part }}

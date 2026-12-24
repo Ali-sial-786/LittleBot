@@ -8,7 +8,7 @@ import pytest
 
 from littlebot.audio.duplex import FRAME, RATE, DuplexSettings
 from littlebot.audio.ears.front import Ears
-from littlebot.audio.ears.talk_over import DUCKED, TalkOverSettings
+from littlebot.audio.ears.talk_over import DUCKED, Talk, TalkOverSettings
 from tests.audio.room import EARS, Room, db, rms, voices
 
 VOICES = voices()
@@ -136,3 +136,48 @@ def test_with_the_voice_silent_everything_is_handed_over_untouched():
 def test_ears_forget_nothing_when_the_delay_is_known():
     ears = Ears(delay=KNOWN)
     assert ears.delay == KNOWN and ears.moved == 0
+
+
+@pytest.mark.parametrize(("what", "at", "seed"), [("microphone", 6.01, 2), ("speaker", 4.29, 1)])
+def test_a_hole_in_the_sound_is_nobody_talking(what: str, at: float, seed: int):
+    """The computer was too busy for a moment: the echo filter has to find its place again, and what it leaves of
+    LittleBot's own voice until then once stopped LittleBot in these very places."""
+    room = Room(np.concatenate([VOICES["reader"]] * 2), echo_db=-24.0, delay=1297, seed=seed)
+    room.lose(what, at, 0.04)
+    room.run(at + 1.2)
+    assert not [e for e in room.events if e[1] in ("interrupted", "stopped")]
+
+
+def test_people_heard_after_a_hole_still_stop_it():
+    room = Room(READER, delay=KNOWN)
+    room.lose("microphone", 3.0, 0.04)
+    start, _ = room.say(VOICES["person"], 3.3, -24.0)
+    room.run(6.0)
+    stopped = room.when("interrupted", start)
+    assert stopped is not None and stopped - start < 1.6
+
+
+def test_a_microphone_that_is_far_too_loud_comes_out_as_loud_as_any_other():
+    """The owner's USB microphone gives six times as much as the one behind PipeWire's echo canceller."""
+    room = Room(np.zeros(1, dtype=np.float32) + 1e-9, echo_db=-186.0, delay=KNOWN)
+    room.say(np.tile(VOICES["person"], 4)[:10 * EARS], 0.5, -8.0)
+    room.run(10.0)
+    raw = rms(np.concatenate(room.heard[400:500]))
+    out = rms(np.concatenate([p.room for p in room.pieces[400:500]]).astype(np.float32) / 32768.0)
+    assert raw > 0.2 and 0.03 < out < raw / 2 and room.pieces[-1].turned < 0.5
+    assert room.engine.loud is not None and room.engine.loud > 0.3  # the next conversation begins like this
+
+
+def test_what_was_understood_tells_how_loud_people_are_here():
+    """Not the last one heard: that may have been the television in the next room."""
+    room = Room(READER, delay=KNOWN)
+    over, now = room.engine.talk_over, 100.0
+    learned: list[float] = []
+    over.usual.learn = learned.append  # type: ignore[method-assign]
+    over.recent.clear()
+    for n, (ago, speech, level) in enumerate([(9.0, 80, 0.5), (3.0, 60, 0.05), (1.0, 60, 0.004), (0.5, 10, 0.3)]):
+        over.recent.append(Talk(number=n, onset=now - ago - 1.0, last=now - ago, speech=speech, level=level))
+    room.engine.understood()
+    assert learned == [0.05]  # not the one long ago, nor the television, nor a bang
+    room.engine.understood(0.02)  # it knows better who that was
+    assert learned == [0.05, 0.02]

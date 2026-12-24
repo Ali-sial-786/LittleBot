@@ -24,6 +24,9 @@ The switches (``set name=value``):
 ``measure`` changes nothing: it plays about 20 s of a made-up voice through the echo-cancelled speaker and records
 the microphone before and after echo cancelling. Run it with the room quiet and LittleBot not talking. The numbers
 go to data/echo_lab.csv with the switches that were on.
+
+LittleBot's own ears (audio.ears, docs/EARS.md) make most of these switches unnecessary: while they are on, only
+interrupt, voices and limit change a conversation. The others are for the way before (audio.ears: off).
 """
 from __future__ import annotations
 
@@ -214,6 +217,20 @@ def setup_text(now: dict[str, str]) -> str:
                                               "near", "interrupt", "voices") if k in now)
 
 
+def ears_note() -> str:
+    """Which switches count now, or "": all of them."""
+    import set_config  # noqa: PLC0415
+
+    try:
+        ears = set_config.effective(["audio", "ears"], "pi")
+    except Exception:  # noqa: BLE001 - an older LittleBot without them
+        return ""
+    if str(ears) in ("off", "False"):
+        return ""
+    return (f"LittleBot uses its own ears (audio.ears: {ears}, docs/EARS.md): only interrupt, voices and limit change a "
+            "conversation then.\nTo try the others: .venv/bin/python scripts/set_config.py audio.ears off")
+
+
 def apply(changes: dict[str, str]) -> int:
     import set_config  # noqa: PLC0415
 
@@ -238,6 +255,8 @@ def apply(changes: dict[str, str]) -> int:
     else:
         print("LittleBot isn't running as a service here: start it to use the new switches.")
     print("Now: " + setup_text(current()))
+    if set(changes) - {"interrupt", "voices", "limit"} and (note := ears_note()):
+        print(note)
     return 1 if failed else 0
 
 
@@ -722,6 +741,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "status":
         print("Now: " + setup_text(current()))
+        if note := ears_note():
+            print(note)
         print("Presets: " + "; ".join(f"{k} ({setup_text({**TONIGHT, **v})})" if k in ("tonight",) else
                                      f"{k} (+ {' '.join(f'{a}={b}' for a, b in v.items())})" for k, v in PRESETS.items()))
         return 0

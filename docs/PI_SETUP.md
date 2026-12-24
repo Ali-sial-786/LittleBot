@@ -119,7 +119,7 @@ Options: `--with-service` (autostart, section 10), `--headless-service`, `--enab
 `--skip-apt`, `--no-chromium`, `--no-models`, `--no-live`, `--no-wake-word`, `--no-audio-default`,
 `--echo-cancel` (section [Echo cancelling](#echo-cancelling)), `--yes`. See `scripts/install_pi.sh --help`.
 
-The wake word keeps the USB microphone open while it is switched on (**AI** → **Live voice**), and
+The wake word keeps the USB microphone open while it is switched on (**Assistant** → **Wake word**), and
 hands it over to push to talk, the microphone test and live voice. It costs about
 140 MB of RAM and roughly a tenth of one CPU core; turn the switch off if you don't use it.
 

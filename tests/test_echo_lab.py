@@ -37,6 +37,16 @@ def test_every_preset_is_made_of_real_switches_and_settings():
     assert cfg.assistant.interrupt_raised_at_their_pitch is True and cfg.assistant.voice_peak_ratio == 0
 
 
+def test_it_says_that_littlebots_own_ears_make_most_switches_unnecessary(monkeypatch, capsys):
+    import set_config
+
+    monkeypatch.setattr(lab, "run", lambda *a, **kw: (1, ""))
+    for ears, said in (("auto", True), ("calls", True), ("off", False)):
+        monkeypatch.setattr(set_config, "effective", lambda key, mode, e=ears: e if key[-1] == "ears" else 0)
+        assert lab.main(["status"]) == 0
+        assert ("only interrupt, voices and limit" in capsys.readouterr().out) is said
+
+
 def test_pipewires_canceller_is_swapped_in_its_file_and_back(tmp_path):
     text = 'args = {\n    library.name = aec/libspa-aec-webrtc\n    aec.args = { webrtc.gain_control = false }\n}\n'
     off = lab.swap_library(text, False)

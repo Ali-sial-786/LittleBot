@@ -4,6 +4,7 @@ people say meanwhile comes out without it. Real voices, the real ears, a pretend
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -204,3 +205,32 @@ def test_one_block_that_goes_wrong_does_not_end_the_listening(kind: Any, caplog)
     thread.join(5.0)
     assert not thread.is_alive() and len(pieces) == 2 and engine.stumbles == 2
     assert caplog.text.count("the ears stumbled") == 2 and caplog.text.count("ZeroDivisionError") == 1
+
+
+def test_a_hole_in_the_sound_is_nobody_talking_and_no_word():
+    room = Room(VIDEO)
+    room.run(5.0)
+    said = np.array([0.9, 0.0, 0.0, 0.0], dtype=np.float32)
+    step = room.engine._ears.step
+    room.engine._ears.step = lambda *a: (heard := step(*a)) and dataclasses.replace(heard, words=said, talk=0.99)
+    room.run(0.2)
+    assert all(p.words is said and p.talking for p in room.pieces[-5:])  # (what the ears say comes out)
+    n = len(room.pieces)
+    room.engine.late_blocks += 1  # the computer was too busy for a block
+    room.run(0.38)
+    after = room.pieces[n:]
+    assert len(after) == 19 and not any(p.talking or p.words is not None for p in after)
+    room.run(0.2)
+    assert room.pieces[-1].talking and room.pieces[-1].words is said  # and then it trusts its ears again
+
+
+def test_the_microphone_level_from_the_dashboard_counts_here_too():
+    loud = []
+    for gain in (1.0, 3.0, 40.0):
+        room = Room(np.zeros(EARS, dtype=np.float32) + 1e-9, echo_db=-186.0)
+        room.say(np.tile(VOICES["person"], 3)[:8 * EARS], 0.5, -40.0)
+        room.engine.mic_gain = gain
+        room.run(8.0)
+        loud.append(rms(room.left(5.0, 7.8)))
+    assert loud[1] == pytest.approx(3 * loud[0], rel=0.05)
+    assert loud[2] < 0.5 * 40 * loud[0] and room.pieces[-1].turned < 0.5  # far too much: its ears turn it down again

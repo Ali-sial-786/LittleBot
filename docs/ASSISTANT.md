@@ -65,21 +65,19 @@ wins over both). After an ssh change restart: `systemctl --user restart littlebo
 ## How a conversation goes
 
 1. "Hey LittleBot, what's the weather tomorrow?" in one breath works: what you said with the wake word is sent first.
-   With echo cancelling on, the assistant starts listening the moment it hears its name, and plays the "listening"
+   With its own ears (or echo cancelling) on, it starts listening the moment it hears its name, and plays the "listening"
    sound itself only if you wait for it (none when you go straight on). Speech-to-text then hears your question as
    you say it, not as a recording it has to catch up on: on the robot that ended turns about half a second sooner.
 2. LittleBot answers; its face follows its mood sentence by sentence (the brain tags its sentences `[happy]`,
    `[curious]` ...), and a card goes up when seeing helps (the forecast, a recipe, a list, a timer).
 3. It keeps listening for **8 seconds** (`assistant.follow_up_seconds`; 12 s when it asked you something): ask the
    next question without the wake word. Then it goes back to waiting for "Hey LittleBot".
-4. Talk over it to interrupt ("can you show me the hourly forecast?"): it pauses to listen, and your words stop
-   it (it carries on if there were none). Only a voice near the robot does this: a sound quieter than
-   `assistant.interrupt_near_level` (0.1) at the microphone, a far-off voice or the TV in the next room, never
-   pauses it. If far sounds still pause it, raise that number; if you have to speak up, lower it:
-   `ssh alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/set_config.py assistant.interrupt_near_level 0.15 && systemctl --user restart littlebot"`
+4. Talk over it to interrupt ("can you show me the hourly forecast?"): its voice gets softer at once and stops within
+   about half a second, and your words end its answer (it carries on if there were none). It hears you with its own ears,
+   which take its voice out of what the microphone hears: nothing has to be set for your room, and the dashboard has a
+   hearing test ([EARS.md](EARS.md)). A voice much quieter than yours, the TV in the next room, doesn't stop it.
    "Stop" quiets it at once; "wait" / "hold on" quiets it and it listens. `assistant.interrupt` can also be
-   `words` (it talks on until speech-to-text has your words; on the robot speech-to-text heard nothing over the
-   voice that way, 2026-12-11) or `stop_word` (only the stop words interrupt).
+   `words` (it talks on, softer, until speech-to-text has your words) or `stop_word` (only the stop words interrupt).
    Telling it to stop in any words ("stop talking", "shh", "end the call", "that's all", "can you be quiet")
    ends the conversation **without a word**; "wait" / "hold on" only pauses it and it listens. Words said while
    it's still thinking are added to your question (but a stop ends it there too). If it talks on after a "stop":
@@ -324,6 +322,19 @@ How to read it:
 
 ### You say "stop" while it talks, and it talks on
 
+First look which ears it used. The log says so at the start of every conversation:
+
+```bash
+ssh alisial3@littlebot.local "grep -a -E 'live audio: mic |own ears|live voice: (interrupted|false alarm|heard )|hearing test' ~/LittleBot/data/logs/littlebot.log | tail -30"
+```
+
+* `own ears: people are heard while it talks, and can stop it`: do the hearing test (dashboard → **Audio & devices**). It
+  says how loud you are next to its own voice and what would help. What the lines mean:
+  [EARS.md](EARS.md#what-the-journal-says).
+* Anything else, or `LittleBot's own ears could not start`: it went the way before, and the rest of this section is about that.
+
+#### The way before (`audio.ears: off`)
+
 While its voice plays, the microphone is shut to speech-to-text. Only two things open it
 (`littlebot/chatgpt/live_audio.py`, details in [CHATGPT.md](CHATGPT.md#barge-in-echo-cancelling)):
 
@@ -398,6 +409,8 @@ How to read it:
 | `deep_model` | `claude-sonnet-5-5` | think_harder's model (null: off) |
 | `max_requests_per_day` | `1000` | the brain's daily brake (answers and backup cards); 0 = no cap |
 | `barge_in` | `true` | talk over LittleBot to interrupt it |
+| `interrupt` | `talk` | what interrupts it: `talk` (somebody talking), `words` (once speech-to-text has their words) or `stop_word` |
+| `interrupt_voices` / `listen_to` | `family` / `family` | whose voice interrupts it, and whose words it answers: `family` (Who's who, with voice recognition on) or `anyone` |
 | `end_of_turn_ms` | `650` | without Deepgram: quiet this long ends your turn (shorter after a full sentence, longer after "and", "um") |
 | `first_speaker` | `true` | whoever spoke first is answered, in a busy room too (see "In a busy room") |
 | `floor_level_db` | `12` | their voice: as loud as it was give or take this; people further away are someone else |
@@ -424,7 +437,7 @@ Change one with `scripts/set_config.py`, e.g.
 | `assistant: the brain failed (timeout)` | no answer in time: LittleBot says sorry; check the internet |
 | `assistant: no speech-to-text is available; GPT-Live answers instead` | no key, no OpenAI key and no Vosk model |
 | `assistant: session ended (no words after the wake word) ... 0 turn(s)` although you spoke | read the `assistant no turn:` line after it (above, "It hears its name, then nothing") |
-| it talks on after "stop" | read the `live voice: barge-in ...` lines (above, "You say "stop" while it talks, and it talks on") |
+| it talks on after "stop" | the hearing test on the dashboard; above, "You say "stop" while it talks, and it talks on" |
 | `assistant: worrying words heard (category=...)` | the parents were alerted on the dashboard; the brain was told it may be an emergency |
 | `assistant: removed personal info before thinking: phone,email` | what kinds were taken out before the cloud (never the words) |
 | `assistant: the brain was not asked (too_young)` | the child is under `ai.min_age_months_for_cloud` |

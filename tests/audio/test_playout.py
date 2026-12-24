@@ -192,3 +192,28 @@ def test_there_is_nothing_to_go_back_to_before_it_said_anything():
     p, _ = played(words((1.0, 0.1)), 0.5)
     p.clear()
     assert p.rewind(0.0, 1.0) == 0.0  # what was dropped stays dropped
+
+
+def test_after_one_bad_moment_the_reserve_becomes_small_again():
+    """The Wi-Fi was away for 0.2 s, and everything after it comes that much later: from then on it isn't late."""
+    arrivals = [i * 0.02 + (0.2 if i > 100 else 0.0) for i in range(2000)]
+    _, soon = run(arrivals[:160], 3.0)
+    _, later = run(arrivals, 39.0)  # (10 ms less a second)
+    assert soon.target_s > BASE_S + 0.1 and later.target_s == pytest.approx(BASE_S, abs=0.011)
+    assert later.gaps == 1 and later.dropped_s == 0
+
+
+def test_a_voice_whose_sender_keeps_ahead_is_played_as_it_is():
+    """The assistant has whole sentences ready: nothing to wait for, to catch up with or to drop."""
+    sound = tone(20.0)
+    sound[-RATE // 10:] *= np.linspace(1.0, 0.0, RATE // 10, dtype=np.float32)  # it ends, and doesn't break off
+    clock = Clock()
+    p = Playout(RATE, now=clock, paced=True)
+    p.push(sound)
+    out = []
+    for block in range(1010):
+        clock.t = block * 0.02
+        out.append(p.pull(FRAME))
+    y = np.concatenate(out)
+    assert (p.caught_up_s, p.stretched_s, p.dropped_s, p.gaps) == (0.0, 0.0, 0.0, 0)
+    np.testing.assert_allclose(y[FRAME:len(sound)], sound[FRAME:], atol=1e-6)  # (from the first block on)
