@@ -84,10 +84,45 @@ wins over both). After an ssh change restart: `systemctl --user restart littlebo
    [You say "stop" while it talks, and it talks on](#you-say-stop-while-it-talks-and-it-talks-on).
 5. "Play a video", "start peekaboo", "go to sleep": it says so, then hands over the screen and speaker.
 
-### In a busy room: whoever asked first is answered
+### One person at a time
 
-With several people talking (dinner, a party, the TV on), speech-to-text hears everyone and only ends a turn on a
-pause that never comes, so LittleBot used to say nothing (or answer a mash of everyone after 30 s). Now each round
+With several people talking (dinner, visitors, the TV on), LittleBot listens to **the one who said "Hey LittleBot"**, whoever
+that is, until the conversation is over (`assistant.listen_to: starter`, `littlebot/assistant/one_to_one.py`):
+
+* Its ears follow that voice from the wake phrase on, also while others talk at the same time
+  ([EARS.md](EARS.md#one-voice-among-several)). With **Recognise family voices** on, voiceprints check them all the time,
+  which makes it much more reliable ([VOICES.md](VOICES.md#2-with-several-people-in-the-room): how it decides, and
+  how often it is wrong).
+* What others say isn't sent to speech-to-text at all: silence takes its place. So it doesn't end up in your question, your turn
+  ends when *you* stop talking however much they go on, and nobody else gets an answer.
+* Only you can talk over its voice (`assistant.interrupt_voices: starter`). "Stop", "wait", "hold on" and "be quiet" still work
+  for everybody.
+* Others talking don't keep the conversation open: 8 seconds without a word from you, and it goes back to waiting for "Hey
+  LittleBot".
+* **Somebody else's turn:** they say "Hey LittleBot", also in the middle of the conversation, and it is theirs. "Sam wants
+  to talk to you" works too: then it listens to whoever talks next.
+* In a voice game everybody may answer. A conversation that a button started belongs to whoever talks first.
+* When it isn't sure whose words those were, it takes them, and the brain is told that they may not have been meant for it: it
+  then answers only what is clearly said to LittleBot.
+
+Everybody's words again: Who's who → **Who LittleBot listens to in a conversation** → "Everybody who talks"
+(`assistant.listen_to: anyone`), or "Only the people on this list" (`family`): then nobody else gets an answer at all.
+
+The log says when a conversation changes hands (`assistant: somebody else said "Hey LittleBot": the conversation is theirs
+now`), when a turn got no answer (`assistant: 7 words from somebody else than the one it is talking with: no answer`), and at the
+end how it went (`assistant: the one it talked with: 21 s of talking were theirs, 14 s somebody else's and left out, ...`).
+
+### Somebody new
+
+Somebody whose voice LittleBot has never heard gets their answer like anybody else. After it LittleBot asks for their name, and
+from then on it knows them (`assistant.ask_names`, `littlebot/assistant/meeting.py`). Only with **Recognise family voices** on.
+How it goes, what is kept and what isn't: [VOICES.md](VOICES.md#1-set-it-up).
+
+### When everybody is heard: whoever asked first is answered
+
+With `listen_to: anyone` (and where voices can't be told apart: without its own ears and with voice recognition off),
+speech-to-text hears everyone and only ends a turn on a
+pause that never comes, so LittleBot used to say nothing (or answer a mash of everyone after 30 s). There each round
 has one voice holding **the floor** (`assistant.first_speaker`, `littlebot/assistant/floor.py`):
 
 * The first voice heard holds it: the one that said "Hey LittleBot", or the first to talk after an answer. Its
@@ -155,6 +190,8 @@ brain is asked, and it says "Let me look." meanwhile. An answer you talked over 
   children). When the words sound like a child's (simple words, the child's name, a who-is-talking note saying a
   child), it answers simply, warmly and in at most `ai.max_words` words (60; "Longest answer to a child" on the
   Assistant page), keeping grown-up topics for grown-ups.
+* **Only the one it is talking with is heard** ([above](#one-person-at-a-time)): worrying words of somebody else in the
+  room are noticed only if they say "Hey LittleBot" first. LittleBot is no alarm and never listens in on the room.
 * **A minimum age** (`ai.min_age_months_for_cloud`, 0 = any age): under it the brain isn't asked and LittleBot
   says its internet brain is switched off.
 * **A daily brake**: at most `assistant.max_requests_per_day` (1000) brain requests a day, answers and backup cards
@@ -170,13 +207,15 @@ brain is asked, and it says "Let me look." meanwhile. An answer you talked over 
 
 Both are opt-in and run on the robot only (only a name reaches the brain, never a voiceprint or a picture):
 
-* **Voice** (docs/VOICES.md): with **Recognise family voices** on (dashboard → Privacy) and each grown-up's voice
-  recorded (Profile → Who's who), the assistant recognises who said "Hey LittleBot" and who said each turn, in the
-  background (an answer never waits for it), and the brain is told "the person talking is Ali (dad)". It then uses
-  your name now and then and your own memories ("my sister" means *your* sister).
-* **Over the whole conversation** (`littlebot/assistant/who.py`): one clear turn is enough; after that a short
-  "yes" or an unclear turn that still sounds closest to you keeps you as the speaker, while a turn that clearly
-  sounds like someone else switches at once (and one that is too close to call makes it "probably" only).
+* **Voice** ([VOICES.md](VOICES.md)): with **Recognise family voices** on (dashboard → Privacy), the assistant recognises who
+  said "Hey LittleBot", in the background (an answer never waits for it), and the brain is told "the person talking is
+  Ali (dad)". It then uses your name now and then and your own memories ("my sister" means *your* sister). It knows the voices
+  that were recorded on Who's who, and those of the people who told it their name ([Somebody new](#somebody-new)).
+* **Over the whole conversation**: everything you say in it adds to what LittleBot knows of your voice, so it gets surer
+  with every sentence, and a short "yes" doesn't lose track of you. When somebody else takes the conversation over, who
+  that is is open again. (With `listen_to: anyone` each turn is looked at by itself, `littlebot/assistant/who.py`: one clear
+  turn is enough; after that a short or unclear one that still sounds closest to you keeps you as the speaker, and one that
+  clearly sounds like someone else switches at once.)
 * **Voice and face together**: a voice that isn't clear on its own but is closest to the one grown-up in front of
   the camera is them. With face recognition on and no voice to go on, the one grown-up in view is "probably" them.
 * **Learning by talking**: say "I'm Ali" (or "it's her dad") and that turn's voiceprint is kept for you; turns it is
@@ -410,9 +449,11 @@ How to read it:
 | `max_requests_per_day` | `1000` | the brain's daily brake (answers and backup cards); 0 = no cap |
 | `barge_in` | `true` | talk over LittleBot to interrupt it |
 | `interrupt` | `talk` | what interrupts it: `talk` (somebody talking), `words` (once speech-to-text has their words) or `stop_word` |
-| `interrupt_voices` / `listen_to` | `family` / `family` | whose voice interrupts it, and whose words it answers: `family` (Who's who, with voice recognition on) or `anyone` |
+| `listen_to` | `starter` | whose words count: `starter` (whoever said "Hey LittleBot", see "One person at a time"), `family` (the same, but only people on Who's who, with voice recognition on) or `anyone` |
+| `interrupt_voices` | `starter` | whose voice can talk over it: `starter` (the one it is talking with), `family` or `anyone` |
+| `ask_names` | `true` | somebody it has never heard before gets their answer, then it asks for their name to remember their voice (only with voice recognition on) |
 | `end_of_turn_ms` | `650` | without Deepgram: quiet this long ends your turn (shorter after a full sentence, longer after "and", "um") |
-| `first_speaker` | `true` | whoever spoke first is answered, in a busy room too (see "In a busy room") |
+| `first_speaker` | `true` | with `listen_to: anyone`: whoever spoke first is answered (see "When everybody is heard") |
 | `floor_level_db` | `12` | their voice: as loud as it was give or take this; people further away are someone else |
 | `busy_end_of_turn_ms` | `800` | busy room: their turn ends this long after their own voice stopped (x1.4 for a child) |
 | `people_memories` | `true` | after a chat with someone it recognised, keep what it learned about the people it knows (see "The people it knows") |

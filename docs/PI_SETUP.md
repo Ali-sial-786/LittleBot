@@ -109,6 +109,7 @@ What it does (idempotent - safe to run again after `git pull`):
 | Live voice | `pip install -e ".[live]"` as its own step: aiortc for GPT-Live voice ([CHATGPT.md](CHATGPT.md)), prebuilt aarch64 wheels (~40 MB, nothing compiled). A failure only warns; `--no-live` skips it |
 | Face and hand models | `scripts/download_models.py yunet hands sface` (vision module; ~47 MB into `models/`: the face detector, the hand models that count fingers on the robot and SFace, which recognises family members only once a parent switches it on (section 8); skipped when already verified; needs internet; `--no-models` skips) |
 | Wake word | "Hey LittleBot" starts live voice ([CHATGPT.md](CHATGPT.md#wake-word-hey-littlebot)), heard offline on the robot: `pip install -e ".[local-stt]"` (vosk, one prebuilt aarch64 wheel, ~3 MB) and `scripts/download_models.py vosk-en` (40 MB download, unpacked to `models/vosk-model-small-en-us-0.15/`, ~140 MB RAM while the wake word is on). A failure only warns; `--no-wake-word` skips both, `--no-models` only the model |
+| Voices | what "Recognise family voices" needs once a parent switches it on (section 8, off by default), and what makes LittleBot listen to one person among several reliably: `pip install -e ".[voices]"` (sherpa-onnx, one prebuilt aarch64 wheel, ~17 MB) and `scripts/download_models.py voices` (two models, 57 MB). A failure only warns; `--no-voices` skips both, `--no-models` only the models |
 | Files | `data/logs/`; `config/local.yaml` from `config/hardware.example.yaml` and `.env` from `.env.example` **only if missing**; `.env` set to mode 600 |
 | Sound output | `scripts/set_default_speaker.sh`: the USB speaker and USB microphone become the default sound devices instead of the HDMI screen (a WirePlumber rule in `~/.config/wireplumber` + `wpctl set-default`; no sudo). A failure only warns; `--no-audio-default` skips it |
 | Sound through PipeWire (opt-in) | Only with `--echo-cancel`: the apt packages `pipewire-alsa libspa-0.2-modules libpipewire-0.3-modules`, then `scripts/setup_echo_cancel.sh`. LittleBot then plays through PipeWire, so its own ears also hear you while it sings or shows a video ([Echo cancelling](#echo-cancelling)). A failure only warns |
@@ -116,7 +117,7 @@ What it does (idempotent - safe to run again after `git pull`):
 
 Options: `--with-service` (autostart, section 10), `--headless-service`, `--enable-i2c`
 (later, for the servo board), `--system-opencv`, `--dev` (pytest on the Pi),
-`--skip-apt`, `--no-chromium`, `--no-models`, `--no-live`, `--no-wake-word`, `--no-audio-default`,
+`--skip-apt`, `--no-chromium`, `--no-models`, `--no-live`, `--no-wake-word`, `--no-voices`, `--no-audio-default`,
 `--echo-cancel` (section [Echo cancelling](#echo-cancelling)), `--yes`. See `scripts/install_pi.sh --help`.
 
 The wake word keeps the USB microphone open while it is switched on (**Assistant** → **Wake word**), and
@@ -297,18 +298,19 @@ view at the start` and `live voice: told who is in view (N known)`. `face recogn
 
 ### Recognising family voices (optional)
 
-So the voice chat knows which grown-up is talking, from "Hey LittleBot" on. Runs on the robot; only
-voiceprints (192 numbers per sample) are kept, never recordings ([VOICES.md](VOICES.md)). Off by
+So the voice chat knows who is talking, from "Hey LittleBot" on, tells the one it is talking with from everybody else in
+the room, and asks people it has never heard for their name. Runs on the robot; only
+voiceprints (704 numbers per sample) are kept, never recordings ([VOICES.md](VOICES.md)). Off by
 default.
 
-1. Once: `.venv/bin/python -m pip install -e '.[voices]'` (sherpa-onnx, prebuilt for the Pi) and
-   `.venv/bin/python scripts/download_models.py voices` (26 MB, SHA-256 checked), then
+1. The installer and `scripts/update.py` bring what it needs; else, once: `.venv/bin/python -m pip install -e '.[voices]'`
+   (sherpa-onnx, prebuilt for the Pi) and `.venv/bin/python scripts/download_models.py voices` (57 MB, SHA-256 checked), then
    `systemctl --user restart littlebot`.
 2. Dashboard **Privacy** → switch on **Recognise family voices** (the microphone must be on too).
 3. Dashboard **Profile** → **Who's who** → **Record voice** next to each grown-up: they read the three
-   sentences on the screen to the robot (about 20 s), alone, in a quiet room.
+   sentences on the screen to the robot (about 20 s), alone, in a quiet room. (Or just talk with it: it asks who you are.)
 
-In the journal, look for `voice recognition: model loaded in ... ms`, `voice recognition: recording
+In the journal, look for `voice recognition: two models loaded in ... ms`, `voice recognition: recording
 kept (...)` and, in a voice chat, `live voice: the wake phrase was recognised by voice in ... ms` and
 `live voice: told who is talking, by voice`. Names and voiceprints are never logged.
 

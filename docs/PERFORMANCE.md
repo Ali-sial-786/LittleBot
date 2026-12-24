@@ -81,7 +81,7 @@ which at start: `memory: 3.9 GB RAM, keeping more loaded (system.memory: auto)`.
 | | small (2 GB) | roomy (4 GB) | What it buys |
 |---|---|---|---|
 | Face recognition models (~110 MB) | dropped after 2 min unused | kept while recognition is on | every chat knows who is there at once, no ~0.4-1 s reload |
-| Voice recognition model (~75 MB) | dropped after 2 min unused | kept while recognition is on | who woke it is known at once |
+| Voice recognition models (~65 MB for one, ~120 MB for both) | only the first one, dropped after 2 min unused | both, kept while recognition is on | who woke it is known at once; two models make half as many mistakes ([VOICES.md](VOICES.md)) |
 | A closed card's drawings and pictures (bounded caches, ~10-40 MB) | freed at once | kept | a card asked for again comes back at once, its picture not downloaded again |
 | Face detection with the browser open | 1.5/s (as when asleep) | full rate (`camera.detect_fps`) | the eyes keep following you, someone arriving is noticed |
 

@@ -15,6 +15,8 @@ valid; where it says that something awaits the hardware, the newer pages under `
 |---|---|---|
 | **LittleBot's own ears**: it hears people while it talks (with the assistant's voice and GPT-Live's), sings or shows a video, instead of choosing between "hears itself" and "doesn't hear you" (`docs/EARS.md`) | simulated rooms, recordings of real loudspeakers in rooms, a real PipeWire with virtual devices, a real WebRTC call to a local stand-in | the hearing test on the dashboard (**Audio & devices**), then a conversation |
 | **Its own word spotter** for "Hey LittleBot", "stop", "wait", "be quiet" | the same | "Hey LittleBot" during a song and a video; "stop" in the middle of an answer |
+| **One person at a time**: with several people talking it only picks up the one who said "Hey LittleBot", by a network that follows that voice and, with "Recognise family voices" on, by voiceprints (`docs/ASSISTANT.md`, `docs/VOICES.md`) | 220 made-up conversations of 40 people it had never heard, in simulated rooms, through the whole chain | two people at the table: one asks, the other talks in between and at the same time; then the other one says "Hey LittleBot" |
+| **Somebody new** gets their answer, is then asked for their name, and is known the next time | whole conversations with made-up voices, unit tests | a visitor, with "Recognise family voices" on |
 | **"Stop" without a conversation**: ends a song, story or timer; "stop the video" | unit tests, simulated rooms | say it during a song |
 | **Smooth voice on bad Wi-Fi**: lost packets are filled in instead of stopping the voice for 0.3 s | simulated networks from good to bad | a conversation far away from the router |
 | **Songs, stories and typed answers without crackling** while LittleBot is busy with something else: 0.3 s of sound in reserve instead of 35 ms | a real PipeWire, with the program kept very busy: 57 gaps before, none now | a song while a card is on the screen |
@@ -129,6 +131,9 @@ tunnels; rebinding pages never send "localhost"); LAN mode is plain HTTP (truste
 
 - **LittleBot's own ears, its word spotter and the smoother voice have not run on the robot yet.** Their numbers come
   from simulated rooms and recordings (`docs/EARS.md`); `audio.ears: off` brings the old way back.
+- **Telling voices apart is never perfect**, least of all for a word or two, with two people talking at once, or with the
+  television on (`docs/VOICES.md` has the numbers, from simulated rooms). In doubt LittleBot listens. `assistant.listen_to:
+  anyone` brings the old way back.
 - Performance numbers are desktop measurements unless they say otherwise (`docs/PERFORMANCE.md`).
 - **YouTube playback is unverified** (sandbox network blocked by YouTube). Chromium on the 4 GB Pi 5 should
   fit (it was expected to be tight on 2 GB); fallbacks are documented in `docs/YOUTUBE_ON_PI.md`.

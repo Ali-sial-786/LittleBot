@@ -7,6 +7,7 @@ doesn't hear you. It is the same for both of its voices, the assistant ([ASSISTA
 
 * [What was wrong before](#what-was-wrong-before)
 * [How it works now](#how-it-works-now)
+* [One voice among several](#one-voice-among-several)
 * [What it gets used to by itself](#what-it-gets-used-to-by-itself)
 * [What you notice](#what-you-notice)
 * [Try it in your room: the hearing test](#try-it-in-your-room-the-hearing-test)
@@ -64,6 +65,24 @@ Wi-Fi packet is filled in instead of stopping the voice for a third of a second
 (`littlebot/chatgpt/voice_rtp.py`, `littlebot/audio/playout.py`). Songs, stories and typed answers are played by LittleBot's
 own process as before, but with 0.3 s of sound in reserve instead of 35 ms (`littlebot/audio/devices.py`).
 
+## One voice among several
+
+With more people in the room, LittleBot listens to the one who said "Hey LittleBot"
+([ASSISTANT.md](ASSISTANT.md#one-person-at-a-time)). How loud or how high a voice is doesn't tell who it is, and a
+voiceprint takes a second of somebody talking alone. So the ears have a third network that does what people do at a party: it is
+given a moment of one voice, the wake phrase, and from then on says 50 times a second how much of what the microphone
+hears is that voice and how much is somebody else. What isn't theirs is taken away, band by band, also while two people talk
+at the same time (`littlebot/audio/ears/follow.py`).
+
+* It gets to know the voice better while the conversation goes on, and a voiceprint, if **Recognise family voices** is on,
+  helps it from the first syllable.
+* While LittleBot talks, only the voice it follows turns LittleBot's down and stops it. Somebody else at the table, or the
+  television, doesn't.
+* It knows a voice after a fraction of a second, but not always: with people it had never heard before it took somebody for
+  somebody else 10 % of the time after half a second of talking, 6 % after a second, 4 to 5 % after two. In a conversation its mistakes
+  are put right by the voiceprints and by everything else that was said ([VOICES.md](VOICES.md#2-with-several-people-in-the-room)).
+* The moment of the voice stays in memory for as long as the conversation lasts, and is never compared with anything saved.
+
 ## What it gets used to by itself
 
 * **A microphone that is far too loud** (some USB microphones give six times as much as others). People are turned down to
@@ -89,8 +108,9 @@ own process as before, but with 0.3 s of sound in reserve instead of 35 ms (`lit
 * A cough, a clatter or a baby's babbling turns the voice down for a moment, no more.
 * If you didn't mean to interrupt, say "sorry, go on", and it carries on with what it was saying. The same helps when it
   stopped although nobody said anything.
-* With **Recognise family voices** on, only the family's voices stop it (`assistant.interrupt_voices`). "Stop" works for
-  everybody.
+* With several people in the room only the one it is talking with can talk over it (`assistant.interrupt_voices`). "Stop",
+  "wait", "hold on" and "be quiet" work for everybody, and so does "Hey LittleBot": whoever says it has the conversation from
+  then on.
 
 **Between conversations**, also while it sings, tells a story, or shows a video:
 
@@ -156,7 +176,8 @@ There is normally nothing to set. In `config/local.yaml`:
 |---|---|---|
 | `audio.ears` | `auto` | `auto`: in conversations and for the wake word. `calls`: only in conversations. `off`: the way it was before |
 | `assistant.interrupt` | `talk` | what interrupts the assistant. `talk`: somebody talking, at once. `words`: it talks on, softer, and stops when speech recognition has their words. `stop_word`: only "stop", "wait" ... |
-| `assistant.interrupt_voices` | `family` | whose voice can interrupt the assistant: `family` (those on Who's who, with voice recognition on) or `anyone` |
+| `assistant.interrupt_voices` | `starter` | whose voice can interrupt the assistant: `starter` (the one it is talking with), `family` (those on Who's who, with voice recognition on) or `anyone` |
+| `assistant.listen_to` | `starter` | whose words count at all: the same three ([ASSISTANT.md](ASSISTANT.md#one-person-at-a-time)). Both also for GPT-Live |
 | `chatgpt.live_barge_in` | `auto` | `off`: one at a time; LittleBot finishes its sentence whatever you say (for the assistant: `assistant.barge_in: false`) |
 | `chatgpt.live_barge_in_max_pitch_hz` | `260` | a voice higher than this is a small child's and doesn't stop it (a "stop" still does, up to 400 Hz) |
 | `chatgpt.live_barge_in_false_alarm_ms` | `2500` | no words from you by then: its voice carries on (the assistant already after 1.2 s) |
@@ -269,6 +290,8 @@ LittleBot" (before 1.5 s). "Stop" ends a story after 0.3 s, "be quiet" after 0.4
 | `ears/delay.py`, `ears/echo.py` | how late the echo is; the adaptive filter (partitioned-block frequency-domain Kalman filter) and the gain per band |
 | `ears/bands.py`, `ears/net.py`, `ears/listen.npz` | the 31 bands, the recurrent networks in plain numpy, and the hearing network's weights |
 | `ears/words.py`, `ears/words.npz` | the word spotter |
+| `ears/follow.py`, `ears/follow.npz` | following one voice among several |
+| `ears/attention.py`, `ears/one_voice.py` | whether somebody who begins to talk is the one it is talking with; the sound with nobody else in it |
 | `ears/front.py` | all of these together, 10 ms at a time |
 | `ears/loudness.py` | people as loud as speech recognition is used to, whatever the microphone |
 | `ears/talk_over.py`, `ears/outbox.py` | softer, stop or carry on; what is sent of the microphone, from the first word on |
@@ -305,9 +328,12 @@ whole sound process, which wakes up for every 20 ms of sound, takes about 10 %. 
 three times slower, so expect a fifth to a third of one of its four cores. The process needs about 50 MB of memory.
 `.venv/bin/python scripts/diagnose.py --section audio` measures it on the robot itself (`own_ears`).
 
+Following one voice ([above](#one-voice-among-several)) takes another 2.6 % of a core on the development computer, only while a
+conversation is going on.
+
 ### How the networks were made
 
-Both are small recurrent networks (GRU layers), trained with PyTorch on a normal computer in under an hour each and exported
+All three are small recurrent networks, trained with PyTorch on a normal computer in an hour or so each and exported
 to numpy files. Their sound was put together from public recordings, played through simulated and real rooms, loudspeakers
 and microphone chips (gain control, noise suppression, distortion, clock drift), at levels from "the person is much
 louder" to "the echo is much louder". They learned on some speakers and rooms and were tested on others. **No recording from
@@ -321,10 +347,17 @@ this family or from this robot was used.**
   from 27 hours of mixed sound with the words, similar words ("stock", "little boy") and ordinary sentences, also with
   LittleBot's own voice saying them, and then from another 19 hours of people simply talking, with extra practice on whatever
   it had mistaken for a word there.
+* **The following network** (`follow.npz`, 1.26 million weights): every 20 ms it gets 80 frequency bands of what the microphone
+  hears. Its first LSTM layer (256 cells) makes a sketch of the voices in it; its second compares that with the moment of the
+  voice to follow, and with its voiceprint if there is one, and says which part of each band is that voice and who is
+  talking. It learned from 75 hours of made-up scenes of one to four people in simulated rooms, with voices from three
+  collections with thousands of speakers, noise, LittleBot's own voice in the background and the microphone chip's processing.
 
 | Data | Used for | Licence |
 |---|---|---|
 | [LibriSpeech](https://www.openslr.org/12) | people talking, and the voice in the hearing test | CC BY 4.0 |
+| [Multilingual LibriSpeech](https://www.openslr.org/94) (English) | many different voices, to tell them apart | CC BY 4.0 |
+| [Common Voice](https://commonvoice.mozilla.org) | voices at home, with all kinds of microphones | CC0 |
 | [Microsoft AEC Challenge](https://github.com/microsoft/AEC-Challenge) | real loudspeaker echoes in real rooms, with and without people talking over them | CC BY 4.0 |
 | [Speech Commands](https://arxiv.org/abs/1804.03209) | short words, "stop" among them | CC BY 4.0 |
 | [DEMAND](https://zenodo.org/records/1227121) | household and street noise | CC BY 4.0 |

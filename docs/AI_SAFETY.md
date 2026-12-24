@@ -310,23 +310,35 @@ the main safeguard; the code checks are a backstop.**
   [VOICES.md](VOICES.md)). The same people as Who's who; a parent presses **Record voice** and the
   person reads three sentences to the robot's microphone (about 20 s), and a grown-up saying who
   they are in a voice chat ("I'm Ali") teaches it too. It only runs while this switch and the
-  microphone switch are on, checked before any sound is looked at; switched off, the wake word keeps
-  no copy, a call buffers nothing and no voiceprint is computed.
-  * **What is stored, where:** table `voice_samples` in the same database: per sample, 192 numbers
-    from the speaker model (768 bytes), which model made them, whether recorded or learned in a chat,
-    and when; at most 8 recorded and 8 learned per person, the oldest go first. **No recording is
-    ever stored**: the table only accepts rows of at most 2 KB. The dashboard's recording, the wake
-    phrase and the call's copy of a turn are looked at in memory and dropped.
+  microphone switch are on, checked before any sound is looked at; switched off, no voiceprint is
+  made and nobody is recognised or asked for a name.
+  * **People it doesn't know** (visitors, too): after their answer LittleBot asks for their name and says why ("I'd like to
+    remember your voice for next time"). Only if they tell it are they put on Who's who with a voiceprint. If they'd
+    rather not, nothing is stored. A parent can switch the question off (Who's who → **Ask new people for their name**)
+    and delete anybody there. Tell visitors that it can do this.
+  * **What is stored, where:** table `voice_samples` in the same database: per sample, 704 numbers
+    from the two voice models (under 3 KB), which models made them, how much talking is behind them, whether recorded or
+    learned in a chat, and when; at most 8 recorded and 8 learned per person, the oldest go first. **No recording is
+    ever stored**: the table only accepts rows far too small for sound. The dashboard's recording, the wake
+    phrase and the last seconds of a conversation are looked at in memory and dropped.
   * **What leaves the robot:** never sound or the numbers (never logged or shown either; logs say
     counts and scores, never names). During a voice chat only the **name and role** of who is
     talking go to the voice: a line in the instructions ("The grown-up who woke you sounds like Ali
     (dad), by voice.") and one quiet note when the speaker changes. A voice that isn't clearly one
     person's is never named (threshold `voices.match_threshold`, 0.5, plus a margin), and the little
     one's voice is never a note. With `ai.share_child_name` off, the nickname becomes "the little one".
-    Other parts of LittleBot get a `voice.speaker` event with the same name and role, on the robot.
+    Other parts of LittleBot get a `voice.speaker` event with the same name and role, on the robot. The name somebody new
+    says goes to speech-to-text and the brain like all their words.
   * **How to delete it:** Profile → Who's who: **Forget voice** next to a person, the bin (the person
     and everything about them) or **Forget all faces** (everyone). Switching the setting off stops it
     and unloads the model but keeps the voiceprints until you delete them.
+* **Several people in the room.** LittleBot listens to the one who said "Hey LittleBot" until the conversation is over
+  ([ASSISTANT.md](ASSISTANT.md#one-person-at-a-time)). What the others say is left out on the robot: speech-to-text gets silence
+  in its place, so most of it never reaches the cloud (where LittleBot isn't sure whose words those were, it hands them over). It
+  does this with the voice switch above off as well, by the sound of the wake phrase, which stays in memory until the
+  conversation is over and isn't compared with anything saved. "Stop", "wait", "hold on", "be quiet" and "Hey LittleBot"
+  work for everybody. Worrying words (above) are looked for in what it is told, so they are noticed from whoever it is talking
+  with.
 * **WhatsApp calls** ([CALLS.md](CALLS.md)) are outside the AI altogether. A grown-up asks for a call (a turn
   voice recognition says was the child's is refused, and only people on the parent's list can be called);
   LittleBot opens WhatsApp Web and presses the buttons. Enforced in code: nothing from WhatsApp's page (chat

@@ -143,9 +143,11 @@ on the robot. How it works, the settings, and a **hearing test** for your room: 
 
 * **Noises don't stop it.** A cough, a clatter or a TV in the next room turn its voice down for a moment at most. A
   baby's babbling doesn't stop it either (its pitch is too high).
-* **Somebody else.** When voice recognition is on ([VOICES.md](VOICES.md)) and it knows which grown-up it is talking
-  with, someone else it recognises talking over it doesn't stop it: they are talking to each other. The journal then
-  says "false alarm (voice recognition says it was Ira, not who it is talking with)".
+* **Somebody else.** The call is with whoever said "Hey LittleBot" ([ASSISTANT.md](ASSISTANT.md#one-person-at-a-time) says
+  how; `assistant.listen_to` and `interrupt_voices` count for these calls, too). Others talking over its voice don't stop it, and
+  ChatGPT gets silence in place of what they say, so it doesn't answer them. Somebody else says "Hey LittleBot": from then on
+  it is their call. "Stop" and "wait" work for everybody. A voice LittleBot has never heard is asked for its name after the
+  first answer ([VOICES.md](VOICES.md#1-set-it-up)).
 * **Didn't mean to?** Say "oops, go ahead", "sorry, carry on", "never mind, keep going" or similar, and it carries on
   from where it stopped, without starting over.
 * **Nobody after all?** If no words of yours reach ChatGPT within 2.5 s and nobody is talking, its voice plays on from

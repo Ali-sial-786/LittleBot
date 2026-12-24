@@ -15,12 +15,17 @@ LittleBot's own ears, its word spotter and the smoother voice were built and mea
    nobody saying anything (it must not stop by itself).
 4. **Between conversations:** "Hey LittleBot" during a song and during a video; "stop" during a song; "stop the video". A song
    while a card is on the screen: it must not crackle.
-5. **An evening with the TV on:** does it start conversations nobody asked for? The Assistant page says what it heard and when.
-6. **If something isn't right,** the result of the hearing test and these lines say why (no words that were said, only
-   times and levels):
+5. **Two people at the table** ([docs/ASSISTANT.md](docs/ASSISTANT.md#one-person-at-a-time)), with "Recognise family voices" on:
+   one asks LittleBot something while the other goes on talking. Only the first one gets an answer, and only they can talk over
+   it. Then the other one says "Hey LittleBot".
+6. **A visitor** says "Hey LittleBot, ...": they get their answer, then it asks for their name. The next time it knows them.
+7. **An evening with the TV on:** does it start conversations nobody asked for? The Assistant page says what it heard and when.
+8. **If something isn't right,** the result of the hearing test and these lines say why (no words that were said, only
+   times, levels and how much was whose):
 
    ```bash
-   journalctl --user-unit littlebot --since "1 hour ago" | grep -E "live audio|live voice|wake word|audio:|hearing test"
+   journalctl --user-unit littlebot --since "1 hour ago" | \
+     grep -E "live audio|live voice|wake word|audio:|hearing test|the one it talked with|somebody else"
    ```
 
 A robot built from parts starts with [HARDWARE_ARRIVAL_CHECKLIST.md](HARDWARE_ARRIVAL_CHECKLIST.md) instead.
@@ -52,6 +57,8 @@ A robot built from parts starts with [HARDWARE_ARRIVAL_CHECKLIST.md](HARDWARE_AR
 
 * The word spotter was trained with made-up voices for "Hey LittleBot" and real ones for "stop". If one of you is heard
   less well than the others in the hearing test, that is the next thing to work on.
+* Whose words are whose is told by the voices alone. How many faces the camera sees, and which way somebody looks, would say
+  more about whether somebody is talking to LittleBot.
 * Dashboard: drag to reorder the approved videos (up and down buttons exist).
 * Gestures: the wave detector is experimental – collect real (non-recorded) tuning feedback before
   enabling `vision.gestures_enabled` by default.

@@ -64,6 +64,7 @@ remove them.
 | **Activities** | 43 short, caregiver-assisted activities for 6 months – 5 years: peekaboo, clapping, waving, animal sounds, first words, musical turn-taking, imitation, hide-the-toy, 10 public-domain songs, colours, shapes, counting, letters, body parts, matching, memory, movement and dancing, stories, feelings, problem-solving, pretend play. No scoring, no "diagnosis". Write your own in YAML (`docs/ACTIVITY_GUIDE.md`). |
 | **Parent dashboard** | Phone-first web app: status, big STOP, activities with caregiver prompts, approved videos and limits, face controls, child profile, the Assistant (type to it, its voices, what the AI may know, ChatGPT and live voice), privacy switches, motion simulator, devices, simulator. Setup-code first run, hashed password, CSRF protection, localhost-only unless you opt in. |
 | **Videos** | Parent allowlist of YouTube videos/playlists played through YouTube's official embedded player, with session/daily limits, no autoplay into unapproved content, off by default under 18 months. |
+| **One person at a time** | With several people talking LittleBot only picks up **the one who said "Hey LittleBot"**, until the conversation is over or somebody else says it: a network of its own follows that voice, also while others talk at the same time, and (opt-in) voiceprints check it, all on the robot. What others say isn't answered, doesn't interrupt it and isn't sent anywhere. Somebody whose voice is completely new gets their answer first; then it asks for their name and knows them the next time (`docs/VOICES.md`). |
 | **Hearing** | LittleBot hears you **while it talks, sings or shows a video**: its own echo canceller, a small neural network trained for this and its own word spotter for "Hey LittleBot", "stop", "wait" and "be quiet", all on the robot and in plain numpy. A one-minute hearing test for your room. No thresholds to tune (`docs/EARS.md`). |
 | **Sound** | Gentle synthesised sound effects and melodies, espeak-ng voice (Piper / OpenAI optional), the voice of a conversation repaired when the Wi-Fi loses a piece of it, hard volume ceiling, nothing recorded or stored. |
 | **Camera** | Local face detection (YuNet, Haar fallback) at reduced resolution; eyes follow the child; wakes when someone arrives; no recognition, no images stored or sent. |
@@ -101,7 +102,7 @@ GitHub runs them for every pull request and every change on the default branch (
 | `docs/CALLS.md` | Video calls through WhatsApp on the robot's screen: linking, what to say, when it shuts down, privacy (not tried on the robot yet) |
 | `docs/TRAFFIC.md` | "How long to get to work?": live driving times from TomTom (a free key) or Google Maps, saved places, what it costs, privacy (not tried on the robot yet) |
 | `docs/REMOTE.md` | The dashboard away from home through Tailscale: setting it up, phones, Data saver, why Funnel is refused (not set up on the robot yet) |
-| `docs/VOICES.md` | Recognising family voices (opt-in, on the robot): setup, privacy, troubleshooting |
+| `docs/VOICES.md` | Voices: several people in the room, knowing who is talking, meeting somebody new (opt-in, on the robot); setup, privacy, how well it works, troubleshooting |
 | `docs/DEV_CONVENTIONS.md`, `docs/modules/*.md` | For developers |
 | `hardware/README.md` | The two 3D-printable enclosures: parts, hardware lists, assembly, safety |
 
