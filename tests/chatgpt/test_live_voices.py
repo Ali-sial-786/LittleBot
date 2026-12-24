@@ -98,7 +98,8 @@ async def call(ctx, tmp_path):
 async def connect(svc: LiveVoiceService, server: FakeOpenAI, carry: Any = None) -> None:
     result = await svc.start_session(parent_present=True, carry=carry)
     assert result["ok"], result
-    await wait_for(lambda: server.channel_ready.is_set() and svc.status().get("phase") == "listening")
+    await wait_for(lambda: server.channel_ready.is_set() and svc.status().get("phase") == "listening"
+                   and svc._call.channel.readyState == "open")  # noqa: SLF001 - (its own end opens a moment later)
 
 
 def instructions(server: FakeOpenAI) -> str:
