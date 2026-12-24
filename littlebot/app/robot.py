@@ -44,6 +44,7 @@ SUBSYSTEMS: tuple[tuple[str, str], ...] = (
     ("live", "littlebot.chatgpt"),
     ("wake", "littlebot.audio.wakeword"),  # after audio + live: it shares the mic and starts live voice
     ("power", "littlebot.power"),  # the battery monitor (quiet, "not fitted", on mains power); uses the rest when empty
+    ("backup", "littlebot.core.backup"),  # a copy of the settings and the database every day
 )
 
 

@@ -1,4 +1,4 @@
-// Settings: password, sessions, dashboard access (LAN opt-in), weather & time, system info, events, config, power.
+// Settings: password, sessions, dashboard access (LAN opt-in), weather & time, backups, system info, events, config, power.
 
 import { get, post, put } from '../api.js';
 import { banner, button, clear, confirmDialog, fmtDuration, h, icon, pageHead, setText, titleCase, toast } from '../ui.js';
@@ -65,6 +65,16 @@ export default {
         wxBanner, h('div', { class: 'btn-row', style: { alignItems: 'center' } }, wxWhere, wxChange), wxForm, wxKv,
         h('div', { class: 'btn-row' }, button('Check the weather now', { kind: 'soft', iconName: 'cloud', onClick: checkWeather })), wxResult));
 
+    // Backups: LittleBot copies its settings every day; one can be made now and kept on another device.
+    const bkState = h('p', { style: { margin: 0 }, text: 'Looking…' });
+    const bkBanner = h('div');
+    const bkMake = button('Back up now', { kind: 'soft', iconName: 'check', onClick: makeBackup });
+    const bkGet = h('a', { class: 'btn soft', hidden: true, download: '' }, icon('download'), h('span', { text: 'Download the newest' }));
+    const backupCard = h('section', { class: 'card span-2' }, h('div', { class: 'card-head' }, h('h2', {}, icon('history'), 'Backups')),
+      h('div', { class: 'stack' },
+        h('p', { class: 'muted', text: "LittleBot copies its settings, the family's profiles and this robot's hardware settings every day, and puts the newest copy back by itself if its database is ever damaged. A copy on your own computer also helps when the memory card fails. API keys and the ChatGPT sign-in are never in it; it does hold private things, so keep it safe." }),
+        bkBanner, bkState, h('div', { class: 'btn-row' }, bkMake, bkGet)));
+
     view.append(
       pageHead('Settings', 'Your parent account, how to reach the dashboard, and system details.'),
       h('div', { class: 'grid two' },
@@ -80,6 +90,7 @@ export default {
               } })))),
         h('section', { class: 'card span-2' }, h('div', { class: 'card-head' }, h('h2', {}, icon('wifi'), 'Dashboard access')), accessBox),
         weatherCard,
+        backupCard,
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('cpu'), 'System')), h('div', { class: 'stack' }, sysKv, services)),
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('power'), 'Restart or shut down')),
           h('p', { class: 'muted', text: 'Stops LittleBot safely (motors off first). On the Raspberry Pi the system service starts it again after a restart.' }),
@@ -158,6 +169,30 @@ export default {
       try { configPre.textContent = JSON.stringify(await get('/system/config'), null, 2); } catch (e) { configPre.textContent = e.message; }
     }
 
+    function renderBackups(d) {
+      const newest = d.copies?.[0];
+      const when = (c) => new Date(c.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+      setText(bkState, newest
+        ? `Newest: ${when(newest)} (${Math.max(1, Math.round(newest.size / 1024))} KB). ${d.copies.length} ${d.copies.length === 1 ? 'copy' : 'copies'} on LittleBot.`
+        : (d.keep ? 'No copy yet: the first one is made a few minutes after LittleBot starts.' : 'Daily copies are switched off (system.backups).'));
+      clear(bkBanner);
+      if (d.healed) bkBanner.append(banner('warn', 'alert', "LittleBot's database was damaged and has been repaired", `${d.healed}. If this happens again, the memory card may be wearing out.`));
+      if (d.failed) bkBanner.append(banner('danger', 'alert', 'The last backup failed', d.failed));
+      bkGet.hidden = !newest;
+      if (newest) { bkGet.href = `/api/system/backups/${encodeURIComponent(newest.name)}`; bkGet.setAttribute('download', newest.name); }
+    }
+
+    async function loadBackups() {
+      try { renderBackups(await get('/system/backups')); } catch (e) { setText(bkState, e.message); bkMake.hidden = true; }
+    }
+
+    async function makeBackup() {
+      bkMake.disabled = true;
+      const r = await app.act(() => post('/system/backups'), 'Backup made.');
+      bkMake.disabled = false;
+      if (r) renderBackups(r);
+    }
+
     function renderWeather(d) {
       const w = d.weather || {};
       const t = d.time || {};
@@ -196,6 +231,7 @@ export default {
     loadSessions();
     loadSystem();
     loadWeather();
+    loadBackups();
     return {};
   },
 };

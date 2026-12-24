@@ -7,8 +7,10 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 
 from littlebot import __version__
+from littlebot.core.backup import BackupError, copies, folder_of
 from littlebot.dashboard.deps import DashState, get_dash, log
 from littlebot.dashboard.models import PowerBody
 from littlebot.dashboard.scrub import scrub, scrub_status
@@ -105,6 +107,41 @@ async def system_events(dash: DashState = Depends(get_dash), n: int = Query(100,
          "data": scrub(dict(e.data))}
         for e in reversed(events)
     ]}
+
+
+# ----------------------------------------------------------------- backups (littlebot/core/backup.py)
+def _backups(dash: DashState) -> Any:
+    service = getattr(dash.ctx, "backup", None)
+    if service is None or not service.possible:
+        raise HTTPException(status_code=409, detail="LittleBot keeps no settings to back up in this setup.")
+    return service
+
+
+@router.get("/system/backups")
+async def backups(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    return await asyncio.to_thread(_backups(dash).status)
+
+
+@router.post("/system/backups")
+async def make_backup(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    """Make a copy of the settings now."""
+    service = _backups(dash)
+    try:
+        await service.make("by hand")
+    except BackupError as e:
+        raise HTTPException(status_code=500, detail=f"No backup could be made: {e}") from e
+    return {"ok": True, **await asyncio.to_thread(service.status)}
+
+
+@router.get("/system/backups/{name}")
+async def download_backup(name: str, dash: DashState = Depends(get_dash)) -> FileResponse:
+    """One copy, to keep it somewhere else than on LittleBot's own memory card."""
+    service = _backups(dash)
+    found = next((c for c in copies(folder_of(service.data_dir)) if c.path.name == name), None)
+    if found is None:
+        raise HTTPException(status_code=404, detail="There is no such backup.")
+    log.info("backup %s downloaded from the dashboard", name)
+    return FileResponse(found.path, media_type="application/zip", filename=name, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/system/power")

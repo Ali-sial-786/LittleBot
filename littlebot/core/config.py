@@ -643,6 +643,7 @@ class SystemConfig(_Section):
     # cards' pictures cached and face tracking at full rate with the browser open;
     # small lets them go to make room.
     memory: Literal["auto", "small", "roomy"] = "auto"
+    backups: int = Field(default=7, ge=0, le=60)  # daily copies kept in data/backups (littlebot/core/backup.py); 0: none
 
 
 class LittleBotConfig(BaseModel):

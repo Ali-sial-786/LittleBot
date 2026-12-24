@@ -148,14 +148,14 @@ def test_install_live_voice_extra(stub_path, tmp_path: Path, no_live: bool) -> N
     assert res.returncode == 0, res.stdout + res.stderr
     pip_lines = [line for line in res.stdout.splitlines() if "[dry-run]" in line and "pip install" in line]
     core = [line for line in pip_lines if "[vision,audio,pi]" in line]
-    live = [line for line in pip_lines if line.rstrip().endswith("[live]")]
+    live = [line for line in pip_lines if line.rstrip().endswith("[live,claude]")]  # and Claude as its text model
     assert len(core) == 1, pip_lines  # the core extras are unchanged (and never include live)
     assert "live" not in core[0].split("-e", 1)[1]
     if no_live:
         assert not live and "live voice: skipped (--no-live)" in res.stdout
     else:
         assert len(live) == 1 and "--only-binary=av," in live[0], pip_lines
-        assert 'live voice: pip install -e ".[live]"' in res.stdout
+        assert 'live voice: pip install -e ".[live,claude]"' in res.stdout
         assert res.stdout.index("[vision,audio,pi]") < res.stdout.index("Live voice (aiortc)")
     assert not [c for c in _calls(log) if c.split()[0] in ("sudo", "apt-get", "apt")]
 

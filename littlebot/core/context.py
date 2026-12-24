@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from littlebot.core import backup
 from littlebot.core.arbiter import ResourceArbiter
 from littlebot.core.clock import Clock
 from littlebot.core.config import LittleBotConfig, load_config
@@ -54,6 +55,7 @@ class RobotContext:
     wake: Any = None  # wake word, "Hey LittleBot" (littlebot.audio.wakeword.WakeWordService)
     voices: Any = None  # the family's voices, opt-in (littlebot.voices.service.VoiceRecognition; get_voices(ctx))
     power: Any = None  # the battery, when a monitor is fitted (littlebot.power.service.PowerService)
+    backup: Any = None  # daily copies of the settings (littlebot.core.backup.Backups)
     extras: dict[str, Any] = field(default_factory=dict)
 
     def age_policy(self) -> AgePolicy:
@@ -73,8 +75,10 @@ def build_core_context(
     """Create the core (non-subsystem) part of the context."""
     cfg = config or load_config()
     bus = EventBus()
+    healed = None
     if db_path is None:
         db_path = cfg.data_path / "littlebot.db"
+        healed = backup.heal(db_path, backup.folder_of(cfg.data_path))  # damaged by a power cut: the last good copy
     db = Database(db_path)
     settings = Settings(db, bus, build_defaults(cfg))
     if monitor is None:
@@ -91,4 +95,5 @@ def build_core_context(
         privacy=PrivacyManager(settings, bus, offline=cfg.is_offline),
         clock=Clock(cfg.activities.time_scale),
         monitor=monitor,
+        extras={"database_healed": healed} if healed else {},
     )

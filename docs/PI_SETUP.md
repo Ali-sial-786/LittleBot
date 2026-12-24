@@ -383,13 +383,35 @@ Overrides without editing the unit: `~/.config/littlebot/littlebot.env`
 Never enable the user service and the headless system service together: two copies
 would fight over the camera and microphone (`diagnose.py` warns about this).
 
+### When LittleBot crashes or hangs
+
+After a crash the service starts LittleBot again. A hang looks fine from outside, so LittleBot also tells systemd
+every 10 seconds that it is alive: that its main loop answers and its face is drawn. When it has said nothing for
+90 seconds, systemd ends it and starts it again (`littlebot/core/watchdog.py`; `NotifyAccess=main` in the service).
+What every thread was doing at that moment is in the journal: `journalctl --user-unit littlebot -b | grep -A40 "Fatal Python error"`.
+Robots that were installed before this need the new service file once: `scripts/install_pi.sh --with-service`
+(`scripts/update.py` does that by itself).
+
 ## 11. Updating
+
+```bash
+cd ~/LittleBot
+scripts/update.py              # get the newest version (--check: only show what is new)
+scripts/update.py --branch NAME   # change to another branch, for example to try something out
+```
+
+It copies your settings first (section 12), gets the new version, installs new dependencies when they changed, tries
+the new version without the screen and devices, and starts LittleBot. LittleBot must then say that it runs and go on
+running. If anything of that fails, **the version from before is put back and started**, and the reason is printed.
+Your `config/local.yaml`, `.env` and `data/` are never touched.
+
+By hand, which is also how to get a version that has `scripts/update.py` for the first time:
 
 ```bash
 cd ~/LittleBot
 systemctl --user stop littlebot          # if autostart is installed
 git pull
-scripts/install_pi.sh --yes              # picks up new dependencies; keeps your config/.env/.venv
+scripts/install_pi.sh --yes --with-service   # new dependencies and service file; keeps your config/.env/.venv
 .venv/bin/python scripts/diagnose.py
 systemctl --user start littlebot
 ```
@@ -399,23 +421,32 @@ Compare `config/hardware.example.yaml` with your `config/local.yaml` after updat
 
 ## 12. Backups
 
-What is worth keeping (everything else can be re-installed):
+LittleBot copies what can't be installed again **once a day by itself**, also while it runs: zip files in
+`data/backups`, the newest 7 are kept (`system.backups`, 0 switches it off), readable only by LittleBot's own user.
 
-| Path | Contents |
+| In the copy | Contents |
 |---|---|
-| `data/littlebot.db` | parent settings, dashboard password hash, allowlists, child profile, Who's who face samples (if any) |
+| `littlebot.db` | parent settings, dashboard password hash, allowlists, child profile, Who's who face samples (if any) |
 | `config/local.yaml`, `config/calibration.yaml` | this robot's hardware settings and servo calibration |
-| `.env` | API keys (secret: store the backup safely) |
+| `data/sounds`, `data/activities` | sounds you recorded, activities you wrote |
 
-The ChatGPT sign-in (`data/chatgpt_auth.json`) is deliberately left out: after a restore, sign
-in again on the AI page ([CHATGPT.md](CHATGPT.md)).
+**A damaged database repairs itself.** A power cut or a worn SD card can break `data/littlebot.db`. When LittleBot
+starts and finds it damaged, it puts it aside (`littlebot.db.damaged-…`) and takes the newest good copy; the
+dashboard's Settings page then says so. If that happens more than once, replace the SD card.
 
 ```bash
-systemctl --user stop littlebot     # so the database is not being written
-tar czf ~/littlebot-backup-$(date +%F).tar.gz -C ~/LittleBot data/littlebot.db config/local.yaml config/calibration.yaml .env 2>/dev/null
-systemctl --user start littlebot
-scp pi@littlebot.local:~/littlebot-backup-*.tar.gz .     # from your computer
+.venv/bin/python scripts/backup.py                    # the copies there are
+.venv/bin/python scripts/backup.py create             # one more, now
+.venv/bin/python scripts/backup.py restore latest     # put one back (stops and starts LittleBot, copies what is there first)
 ```
+
+Copies on the robot don't help when the SD card itself fails. So **keep one somewhere else now and then**:
+dashboard → Settings → Backups → *Download the newest* (or `scp pi@littlebot.local:LittleBot/data/backups/*.zip .`).
+It holds private things (the child's profile, faces), so keep it safe.
+
+Not in the copies on purpose, so that they hold no keys: `.env` and `data/anthropic_api_key` (API keys: note them in a
+password manager) and the ChatGPT sign-in (`data/chatgpt_auth.json`: after a restore on a new card, sign in again on
+the AI page, [CHATGPT.md](CHATGPT.md)). Voice lines recorded with `scripts/record_voice_lines.py` can be recorded again.
 
 A full SD card image (Imager/`dd` on your computer) is the quickest way back after a card failure.
 
