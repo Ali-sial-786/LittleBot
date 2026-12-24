@@ -382,7 +382,7 @@ def _wait(pred: Any, timeout: float = 5.0) -> bool:
 
 def test_camera_live_view_on_a_phone(phone):
     page = phone.open("more")
-    page.get_by_role("link", name="Camera Live view from LittleBot").click()  # on a phone: More -> Camera
+    page.get_by_role("link", name="Camera & drive").click()  # on a phone: More -> Camera & drive
     expect(page.get_by_role("heading", name="Live view")).to_be_visible()
     stage = page.locator(".cam-stage")
     expect(stage.get_by_text("Press “Start live view” to see what LittleBot sees.")).to_be_visible()
