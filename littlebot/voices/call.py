@@ -79,10 +79,10 @@ MAY_I = ("They say that they are {name}, and you don't know their voice yet. Whe
          "in one short, friendly question whether you may remember their voice for next time. If they say yes, delegate "
          "\"their name is: {name}\" to the client at once and wait for what it says. If they'd rather not, tell them that's "
          "fine. Ask only once.")
-MET = "They told you their name. Say it like this, in your own words: \"{say}\""
+MET = "They told you their name. {say}"
 AND_THEN = " When they answer, delegate \"their name is: <name>\" to the client at once and wait for what it says."
-NOT_MET = "They'd rather not say their name. Say it like this, in your own words: \"{say}\" Don't ask again."
-NOT_THEM = "They aren't who you took them for. Say it like this, in your own words: \"{say}\""
+NOT_MET = "They'd rather not say their name. {say} Don't ask again."
+NOT_THEM = "They aren't who you took them for. {say}"
 NAME_IS = re.compile(r"\s*(?:their|the person's|his|her) (?:right |correct )?name is\s*:?\s*[\"“]?(?P<name>[^\n\"”.!?]{1,60})",
                      re.IGNORECASE)
 WHOSE_WAIT_S = 1.0  # for the voiceprints of what they have just said
@@ -308,7 +308,7 @@ class CallVoices:
             what, name = meeting.answer(text, people) or ("name" if meeting.told else "", meeting.told)
             if what == "no":
                 log.info("live voice: they'd rather not say their name: it won't be asked again")
-                self._queue(NOT_MET.format(say=meeting.said_no(voice)), None)
+                self._queue(self._note(NOT_MET, meeting.said_no(voice)), None)
             elif what == "else":
                 self._queue(self._note(NOT_THEM, meeting.not_them()), None)
             elif what:
@@ -351,7 +351,9 @@ class CallVoices:
 
     def _note(self, note: str, say: str) -> str:
         """For the voice: ``say``, and what to do with their answer if that is a question."""
-        return note.format(say=_hidden(say, self.hide)) + (AND_THEN if self.meeting.waiting else "")
+        from littlebot.assistant.meeting import wording  # noqa: PLC0415
+
+        return note.format(say=wording(_hidden(say, self.hide))) + (AND_THEN if self.meeting.waiting else "")
 
     async def told_name(self, words: str) -> str | None:
         """The voice hands over a name ("their name is: Tom"): what to answer it; None: that isn't one."""

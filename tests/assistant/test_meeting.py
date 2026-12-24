@@ -14,7 +14,7 @@ from test_session import Scripted
 from littlebot.assistant import people
 from littlebot.assistant.meeting import (
     AGAIN, AM_I, ANOTHER_TIME, ARE_YOU, BETTER, FINE, FULL, GOT_IT, JUST_NICE, KNOWN, MAY_I, NICE, QUESTIONS, RENAMED,
-    SEVERAL, TAKEN, WHO_ELSE, Meeting, Strangers,
+    SEVERAL, TAKEN, WHO_ELSE, Meeting, Strangers, wording,
 )
 from littlebot.games.voice.skill import VoiceGames
 from littlebot.skills.hub import SkillHub
@@ -76,6 +76,23 @@ async def test_a_bare_name_goes_to_the_brain_which_was_told_about_the_question()
     assert "you have just asked the person talking for their name" in brain.asked[1]
     assert _on_the_list(svc) == {"Tom": 1}
     assert svc.ctx.voices.store.people.people()[0]["role"] == "the neighbour"
+
+
+async def test_a_question_goes_through_the_brain_word_for_word() -> None:
+    """"Yes" to "is it you, or another Ali?" wouldn't mean anything: LittleBot understands the answers to its own words."""
+    room = Room()
+    question = ARE_YOU.format(name="Ali")
+    brain = Scripted(["It is sunny."], [("remember_person", '{"name": "Ali"}'), question])
+    svc, _tts = room.robot(brain, ask_names=True)
+    room.knows(svc, SAM, "Ali", "dad")
+    await svc.start()
+    room.says(TOM, "what is the weather today", then=1.5)
+    room.says(TOM, "Ali from next door", then=1.5)
+    room.says(TOM, "yes", then=1.0)
+    await _conversation(svc, room, TOM)
+    assert brain.results == [f'ok. Say exactly this: "{question}"'] and len(brain.questions) == 2
+    assert _on_the_list(svc) == {"Ali": 2}
+    assert wording(FINE) == f'Say it like this, in your own words: "{FINE}"'
 
 
 async def test_a_name_said_with_something_else_reaches_the_brain() -> None:

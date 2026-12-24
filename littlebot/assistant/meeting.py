@@ -381,6 +381,12 @@ class Meeting:
         return said or (FULL if reason == "full" else JUST_NICE if reason == "child" else ANOTHER_TIME).format(name=name)
 
 
+def wording(say: str) -> str:
+    """How a voice with words of its own is told to say it. A question goes word for word: "yes" is an answer to just that
+    ("Are you the Ali I know?")."""
+    return f'Say exactly this: "{say}"' if say.endswith("?") else f'Say it like this, in your own words: "{say}"'
+
+
 TOOL = {
     "name": "remember_person",
     "description": "Remember the person who is talking to you now: their name goes on LittleBot's list of people together "
@@ -400,4 +406,4 @@ TOOL = {
 
 
 __all__ = ["AGAIN", "AM_I", "ANOTHER_TIME", "ARE_YOU", "BETTER", "ENOUGH_S", "FINE", "FULL", "GOT_IT", "JUST_NICE", "KNOWN",
-           "MAY_I", "NICE", "QUESTIONS", "RENAMED", "SEVERAL", "TAKEN", "TOOL", "WHO_ELSE", "Meeting", "Strangers"]
+           "MAY_I", "NICE", "QUESTIONS", "RENAMED", "SEVERAL", "TAKEN", "TOOL", "WHO_ELSE", "Meeting", "Strangers", "wording"]

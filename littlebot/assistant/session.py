@@ -48,7 +48,7 @@ from littlebot.assistant.agent import QUIET_TOOLS, card_clearer
 from littlebot.assistant.floor import Floor
 from littlebot.assistant.floor import profile as voice_profile
 from littlebot.assistant.meeting import TOOL as REMEMBER_PERSON
-from littlebot.assistant.meeting import KNOWN, Meeting, Strangers
+from littlebot.assistant.meeting import KNOWN, Meeting, Strangers, wording
 from littlebot.assistant.one_to_one import NOT_US, OneToOne, wake_phrase
 from littlebot.assistant.stt.endpoint import pause_needed_ms
 from littlebot.assistant.sentences import Sentence
@@ -1450,7 +1450,7 @@ class VoiceSession:
         sure = args.get("sure")
         said = await self._meet(name, role=str(args.get("role") or ""), child=bool(args.get("child")),
                                 sure=sure if isinstance(sure, bool) else None)
-        return f'ok. Say it like this, in your own words: "{said}"'
+        return f"ok. {wording(said)}"
 
     # ------------------------------------------------------------ who is talking, who is in view
     def _voices(self) -> Any:
