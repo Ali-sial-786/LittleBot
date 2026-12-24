@@ -217,6 +217,7 @@ def test_wake_word_during_a_video_pauses_it_and_keep_watching_carries_on(bot, ca
     robot.runtime.run(keep_watching())
     wait_until(lambda: not ctx.live.status()["active"], timeout=15, what="the call ended")
     wait_until(lambda: ctx.state.state == RobotState.PLAYING_MEDIA, timeout=10, what="the video carries on")
+    wait_until(lambda: "handed_over" in ctx.live.status()["last_call"], what="the hand-over is over")  # (noted last)
     assert ctx.media.status()["held"] is None and ctx.live.status()["last_call"]["handed_over"] == ["video resume"]
     assert rig.call_audio.conflicts == []
     wait_until(lambda: _listening(robot), what="listening again, during the video")
