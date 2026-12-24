@@ -505,3 +505,142 @@ def test_ai_page_fast_decisions_panel_saves_the_provider_and_modes(phone):
     expect(switch).not_to_be_checked()
     assert phone.api("GET", "/decide")["log_context"] is False
     phone.api("PUT", "/decide/settings", {"provider": "off", "modes": {"cards": "shadow"}, "log_context": True})
+
+
+# ------------------------------------------------- LittleBot looks after itself, night time, backups, the hearing test
+def test_home_says_what_is_wrong_and_links_to_where_it_is_put_right(phone):
+    import json
+
+    problem = {"key": "camera", "level": "warn", "title": "LittleBot can't see", "fix": "Check the camera's plug.",
+               "detail": "no camera found", "page": "camera"}
+    problems = [problem]
+
+    def with_problems(route):
+        resp = route.fetch()
+        st = resp.json()
+        st["health"] = {"ok": not problems, "problems": problems}
+        route.fulfill(response=resp, body=json.dumps(st))
+
+    page = phone.open("home")
+    card = page.locator("#needs-help")
+    expect(card).to_be_hidden()  # nothing is wrong with the simulated robot
+    page.route("**/api/status", with_problems)
+    expect(card).to_be_visible()  # it comes by itself, with the next look at the robot
+    expect(card).to_contain_text("LittleBot can't see")
+    expect(card).to_contain_text("Check the camera's plug.")
+    expect(card).to_contain_text("Found: no camera found")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")  # no sideways scroll
+    problems.clear()
+    expect(card).to_be_hidden()  # and goes when things are fine again
+    problems.append(problem)
+    card.get_by_role("link", name="Open Camera").click()
+    expect(page.get_by_role("heading", name="Live view")).to_be_visible()
+
+
+def test_night_time_is_switched_on_and_set_on_the_settings_page(phone):
+    settings = phone.bot.ctx.settings
+    before = {k: settings.get(k) for k in ("audio.volume", "display.brightness", "night.start", "night.end")}
+    page = phone.open("settings")
+    card = page.locator("section.card", has=page.get_by_role("heading", name="Night time"))
+    card.scroll_into_view_if_needed()
+    switch = card.get_by_role("switch", name="Quieter and darker at night")
+    expect(switch).not_to_be_checked()  # off until a parent wants it
+    expect(card.get_by_label("From")).to_be_hidden()
+    try:
+        switch.click(force=True)
+        expect(card.get_by_label("From")).to_be_visible()
+        assert settings.get("night.enabled") is True
+        expect(card.get_by_text(re.compile("^(It begins at|It is night time now)"))).to_be_visible()
+        card.get_by_label("From").fill("20:15")
+        card.get_by_label("Until").fill("06:45")
+        card.get_by_label("Until").blur()
+        assert _wait(lambda: (settings.get("night.start"), settings.get("night.end")) == ("20:15", "06:45"))
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")  # no sideways scroll
+        page.reload()
+        expect(card.get_by_label("From")).to_have_value("20:15")
+        switch.click(force=True)
+        expect(card.get_by_label("From")).to_be_hidden()
+        assert settings.get("night.enabled") is False
+        assert settings.get("audio.volume") == before["audio.volume"]
+        assert settings.get("display.brightness") == before["display.brightness"]
+    finally:
+        phone.api("PUT", "/system/night", {"enabled": False, "start": before["night.start"],
+                                           "end": before["night.end"]})
+
+
+def test_the_newest_backup_can_be_downloaded(desktop):
+    import json
+
+    copy = {"name": "littlebot-2026-12-24-030000.zip", "at": 1787540400, "size": 48_000}
+    copies = []
+
+    def answer(route):
+        body = {"possible": True, "keep": 7, "copies": copies, "failed": "", "healed": ""}
+        route.fulfill(content_type="application/json", body=json.dumps(body))
+
+    desktop.page.route("**/api/system/backups", answer)
+    page = desktop.open("settings")
+    card = page.locator("section.card", has=page.get_by_role("heading", name="Backups"))
+    expect(card).to_contain_text("No copy yet: the first one is made a few minutes after LittleBot starts.")
+    download = card.get_by_role("link", name="Download the newest")
+    expect(download).to_be_hidden()
+    copies.append(copy)
+    card.get_by_role("button", name="Back up now").click()
+    expect(card).to_contain_text("(47 KB). 1 copy on LittleBot.")
+    expect(download).to_have_attribute("href", f"/api/system/backups/{copy['name']}")
+
+
+def test_the_hearing_test_says_what_to_do_now_and_how_it_went(phone):
+    import asyncio
+    import threading
+
+    from littlebot.audio.hearing_test import HearingTests, Result, Try
+
+    go = threading.Event()
+
+    class Test:
+        def __init__(self, sound: Any, **kw: Any) -> None:
+            self.say = kw["say"]
+
+        async def run(self) -> Result:
+            self.say("quiet", "Please be quiet for a moment.")
+            while not go.is_set():
+                await asyncio.sleep(0.01)
+            self.say("done", "Thank you! That was all.")
+            return Result(ok=True, voice_db=-20, left_db=-60, room_db=-60, tries=[Try(True, 0.4, -22)] * 3)
+
+    ctx = phone.bot.ctx
+    ctx.extras["hearing_tests"] = HearingTests(ctx, make=Test)
+    page = phone.open("devices")
+    card = page.locator("#hearing-test")
+    card.scroll_into_view_if_needed()
+    start, stop, now = (card.get_by_role("button", name="Start the hearing test"),
+                        card.get_by_role("button", name="Stop"), card.locator(".big-step"))
+    try:
+        phone.api("PUT", "/privacy", {"microphone_enabled": False})
+        start.click()  # it can't: it says why
+        expect(page.locator("#toasts")).to_contain_text("The microphone is turned off in Privacy.")
+        phone.api("PUT", "/privacy", {"microphone_enabled": True})
+        start.click()
+        expect(now).to_have_text("Please be quiet for a moment.")
+        expect(start).to_be_hidden()
+        stop.click()  # changed their mind
+        expect(start).to_be_visible()
+        assert _wait(lambda: ctx.audio.suspended is None)  # LittleBot has its microphone and speaker back
+        start.click()
+        expect(now).to_have_text("Please be quiet for a moment.")
+        page.goto(f"{phone.base}/#/home")  # looking at something else meanwhile doesn't stop it
+        expect(page.get_by_role("heading", name="Devices & privacy")).to_be_visible()
+        page.goto(f"{phone.base}/#/devices")
+        expect(now).to_have_text("Please be quiet for a moment.")
+        go.set()
+        expect(card).to_contain_text("LittleBot hears you well while it talks")
+        expect(card).to_contain_text("You talked over it 3 times: it heard you 3 times")
+        expect(start).to_be_visible()
+        assert "null" not in card.inner_text() and "undefined" not in card.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")  # no sideways scroll
+    finally:
+        go.set()
+        phone.api("PUT", "/privacy", {"microphone_enabled": True})
+        assert _wait(lambda: not ctx.extras["hearing_tests"].running)
+        del ctx.extras["hearing_tests"]

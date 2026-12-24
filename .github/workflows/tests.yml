@@ -41,6 +41,9 @@ jobs:
       - name: Sound library
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libportaudio2
       - name: Install LittleBot
-        run: python -m pip install --quiet --prefer-binary -e '.[all,local-stt,claude,pi]'
+        run: python -m pip install --quiet --prefer-binary -e '.[all,local-stt,claude,pi,browser-tests]'
+      - name: Browser (the dashboard and the video page are clicked through in it)
+        if: contains(matrix.part, 'tests/media') || contains(matrix.part, 'tests/test_')
+        run: python -m playwright install --with-deps chromium
       - name: Test
         run: python -m pytest -q ${{ matrix.part }}
