@@ -20,8 +20,8 @@ from test_wakeword_video import _video  # noqa: E402
 
 from littlebot.audio.devices import MockOutput  # noqa: E402
 from littlebot.audio.ears.words import KINDS  # noqa: E402
-from littlebot.audio.wakeword import (NAME_LIKELY, NAME_SURE, NAME_TIMES, NAME_TIMES_TALKING, STOP_SURE,  # noqa: E402
-                                      SaidName)
+from littlebot.audio.wakeword import (CAREFUL_SURE, FAIRLY, NAME_CLEAR, NAME_SURE, NAME_TIMES,  # noqa: E402
+                                      NAME_TIMES_TALKING, PAUSE_S, STOP_SURE, SaidName)
 from littlebot.core.state import RobotState  # noqa: E402
 
 SONG = [("C4", 1.0), ("E4", 1.0), ("G4", 1.0), ("C5", 1.0)] * 10  # 40 beats
@@ -37,6 +37,7 @@ class HearingMic(ExclusiveMic):
         self.playing = False  # the speaker plays something
         self.talk_s = 0.0  # somebody in the room was talking for this long lately
         self.talking = False  # ...and still is
+        self.pause_s = 1.0  # nobody was talking for this long before what they say now
         self.words: np.ndarray | None = None  # what the ears themselves made of it
 
     def spot(self, **kinds: float) -> None:
@@ -45,6 +46,10 @@ class HearingMic(ExclusiveMic):
 
     def talked(self, seconds: float) -> float:
         return self.talk_s if seconds > 1.0 else seconds * self.talking
+
+    def pause(self, since: float, until: float) -> float:
+        assert since > until > 0
+        return self.pause_s
 
     def through(self, since: float) -> bool:
         return True
@@ -193,7 +198,7 @@ async def test_its_ears_know_its_name_whatever_the_recogniser_makes_of_it(erig):
     await _listening(r)
     r.mic.talk_s = 0.7
     r.rec.partial_text = "a little"  # "hey little bot" over a loud song
-    r.mic.spot(wake=NAME_SURE + 0.02)
+    r.mic.spot(wake=(NAME_CLEAR + NAME_SURE) / 2)
     await until(lambda: r.live.calls, what="live voice started")
     r.mic.words = None
     assert not r.live.carries[0].kept_talking and _sounds(r.out)[-1] == "sound:listen"
@@ -203,12 +208,61 @@ async def test_less_sure_ears_and_the_recogniser_together_are_enough(erig):
     r = await erig()
     await _listening(r)
     r.mic.talk_s = 0.7
-    r.mic.spot(wake=(NAME_LIKELY + NAME_SURE) / 2)
+    r.mic.spot(wake=(FAIRLY + NAME_CLEAR) / 2)
     await _stays(lambda: not r.live.calls)
     r.rec.partial_conf = 0.1  # (it isn't asked how sure it is)
     r.rec.partial_text = "hey little bot"
     await until(lambda: r.live.calls, what="live voice started")
     r.mic.words = None
+
+
+async def test_a_name_that_was_not_clear_enough_counts_when_it_is_said_again(erig, caplog):
+    caplog.set_level(logging.INFO, logger="littlebot.wake")
+    r = await erig()
+    await _listening(r)
+    r.mic.talk_s, perhaps = 0.7, (FAIRLY + NAME_CLEAR) / 2
+    r.mic.spot(wake=perhaps)
+    await until(lambda: "perhaps LittleBot's name" in caplog.text, what="the first time")
+    r.mic.words = None
+    fed = r.wake._fed
+    await until(lambda: r.wake._fed - fed > 1.2 * r.rec.sample_rate, what="a pause")
+    assert not r.live.calls
+    r.mic.spot(wake=perhaps)
+    await until(lambda: r.live.calls, what="live voice started")
+    r.mic.words = None
+    assert "said twice" in caplog.text and caplog.text.count("perhaps LittleBot's name") == 1
+
+
+async def test_in_the_middle_of_other_talk_it_has_to_be_surer(erig):
+    r = await erig()
+    await _listening(r)
+    r.mic.talk_s, r.mic.pause_s = 2.0, PAUSE_S / 2
+    r.mic.spot(wake=(NAME_CLEAR + NAME_SURE) / 2)
+    await _stays(lambda: not r.live.calls)
+    r.mic.spot(wake=NAME_SURE + 0.01)
+    await until(lambda: r.live.calls, what="live voice started")
+    r.mic.words = None
+
+
+@pytest.mark.parametrize("talked", [True, False])
+async def test_after_a_conversation_nobody_talked_in_it_has_to_be_surer(erig, talked, caplog):
+    caplog.set_level(logging.INFO, logger="littlebot.wake")
+    r = await erig()
+    await _listening(r)
+    r.mic.talk_s = 0.7
+    r.mic.spot(wake=(NAME_CLEAR + CAREFUL_SURE) / 2)
+    await until(lambda: r.live.phase == "listening", what="live voice connected")
+    r.mic.words = None
+    await r.live.end()
+    r.ctx.bus.publish("live.call_ended", {"reason": "hung up", "connected": True, "heard_user": talked})
+    await _listening(r)
+    r.mic.spot(wake=(NAME_CLEAR + CAREFUL_SURE) / 2)
+    if not talked:
+        await _stays(lambda: len(r.live.calls) == 1)
+        r.mic.spot(wake=CAREFUL_SURE + 0.01)
+    await until(lambda: len(r.live.calls) == 2, what="live voice started again")
+    r.mic.words = None
+    assert ("nobody said anything in that conversation" in caplog.text) is not talked
 
 
 async def test_a_name_the_ears_never_learned_is_left_to_the_recogniser(erig):
@@ -278,6 +332,23 @@ async def test_a_stop_only_its_ears_caught_ends_the_song(erig):
     await until(lambda: not r.audio.making_sound, what="silence")
     r.mic.words = None
     assert r.wake.status()["last_stop"]["said"] == "stop" and not r.live.calls
+
+
+async def test_a_stop_that_was_not_clear_enough_counts_when_it_is_said_again(erig):
+    r = await erig()
+    await _listening(r)
+    await _singing(r)
+    r.mic.talk_s = 0.3
+    r.mic.spot(stop=(FAIRLY + STOP_SURE) / 2)
+    await _stays(lambda: r.audio.making_sound, 0.3)
+    r.mic.words = None
+    fed = r.wake._fed
+    await until(lambda: r.wake._fed - fed > 1.2 * r.rec.sample_rate, what="a pause")
+    assert r.audio.making_sound
+    r.mic.spot(quiet=(FAIRLY + STOP_SURE) / 2)  # "... be quiet!"
+    await until(lambda: not r.audio.making_sound, what="silence")
+    r.mic.words = None
+    assert r.wake.status()["last_stop"]["said"] in ("stop", "be quiet") and not r.live.calls
 
 
 @pytest.mark.parametrize(("likely", "talk_s"), [(STOP_SURE - 0.1, 0.3), (0.99, 1.6), (0.99, 0.0)])

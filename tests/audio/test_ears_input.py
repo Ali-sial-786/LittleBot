@@ -117,6 +117,18 @@ def test_it_knows_who_is_playing_and_who_is_talking(mic, sound, clock):
     assert not mic.playing
 
 
+def test_it_knows_whether_there_was_a_pause_before(mic, sound):
+    mic.open()
+    sound.hear(10, talking=True)  # 0.2 s
+    assert mic.pause(1.0, 0.1) == pytest.approx(0.8)  # nothing was heard before that
+    sound.hear(50, talking=True)
+    assert mic.pause(1.0, 0.1) == 0.0
+    sound.hear(12)
+    sound.hear(30, talking=True)
+    assert mic.pause(1.0, 0.1) == pytest.approx(0.24) and mic.pause(1.0, 0.7) == pytest.approx(0.14)
+    assert mic.pause(0.5, 0.1) == 0.0
+
+
 def test_what_is_played_counts_as_taken_out_only_when_the_ears_hear_it(mic, sound, clock):
     """A speaker the ears can't listen to (or none): LittleBot must not hear itself through the microphone."""
     assert not mic.through(clock.now)  # not listening at all

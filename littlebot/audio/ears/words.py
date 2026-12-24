@@ -130,3 +130,27 @@ class Lately:
 
     def clear(self) -> None:
         self._kept.clear()
+
+
+class SaidAgain:
+    """Somebody who wasn't heard says it again. Two moments that were each only *perhaps* the word are as good as a sure
+    one when they come shortly after each other: what only sounds like it is hardly ever said twice in a row."""
+
+    APART_S = 1.0  # closer together than this it is one word
+    WITHIN_S = 8.0  # further apart than this they have nothing to do with each other
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._before = float("-inf")
+
+    def step(self, at: float) -> int:
+        """Perhaps it was said at ``at``: 1 for a first time, 2 for the second one (as long as it is asked about that
+        moment), 0 for a word that was counted already."""
+        since = at - self._before
+        if self.APART_S <= since <= self.WITHIN_S:
+            return 2
+        if since > 0:
+            self._before = at
+        return 1 if since > self.WITHIN_S else 0

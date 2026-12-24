@@ -87,6 +87,17 @@ class EarsInput(SoundDeviceInput):
             flags = list(self._talking)[-round(seconds / PIECE_S):]
         return sum(flags) * PIECE_S
 
+    def pause(self, since: float, until: float) -> float:
+        """The longest time nobody in the room was talking between ``since`` and ``until`` seconds ago."""
+        with self._ready:
+            flags = list(self._talking)
+        first, last = len(flags) - round(since / PIECE_S), len(flags) - round(until / PIECE_S)
+        longest = run = max(0, -first)  # before it began to listen there was nothing
+        for talking in flags[max(0, first):max(0, last)]:
+            run = 0 if talking else run + 1
+            longest = max(longest, run)
+        return longest * PIECE_S
+
     def info(self) -> dict[str, Any]:
         return {**super().info(), "own_ears": self.own_ears}
 

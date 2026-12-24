@@ -11,7 +11,7 @@ from littlebot.audio.duplex import DuplexSettings
 from littlebot.audio.ears.bands import BANDS
 from littlebot.audio.ears.front import FEATURES, Ears
 from littlebot.audio.ears.talk_over import TalkOverSettings
-from littlebot.audio.ears.words import KINDS, STEP_S, Hits, Lately, WordSpotter
+from littlebot.audio.ears.words import KINDS, STEP_S, Hits, Lately, SaidAgain, WordSpotter
 from tests.audio.room import Room, voices
 
 VOICES = voices()
@@ -73,6 +73,15 @@ def test_what_was_likely_lately():
     assert lately.latest("wake", 0.5, 1.5) is None and lately.latest("wake", 0.95, 0.0) is None
     lately.clear()
     assert lately.best("stop", 0.0) == (0.0, float("-inf")) and lately.latest("stop", 0.0, 0.0) is None
+
+
+def test_said_again_is_the_second_time_not_the_same_word_still():
+    twice = SaidAgain()
+    assert [twice.step(at) for at in (10.0, 10.1, 10.3, 10.3)] == [1, 0, 0, 0]  # one word, its surest moment moving on
+    assert [twice.step(at) for at in (13.0, 13.1)] == [2, 2]  # again, as long as it is asked about it
+    twice.reset()
+    assert twice.step(14.0) == 1
+    assert twice.step(14.0 + SaidAgain.WITHIN_S + 1.0) == 1  # too long ago: a first time again
 
 
 # ---------------------------------------------------------------- the network
@@ -147,3 +156,21 @@ def test_in_its_pauses_there_is_nothing_to_stop():
     room.say(VOICES["stop"], 2.0, -26.0)
     room.run(3.5)
     assert room.when("stopped") is None  # they said it to LittleBot while it listened: ChatGPT hears it
+
+
+# ---------------------------------------------------------------- all of it, with the shipped networks
+@pytest.mark.parametrize("over", [-6.0, 0.0, 6.0])
+def test_it_knows_a_real_stop_over_its_own_voice(over: float):
+    room = Room(READER, echo_db=-26.0, delay=KNOWN)
+    begin, end = room.say(VOICES["stop"], 5.0, -26.0 + over)
+    room.run(6.5)
+    stopped = [(t, i) for t, what, i in room.events if what == "stopped"]
+    assert len(stopped) == 1 and stopped[0][1]["said"] == "stop" and begin < stopped[0][0] < end + 0.35
+
+
+def test_nothing_else_somebody_says_is_a_stop():
+    room = Room(READER, echo_db=-26.0, delay=KNOWN)
+    room.say(VOICES["person"], 5.0, -26.0)
+    room.run(9.0)
+    assert room.when("interrupted") is not None  # it stops to listen, as for any sentence
+    assert room.when("stopped") is None

@@ -456,7 +456,7 @@ SCREEN_NEWS = "screen.news"  # {text}: a card wants the voice to say something (
 POWER_NOTE = Topics.POWER_NOTE  # {text, goodbye}: the battery is low (a note) or empty / too hot (goodbye, then end)
 # Published by live voice for whoever needs to know a call is on (the screen service: a card's presenter talks).
 CALL_STARTED = "live.call_started"  # {} the call is connected: the voice can talk now
-CALL_ENDED = "live.call_ended"  # {reason} the call is over (also when it never connected)
+CALL_ENDED = "live.call_ended"  # {reason, connected, heard_user} the call is over (also when it never connected)
 # Added to the instructions when a grown-up can talk over the voice (barge-in: echo cancelling is on).
 BARGE_IN_INSTRUCTION = ("If someone talks while you are speaking, stop and listen to them. If all they say is "
                         "something like \"oops, go ahead\" or \"sorry, carry on\", carry on from where you stopped, "
@@ -2818,7 +2818,8 @@ class LiveCall:
         self.phase = "ended"
         self.end_reason = self.end_reason or ("failed" if self.error else "ended")
         self._publish(Topics.BRAIN_STATUS, {"provider": "live", "status": "live_ended", "detail": self.end_reason[:60]})
-        self._publish(CALL_ENDED, {"reason": self.end_reason[:60]})
+        self._publish(CALL_ENDED, {"reason": self.end_reason[:60], "connected": self._connected_at is not None,
+                                   "heard_user": self._heard_user})
 
 
 _GREETING = r"(?:hi|hello|hey|oh|okay|ok|yes|yeah|well|wow|aw+|sure|thanks|thank you|good morning|good night|" \
