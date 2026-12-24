@@ -27,7 +27,8 @@
 > * **Keys** (dashboard, Keys page): AssemblyAI, Cartesia, ElevenLabs (one key for its voice and Scribe), Fish
 >   Audio, Qwen (Alibaba Cloud). A service without a key is skipped.
 > * To hear one of the other voices, choose it under "Speaks with" on the Assistant page.
-> * Singing still uses OpenAI's voice when its key is set.
+> * Singing still uses OpenAI's voice when its key is set. OpenAI switches that model off on 2027-01-06;
+>   `scripts/sing_test.py` has ElevenLabs (its `[sings]` tag, and Eleven Music) sing the same verse to compare.
 
 
 The new voice pipeline (`littlebot/assistant`, the "cascade") listens with a **speech-to-text** service and
