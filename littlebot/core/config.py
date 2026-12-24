@@ -230,6 +230,9 @@ class VoicesConfig(_Section):
     # downloaded (voices/service.py). The most accurate, about ten times slower:
     # models/wespeaker_en_voxceleb_resnet293_LM.onnx (download_models.py speaker_best).
     model: str = "models/wespeaker_en_voxceleb_CAM++.onnx"  # relative to the project root
+    # Listens beside it (3D-Speaker CAM++, 27 MB, from the same script): two models make a quarter fewer mistakes. "": only
+    # the one above; so it is on a board with little memory (system.memory), and until this one is downloaded.
+    second_model: str = "models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
     sure: float = 0.9  # how likely (0.6-0.99) it has to be that a voice is somebody's before LittleBot says so
     # With another model than the one above, whose odds weren't measured (voices/likeness.py): the cosine similarity to
     # a person's average voiceprint (plus a margin over the next).

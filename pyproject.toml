@@ -45,9 +45,9 @@ wake-model = ["onnxruntime>=1.17"]
 # wheel; its dependencies (PyAV, pylibsrtp, cryptography, ...) have prebuilt aarch64 wheels
 # (~40 MB download, nothing to compile). Without it, live voice reports itself as not installed.
 live = ["aiortc>=1.10,<2"]
-# Optional, opt-in: recognise the family's voices on the robot (littlebot/voices/, docs/VOICES.md). sherpa-onnx
-# has prebuilt aarch64 wheels for Python 3.13 (~17 MB download); the model comes separately:
-# scripts/download_models.py voices (26 MB, ~75 MB RAM while loaded).
+# Opt-in: tell voices apart on the robot (littlebot/voices/, docs/VOICES.md). sherpa-onnx has prebuilt aarch64 wheels for
+# Python 3.13 (~17 MB download); the two models come separately: scripts/download_models.py voices (57 MB, ~75 MB of RAM
+# each while loaded). scripts/install_pi.sh installs all of it; it is used once a parent switches it on in Privacy.
 voices = ["sherpa-onnx>=1.10"]
 # Optional: Claude as the text model (text.provider: claude, decide.provider: claude; docs/CLAUDE.md).
 claude = ["anthropic>=2.3,<3"]

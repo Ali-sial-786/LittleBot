@@ -99,7 +99,7 @@ def test_install_help() -> None:
     res = subprocess.run([BASH, str(SCRIPTS / "install_pi.sh"), "--help"], capture_output=True, text=True)
     assert res.returncode == 0
     for opt in ("--dry-run", "--with-service", "--enable-i2c", "--system-opencv", "--headless-service", "--no-live",
-                "--no-audio-default"):
+                "--no-audio-default", "--no-voices"):
         assert opt in res.stdout
 
 
@@ -158,6 +158,27 @@ def test_install_live_voice_extra(stub_path, tmp_path: Path, no_live: bool) -> N
         assert 'live voice: pip install -e ".[live,claude]"' in res.stdout
         assert res.stdout.index("[vision,audio,pi,mirror]") < res.stdout.index("Live voice (aiortc)")
     assert not [c for c in _calls(log) if c.split()[0] in ("sudo", "apt-get", "apt")]
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not installed")
+@pytest.mark.parametrize("skip", [False, True], ids=["default", "no-voices"])
+def test_install_what_tells_voices_apart(stub_path, tmp_path: Path, skip: bool) -> None:
+    """sherpa-onnx and the two voice models are installed by default (a parent switches it on later); --no-voices: not."""
+    env, _log = stub_path
+    env["HOME"] = str(tmp_path / "home")
+    args = ["--dry-run", "--allow-non-pi", "--skip-apt", "--no-chromium", "--no-live", *(["--no-voices"] if skip else [])]
+    res = subprocess.run([BASH, str(SCRIPTS / "install_pi.sh"), *args], capture_output=True, text=True, env=env,
+                         cwd=ROOT, timeout=120)
+    if "This installer is for Raspberry Pi OS / Debian" in res.stderr:
+        pytest.skip("not a Debian-family system")
+    assert res.returncode == 0, res.stdout + res.stderr
+    runs = [line for line in res.stdout.splitlines() if "[dry-run]" in line]
+    pip = [line for line in runs if line.rstrip().endswith("[voices]")]
+    models = [line for line in runs if line.rstrip().endswith("download_models.py voices")]
+    if skip:
+        assert not pip and not models and "telling voices apart: skipped (--no-voices)" in res.stdout
+    else:
+        assert len(pip) == 1 and "--only-binary=sherpa-onnx," in pip[0] and len(models) == 1, runs
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not installed")

@@ -27,6 +27,7 @@ ALLOW_NON_PI=0
 NO_MODELS=0
 NO_LIVE=0
 NO_WAKE=0
+NO_VOICES=0
 NO_AUDIO_DEFAULT=0
 ECHO_CANCEL=0
 
@@ -58,6 +59,8 @@ Options:
                        prebuilt wheels; docs/CHATGPT.md). Sign in with ChatGPT text works without it
   --no-wake-word       do not install the wake word ("Hey LittleBot" starts live voice): the
                        "local-stt" extra (Vosk, offline) and its 40 MB English model
+  --no-voices          do not install what tells voices apart (the "voices" extra: sherpa-onnx) and its two
+                       models (57 MB); used once "Recognise family voices" is switched on (docs/VOICES.md)
   --no-audio-default   do not make the USB speaker / USB microphone the default sound devices
                        (scripts/set_default_speaker.sh; otherwise sound may go to the HDMI screen)
   --echo-cancel        let LittleBot's sound go through PipeWire, so that it hears "Hey LittleBot" and "stop"
@@ -82,6 +85,7 @@ while (($#)); do
         --no-models) NO_MODELS=1 ;;
         --no-live) NO_LIVE=1 ;;
         --no-wake-word) NO_WAKE=1 ;;
+        --no-voices) NO_VOICES=1 ;;
         --no-audio-default) NO_AUDIO_DEFAULT=1 ;;
         --echo-cancel) ECHO_CANCEL=1 ;;
         --allow-non-pi) ALLOW_NON_PI=1 ;;
@@ -308,6 +312,11 @@ if ((NO_WAKE)); then
 else
     info "wake word: pip install -e \".[local-stt]\" (Vosk, offline, ~3 MB)$( ((NO_MODELS)) || echo ' + its English model (40 MB)'); a failure only warns"
 fi
+if ((NO_VOICES)); then
+    info "telling voices apart: skipped (--no-voices)"
+else
+    info "telling voices apart: pip install -e \".[voices]\" (sherpa-onnx, ~17 MB)$( ((NO_MODELS)) || echo ' + two voice models (57 MB)'); only used once a parent switches it on in Privacy; a failure only warns"
+fi
 ((ENABLE_I2C)) && info "i2c: enable the I2C bus with raspi-config (for the UPS HAT; motors remain disabled in config)"
 if ((NO_AUDIO_DEFAULT)); then
     info "audio default: skipped (--no-audio-default)"
@@ -432,6 +441,19 @@ if ((NO_WAKE == 0)); then
     if ((NO_MODELS == 0)) && [[ -f "$REPO_DIR/scripts/download_models.py" ]]; then
         run "$VENV_DIR/bin/python" "$REPO_DIR/scripts/download_models.py" vosk-en \
             || warn "Wake-word model download failed (no internet?). Later: .venv/bin/python scripts/download_models.py vosk-en"
+    fi
+fi
+
+# Who is talking (docs/VOICES.md): with several people in the room LittleBot answers whoever started the conversation, and
+# asks somebody new for their name. Its own ears follow the voice; voiceprints check them, but only once a parent switches
+# "Recognise family voices" on (Privacy): installed here so that nothing is missing then. sherpa-onnx is a prebuilt wheel.
+if ((NO_VOICES == 0)); then
+    step "Telling voices apart"
+    run "${PIP[@]}" install --prefer-binary --only-binary=sherpa-onnx,sherpa-onnx-core -e "${REPO_DIR}[voices]" \
+        || warn "sherpa-onnx could not be installed (no internet?). Later: .venv/bin/python -m pip install -e '.[voices]'"
+    if ((NO_MODELS == 0)) && [[ -f "$REPO_DIR/scripts/download_models.py" ]]; then
+        run "$VENV_DIR/bin/python" "$REPO_DIR/scripts/download_models.py" voices \
+            || warn "Voice model download failed (no internet?). Later: .venv/bin/python scripts/download_models.py voices"
     fi
 fi
 

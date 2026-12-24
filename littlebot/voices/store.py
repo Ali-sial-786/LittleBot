@@ -2,11 +2,14 @@
 
 The people themselves are the face recognition's (``littlebot.vision.faces.PeopleStore``, table
 ``face_people``): one list of the family, with a name and a role each. This adds ``voice_samples``: per
-sample, the voiceprint's numbers (512 float32 for the default model, 2 KB), which model made them, whether
-it came from the dashboard's recording or was learned in a chat, how many seconds of talking are behind it,
-and when. The table only accepts rows of at most 2 KB, far too small to hold sound. Deleting a person deletes
-their voiceprints too (``ON DELETE CASCADE``); deleted rows are overwritten on disk (``secure_delete``, set by
+sample, the voiceprint's numbers (512 float32 for the usual model, 2 KB, and 192 of the second one), which models
+made them, whether it came from the dashboard's recording or was learned in a chat, how many seconds of talking are
+behind it, and when. The table only accepts numbers of at most 2 KB, far too small to hold sound. Deleting a person
+deletes their voiceprints too (``ON DELETE CASCADE``); deleted rows are overwritten on disk (``secure_delete``, set by
 PeopleStore).
+
+What the second model made of a voice (littlebot/voices/likeness.py) stands in columns of its own: a voiceprint from
+before there was one still counts, and a LittleBot that doesn't know of it reads the first half as ever.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import numpy as np
 
 from littlebot.vision.faces import PeopleStore
 from littlebot.voices.engine import unit
+from littlebot.voices.likeness import halves, side_by_side
 
 RECORDED = "dashboard"  # a sample from the dashboard's "Record voice"
 LEARNED = "chat"  # a sample learned during a voice chat
@@ -62,17 +66,30 @@ def _utc_now() -> str:
     return _dt.datetime.now(_dt.UTC).replace(microsecond=0).isoformat()
 
 
+def _average(samples: list[tuple[np.ndarray, np.ndarray | None, float]]) -> np.ndarray:
+    """One voiceprint of several (the first model's half, the second's or None, seconds of talking behind it): both
+    models' as soon as one of them has it."""
+    first = unit(sum(v * np.float32(s) for v, _, s in samples))
+    more = [(v, s) for _, v, s in samples if v is not None]
+    if not more or len({v.size for v, _ in more}) > 1:
+        return first
+    return side_by_side(first, unit(sum(v * np.float32(s) for v, s in more)))
+
+
 class VoiceStore:
     """Voiceprints per person (thread-safe: the DB locks). ``model``: the model file's name; samples another
-    model made are ignored (they don't compare) until deleted."""
+    model made are ignored (they don't compare) until deleted. ``second``: the second model's, or ""; what another
+    second model made of a sample is ignored too."""
 
-    def __init__(self, db: Any, model: str) -> None:
+    def __init__(self, db: Any, model: str, second: str = "") -> None:
         self.db = db
         self.people = PeopleStore(db)  # the family list (and secure_delete)
         db.executescript(_SCHEMA)
-        if not any(r["name"] == "speech_s" for r in db.query("PRAGMA table_info(voice_samples)")):
-            db.execute("ALTER TABLE voice_samples ADD COLUMN speech_s REAL")
-        self.model = model
+        have = {r["name"] for r in db.query("PRAGMA table_info(voice_samples)")}
+        for column in ("speech_s REAL", "second BLOB", "second_model TEXT"):
+            if column.split()[0] not in have:
+                db.execute(f"ALTER TABLE voice_samples ADD COLUMN {column}")
+        self.model, self.second = model, second
         self._lock = threading.Lock()
         self._version = 0
         self._cache: tuple[tuple[int, int, int], dict[int, tuple[np.ndarray, int, float]]] | None = None
@@ -103,17 +120,19 @@ class VoiceStore:
         if cached is not None and cached[0] == key:
             centres = cached[1]
         else:
-            grouped: dict[int, list[tuple[np.ndarray, float]]] = {}
-            for r in self.db.query("SELECT person_id, features, source, speech_s FROM voice_samples WHERE model = ? "
-                                   "ORDER BY id", (self.model,)):
+            grouped: dict[int, list[tuple[np.ndarray, np.ndarray | None, float]]] = {}
+            for r in self.db.query("SELECT person_id, features, second, second_model, source, speech_s FROM "
+                                   "voice_samples WHERE model = ? ORDER BY id", (self.model,)):
                 try:
                     v = unit(np.frombuffer(r["features"], dtype="<f4"))
+                    more = unit(np.frombuffer(r["second"], dtype="<f4")) \
+                        if r["second"] and self.second and r["second_model"] == self.second else None
                 except ValueError:
                     continue
                 seconds = float(r["speech_s"] or USUAL_S.get(r["source"], 2.0))
-                grouped.setdefault(int(r["person_id"]), []).append((v, seconds))
-            centres = {pid: (unit(sum(v * np.float32(s) for v, s in vs)), len(vs), sum(s for _, s in vs))
-                       for pid, vs in sorted(grouped.items()) if len({v.size for v, _ in vs}) == 1}
+                grouped.setdefault(int(r["person_id"]), []).append((v, more, seconds))
+            centres = {pid: (_average(vs), len(vs), sum(s for _, _, s in vs))
+                       for pid, vs in sorted(grouped.items()) if len({v.size for v, _, _ in vs}) == 1}
             self._cache = (key, centres)
         names = {int(r["id"]): r for r in self.db.query("SELECT id, name, role FROM face_people")}
         return [Voice(pid, names[pid]["name"], names[pid]["role"] or "", centre, n, seconds)
@@ -130,12 +149,14 @@ class VoiceStore:
             raise KeyError("That person isn't on the list.")
         if source not in (RECORDED, LEARNED):
             raise ValueError("unknown voiceprint source")
-        blob = unit(features).astype("<f4").tobytes()
+        first, second = halves(unit(features))
+        blob, more = first.astype("<f4").tobytes(), second.astype("<f4").tobytes() if second is not None else None
         limit = MAX_RECORDED if source == RECORDED else MAX_LEARNED
         with self._lock, self.db.transaction() as db:
-            db.execute("INSERT INTO voice_samples (person_id, features, model, source, taken_at, speech_s) "
-                       "VALUES (?, ?, ?, ?, ?, ?)", (int(person_id), blob, self.model, source, _utc_now(),
-                                                     round(float(speech_s), 1) if speech_s else None))
+            db.execute("INSERT INTO voice_samples (person_id, features, model, source, taken_at, speech_s, second, "
+                       "second_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (int(person_id), blob, self.model, source, _utc_now(),
+                        round(float(speech_s), 1) if speech_s else None, more, self.second if more else None))
             db.execute("DELETE FROM voice_samples WHERE person_id = ? AND source = ? AND id NOT IN (SELECT id FROM "
                        "voice_samples WHERE person_id = ? AND source = ? ORDER BY id DESC LIMIT ?)",
                        (int(person_id), source, int(person_id), source, limit))

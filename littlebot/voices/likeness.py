@@ -7,13 +7,17 @@ lets short answers through takes strangers for family. :func:`odds` therefore we
 each of the two, and answers with the odds that they are one person's. Odds from several looks can be added up, which is
 all :func:`tell` does: it says how likely the voice is each of the people LittleBot knows, or none of them.
 
+**Two voice models listen together.** Each hears different things in a voice, and the mistakes of the one are seldom those
+of the other. Their voiceprints side by side are one (:func:`side_by_side`): 512 numbers of the first and 192 of the second,
+so that the cosine of two such voiceprints is what both think of it. A voiceprint from before there was a second one, or
+while it isn't on the robot, has only the first half; two are compared by what both have (:func:`alike`).
+
 There are two ways to compare them:
 
-* **within one conversation** (:func:`odds`, :class:`Sketch`), for the usual voice model (WeSpeaker's CAM++, 512 numbers):
-  :class:`Voices` in ``likeness.npz`` says in which of the many ways voiceprints differ people really differ, and in which
-  one and the same person does from one sentence to the next. It was learned from 39,000 pieces of speech of 7,000 people
-  in simulated rooms, with noise, distance and the microphone chip's own processing. Of short voiceprints (about a second)
-  of people it had never heard, it got 10 % wrong where the cosine of the two got 14 % wrong (docs/VOICES.md);
+* **within one conversation** (:func:`odds`, :class:`Sketch`): :class:`Voices` says in which of the many ways voiceprints
+  differ people really differ, and in which one and the same person does from one sentence to the next. It was learned from
+  39,000 pieces of speech of 7,000 people in simulated rooms, with noise, distance and the microphone chip's own processing
+  (``likeness_704.npz``; ``likeness_512.npz`` for the first half alone);
 * **with the voices saved on another day** (:func:`cosine_odds`, :class:`Saved`): by their cosine. There the learned way was
   no better: what it knows about one day in one room doesn't hold on another.
 
@@ -34,24 +38,61 @@ import numpy as np
 
 log = logging.getLogger("littlebot.voices")
 
-FILE = Path(__file__).with_name("likeness.npz")
+FIRST = 512  # numbers in the first model's voiceprint (WeSpeaker's CAM++) ...
+SHARE = 0.5  # ... which has so much of a say in how alike two voiceprints are (their cosine)
 # odds(cosine) = (slope) * (cosine - (even)), both growing with the seconds heard and the seconds known
 SLOPE, SLOPE_HEARD, SLOPE_KNOWN = 15.7, 2.9, 1.1
 EVEN, EVEN_HEARD, EVEN_KNOWN = 0.146, 0.075, 0.040
+BOTH_SLOPE, BOTH_SLOPE_HEARD, BOTH_SLOPE_KNOWN = 15.7, 2.9, 1.1  # the same with both models
+BOTH_EVEN, BOTH_EVEN_HEARD, BOTH_EVEN_KNOWN = 0.146, 0.075, 0.040
 HEARD_S, KNOWN_S = (0.5, 5.0), (1.0, 10.0)  # what was measured; more than that changes nothing
 KNOWN = 0.7  # before anything is heard: it is one of the people LittleBot knows (they live here) ...
 SURE = 0.9  # it is them
 NEW = 0.9  # ... it is nobody LittleBot knows
 
 
+def side_by_side(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """The voiceprints of the two models (of unit length) as one, of unit length too."""
+    return np.concatenate([np.asarray(first, dtype=np.float32) * np.float32(math.sqrt(SHARE)),
+                           np.asarray(second, dtype=np.float32) * np.float32(math.sqrt(1.0 - SHARE))])
+
+
+def halves(voiceprint: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
+    """What each of the two models made of it, of unit length; the second is None if there is nothing of it."""
+    v = np.asarray(voiceprint, dtype=np.float32).reshape(-1)
+    if v.size <= FIRST:
+        return v, None
+    a, b = v[:FIRST], v[FIRST:]
+    return a / max(1e-6, float(np.linalg.norm(a))), b / max(1e-6, float(np.linalg.norm(b)))
+
+
+def first(voiceprint: np.ndarray | None) -> np.ndarray | None:
+    """The first model's half of it (LittleBot's ears know voices by that one: littlebot/audio/ears/follow.py)."""
+    return None if voiceprint is None else halves(voiceprint)[0]
+
+
+def _together(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """Two voiceprints, as far as both have the same halves; None: they are different models'."""
+    a, b = np.asarray(a, dtype=np.float32).reshape(-1), np.asarray(b, dtype=np.float32).reshape(-1)
+    if a.size != b.size and max(a.size, b.size) > FIRST and min(a.size, b.size) == FIRST:
+        a, b = halves(a)[0], halves(b)[0]
+    return (a, b) if a.size == b.size else None
+
+
+def alike(a: np.ndarray, b: np.ndarray) -> float | None:
+    """How alike two voiceprints are (their cosine, by the halves both have); None: they can't be compared."""
+    both = _together(a, b)
+    return None if both is None else float(np.dot(*both))
+
+
 class Voices:
-    """How voices differ, for one model's voiceprints. A voiceprint is turned (``turn``) so that each of its numbers says
+    """How voices differ, for one kind of voiceprints. A voiceprint is turned (``turn``) so that each of its numbers says
     something of its own; ``people`` is how much people differ in it, ``place`` how much one person does with the room and
     the mood, ``long`` and ``short`` how much a voiceprint of theirs is off: always, and the more the shorter it is.
     Two voiceprints then fit one person or two (both are normal distributions, "PLDA"); ``worth`` turns that into odds that
     keep what they promise."""
 
-    def __init__(self, file: Path = FILE) -> None:
+    def __init__(self, file: Path) -> None:
         with np.load(file) as f:
             self.middle, self.turn, self.people, self.place, self.long, self.short, self.worth = (
                 f[k].astype(np.float32) for k in ("middle", "turn", "people", "place", "long", "short", "worth"))
@@ -84,30 +125,47 @@ class Voices:
 
 
 @functools.cache
-def _voices() -> Voices | None:
+def _voices(size: int) -> Voices | None:
+    """What was learned about voiceprints of so many numbers; None: nothing."""
+    file = Path(__file__).with_name(f"likeness_{size}.npz")
+    if not file.is_file():
+        return None
     try:
-        return Voices()
+        return Voices(file)
     except (OSError, KeyError, ValueError):
-        log.warning("voice recognition: %s can't be read; voices are compared less well", FILE.name, exc_info=True)
+        log.warning("voice recognition: %s can't be read; voices are compared less well", file.name, exc_info=True)
         return None
 
 
-def odds(known: np.ndarray, known_s: float, heard: np.ndarray, heard_s: float) -> float:
+def odds(known: np.ndarray, known_s: float, heard: np.ndarray, heard_s: float) -> float | None:
     """How much a voiceprint of ``heard_s`` seconds of somebody and one of ``known_s`` seconds from the same conversation
     (both of unit length) speak for one person: 0 nothing either way, 3 is twenty to one, -3 one to twenty (natural
-    logarithm)."""
-    voices = _voices() if np.size(heard) == 512 else None
-    if voices is not None and voices.size == np.size(heard):
-        return voices.odds(known, known_s, heard, heard_s)
-    return cosine_odds(float(np.dot(known, heard)), heard_s, known_s)
+    logarithm); None: they are different models' and can't be compared."""
+    both = _together(known, heard)
+    if both is None:
+        return None
+    voices = _voices(both[0].size)
+    if voices is not None:
+        return voices.odds(both[0], known_s, both[1], heard_s)
+    return cosine_odds(float(np.dot(*both)), heard_s, known_s, both[0].size > FIRST)
 
 
-def cosine_odds(likeness: float, heard_s: float, known_s: float) -> float:
-    """The same by nothing but how alike the two are (their cosine): for voiceprints of different days."""
+def cosine_odds(likeness: float, heard_s: float, known_s: float, both: bool = False) -> float:
+    """The same by nothing but how alike the two are (their cosine; ``both``: by both models): for voiceprints of
+    different days."""
     heard = math.log(min(HEARD_S[1], max(HEARD_S[0], heard_s)))
     known = math.log(min(KNOWN_S[1], max(KNOWN_S[0], known_s)))
+    if both:
+        return (BOTH_SLOPE + BOTH_SLOPE_HEARD * heard + BOTH_SLOPE_KNOWN * known) * (
+            likeness - (BOTH_EVEN + BOTH_EVEN_HEARD * heard + BOTH_EVEN_KNOWN * known))
     return (SLOPE + SLOPE_HEARD * heard + SLOPE_KNOWN * known) * (
         likeness - (EVEN + EVEN_HEARD * heard + EVEN_KNOWN * known))
+
+
+def saved_odds(known: np.ndarray, known_s: float, heard: np.ndarray, heard_s: float) -> float | None:
+    """:func:`cosine_odds` of two voiceprints; None: they can't be compared."""
+    both = _together(known, heard)
+    return None if both is None else cosine_odds(float(np.dot(*both)), heard_s, known_s, both[0].size > FIRST)
 
 
 def chance(x: float) -> float:
@@ -146,9 +204,7 @@ class Sketch:
     def odds(self, voiceprint: np.ndarray | None, seconds: float) -> float | None:
         """That ``voiceprint`` of ``seconds`` of talking is theirs too (:func:`odds`); None: can't be compared."""
         mine = self.voiceprint
-        if mine is None or voiceprint is None or np.size(voiceprint) != mine.size:
-            return None
-        return odds(mine, self.seconds, np.asarray(voiceprint, dtype=np.float32).reshape(-1), seconds)
+        return None if mine is None or voiceprint is None else odds(mine, self.seconds, voiceprint, seconds)
 
 
 @dataclass(frozen=True)
@@ -164,23 +220,16 @@ class Saved:
     """The voices of the people LittleBot knows: ``people`` is (key, voiceprint, seconds behind it) of each. They were saved
     on another day, in another spot of the room, and there the cosine tells people apart as well as anything does."""
 
-    def __init__(self, people: Sequence[tuple[Hashable, np.ndarray, float]] = (), size: int = 0) -> None:
-        """``size``: numbers in a voiceprint; those of another model can't be compared (0: as the first one has)."""
-        size = size or (np.size(people[0][1]) if len(people) else 0)
-        people = [p for p in people if np.size(p[1]) == size]
+    def __init__(self, people: Sequence[tuple[Hashable, np.ndarray, float]] = ()) -> None:
         self.keys = [key for key, _, _ in people]
-        self._voices = np.stack([np.asarray(v, dtype=np.float32).reshape(-1) for _, v, _ in people]) if people else None
-        self._seconds = [seconds for _, _, seconds in people]
+        self._voices = [(np.asarray(v, dtype=np.float32).reshape(-1), seconds) for _, v, seconds in people]
 
     def __len__(self) -> int:
         return len(self.keys)
 
     def odds(self, voiceprint: np.ndarray, seconds: float) -> list[float]:
-        """That ``voiceprint`` (of ``seconds`` of talking) is theirs, for each of them."""
-        v = np.asarray(voiceprint, dtype=np.float32).reshape(-1)
-        if self._voices is None or v.size != self._voices.shape[1]:
-            return [0.0] * len(self)
-        return [cosine_odds(float(x), seconds, known) for x, known in zip(self._voices @ v, self._seconds)]
+        """That ``voiceprint`` (of ``seconds`` of talking) is theirs, for each of them (0: it can't be compared)."""
+        return [saved_odds(v, known, voiceprint, seconds) or 0.0 for v, known in self._voices]
 
     def tell(self, voiceprint: np.ndarray, seconds: float, known: float = KNOWN) -> tuple[list[float], float]:
         """How likely it is each of them, and nobody of them (together 1). ``known``: how likely it was one of them before
@@ -196,7 +245,7 @@ class Saved:
 def tell(voiceprint: np.ndarray, seconds: float, people: Sequence[tuple[Hashable, np.ndarray, float]],
          known: float = KNOWN) -> Guess:
     """Whose voice ``voiceprint`` (of ``seconds`` of talking) is, among ``people`` (as for :class:`Saved`)."""
-    saved = Saved(people, np.size(voiceprint))
+    saved = Saved([p for p in people if _together(p[1], voiceprint) is not None])
     likely, new = saved.tell(voiceprint, seconds, known)
     if not likely:
         return Guess()
@@ -204,4 +253,5 @@ def tell(voiceprint: np.ndarray, seconds: float, people: Sequence[tuple[Hashable
     return Guess(saved.keys[best], likely[best], new)
 
 
-__all__ = ["KNOWN", "NEW", "SURE", "Guess", "Saved", "Sketch", "Voices", "chance", "cosine_odds", "odds", "tell"]
+__all__ = ["FIRST", "KNOWN", "NEW", "SURE", "Guess", "Saved", "Sketch", "Voices", "alike", "chance", "cosine_odds", "first",
+           "halves", "odds", "saved_odds", "side_by_side", "tell"]

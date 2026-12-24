@@ -18,11 +18,14 @@ be on too. Then:
   (``littlebot.voices.store``: at most 8 learned voiceprints a person, the oldest goes first);
 * ``forget(person_id)``, ``status()``.
 
-How: sherpa-onnx (``pip install -e '.[voices]'``) with WeSpeaker's CAM++ model
-(``scripts/download_models.py voices``, 28 MB) turns up to ``MAX_EMBED_S`` of speech into 512 numbers.
-The model is loaded on first use, in a worker thread, and kept while switched on where there is room (a 4 GB
-Pi); on a 2 GB one it is dropped after ``UNLOAD_IDLE_S`` without use. Switched off, it is always dropped. "Hey LittleBot" loads it straight away (the wake word's ``audio.wake_word`` event), so
-it is ready when the call wants to know who woke it.
+How: sherpa-onnx (``pip install -e '.[voices]'``) with two models that listen together
+(``scripts/download_models.py voices``, 28 MB each): WeSpeaker's CAM++ turns up to ``MAX_EMBED_S`` of speech into 512
+numbers, and 3D-Speaker's adds 192. Each takes other voices for one another, so the two together make a quarter fewer
+mistakes than either (docs/VOICES.md). Without the second one, or on a 2 GB Pi, the first works alone as before.
+They are loaded on first use, in a worker thread, and kept while switched on where there is room (a 4 GB
+Pi); on a 2 GB one the model is dropped after ``UNLOAD_IDLE_S`` without use. Switched off, they are always dropped.
+"Hey LittleBot" loads them straight away (the wake word's ``audio.wake_word`` event), so they are ready when the call
+wants to know who woke it.
 
 Privacy: only voiceprints (numbers) are kept, in LittleBot's database (``voice_samples``), never a
 recording: the sound is looked at in memory and dropped. The numbers never leave the robot and are never
@@ -55,6 +58,7 @@ from littlebot.voices.engine import (
     RATE,
     EngineUnavailable,
     SpeakerEngine,
+    Together,
     sherpa_installed,
     speech_only,
     to_model_rate,
@@ -72,6 +76,9 @@ log = logging.getLogger("littlebot.voices")
 # owner, 2026-12-13). The older ERes2Net (192 numbers) is used while the new file hasn't been downloaded. A
 # voiceprint belongs to the model that made it: after the change everyone records their voice again.
 MODEL = "models/wespeaker_en_voxceleb_CAM++.onnx"
+# Listens as well, where there is room for it: 3D-Speaker's CAM++, taught on 200,000 people (Chinese and English). As fast
+# as the first; its numbers stand beside the first one's (voices/likeness.py), so voices saved before it came still count.
+SECOND_MODEL = "models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 OLDER_MODEL = "models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx"
 MATCH_THRESHOLD = 0.5  # default for voices.match_threshold (cosine similarity to a person's average)
 MATCH_MARGIN = 0.10  # ...and at least this much closer to them than to the next person
@@ -165,16 +172,14 @@ class Heard:
     new: float | None = None
 
     def score_for(self, voice: vstore.Voice | None) -> float | None:
-        if voice is None or self.voiceprint is None or voice.centre.size != self.voiceprint.size:
-            return None
-        return float(np.dot(self.voiceprint, voice.centre))
+        return None if voice is None or self.voiceprint is None else likeness.alike(self.voiceprint, voice.centre)
 
 
 def best_match(voiceprint: np.ndarray, known: list[vstore.Voice], *, threshold: float = MATCH_THRESHOLD,
                margin: float = MATCH_MARGIN) -> tuple[vstore.Voice | None, float, float, vstore.Voice | None]:
     """(who, best score, second-best score, closest) - who is None unless close AND clearly closer than anyone else."""
-    scores = sorted(((float(np.dot(voiceprint, k.centre)), n) for n, k in enumerate(known)
-                     if k.centre.size == voiceprint.size), reverse=True)
+    scores = sorted(((x, n) for n, k in enumerate(known)
+                     if (x := likeness.alike(voiceprint, k.centre)) is not None), reverse=True)
     if not scores:
         return None, 0.0, -1.0, None
     best, idx = scores[0]
@@ -197,8 +202,12 @@ class VoiceRecognition(Service):
         self._engine = engine  # injected (tests) or loaded on first use
         self._injected = engine is not None
         self._root = root
-        model = Path(self._model_setting()).name if engine is None else str(getattr(engine, "name", "test"))
-        self.store = vstore.VoiceStore(ctx.db, model)
+        if engine is None:
+            second = self._second_model()
+            names = Path(self._model_setting()).name, second.name if second is not None else ""
+        else:
+            names = str(getattr(engine, "name", "test")), str(getattr(getattr(engine, "second", None), "name", ""))
+        self.store = vstore.VoiceStore(ctx.db, *names)
         self._lock = threading.Lock()
         self._load_error: str | None = None
         self._package: tuple[bool, float] | None = None  # (installed, when checked)
@@ -273,6 +282,15 @@ class VoiceRecognition(Service):
         self._model_chosen = chosen  # for this run: the voiceprints kept belong to it
         return chosen
 
+    def _second_model(self) -> Path | None:
+        """The model that listens beside the usual one; None: it isn't on the robot, isn't wanted (``voices.second_model``:
+        "") or there is no room for it."""
+        if not hasattr(self, "_second_chosen"):
+            wanted = str(getattr(getattr(self.ctx.config, "voices", None), "second_model", SECOND_MODEL) or "")
+            file = self._file(wanted) if wanted and Path(self._model_setting()).name == Path(MODEL).name else None
+            self._second_chosen = file if file is not None and file.is_file() and memory.roomy_for(self.ctx) else None
+        return self._second_chosen  # (for this run, as the first one)
+
     def _file(self, setting: str) -> Path:
         from littlebot.core.paths import PROJECT_ROOT  # noqa: PLC0415
 
@@ -316,6 +334,7 @@ class VoiceRecognition(Service):
         return {"enabled": self.enabled(), "blocked": reason, "blocked_detail": ERRORS.get(reason) if reason else None,
                 "models_ready": problem is None, "models_detail": ERRORS.get(problem) if problem else None,
                 "loaded": self._engine is not None, "threshold": round(self.threshold, 3),
+                "both_models": bool(self.store.second),
                 "people_with_voices": len(self.store.known())}
 
     def view(self) -> dict[str, Any]:
@@ -326,7 +345,7 @@ class VoiceRecognition(Service):
 
     # -- the model
     def engine(self) -> Any:
-        """The model, loaded on first use (call from a worker thread: ~0.3-1 s and ~75 MB of RAM)."""
+        """The models, loaded on first use (call from a worker thread: ~0.3-1 s and ~75 MB of RAM each)."""
         with self._lock:  # one load at a time
             engine = self._engine
             if engine is not None:
@@ -343,7 +362,15 @@ class VoiceRecognition(Service):
                     self._load_error = "load_failed"
                     log.warning("voice recognition: the voice model couldn't be loaded")
                 raise
-            log.info("voice recognition: model loaded in %d ms", int((time.perf_counter() - t0) * 1000))
+            second = self._second_model()
+            if second is not None:
+                try:
+                    engine = Together(engine, SpeakerEngine(second, threads=threads))
+                except EngineUnavailable:  # the first one alone does it too, only less well
+                    log.warning("voice recognition: the second voice model couldn't be loaded; the first one works alone "
+                                "(scripts/download_models.py voices --force)")
+            log.info("voice recognition: %s loaded in %d ms", "two models" if isinstance(engine, Together) else "model",
+                     int((time.perf_counter() - t0) * 1000))
             if self.enabled():  # not when it was switched off meanwhile: this one use only
                 self._engine = engine
             return engine
@@ -444,8 +471,8 @@ class VoiceRecognition(Service):
         voiceprint = engine.embed(clip)
         same = None
         if one_voice and speech_s >= ONE_VOICE_MIN_SPEECH_S:
-            half = len(clip) // 2
-            same = float(np.dot(engine.embed(clip[:half]), engine.embed(clip[half:]))) >= ONE_VOICE_MIN
+            half, one = len(clip) // 2, getattr(engine, "first", engine)
+            same = float(np.dot(one.embed(clip[:half]), one.embed(clip[half:]))) >= ONE_VOICE_MIN
         del x, clip
         return self.tell(voiceprint, speech_s, behind_s=min(speech_s, MAX_EMBED_S), one_voice=same)
 
@@ -466,8 +493,8 @@ class VoiceRecognition(Service):
             closest = next((k for k in known if k.id == guess.best), closest)
             sure, new = guess.sure, guess.new
             who = closest if sure >= self.sure else None
-            if closest is not None and closest.centre.size == voiceprint.size:
-                best = float(np.dot(voiceprint, closest.centre))
+            if closest is not None:
+                best = likeness.alike(voiceprint, closest.centre) or 0.0
         match = self._match(who, best, best - second) if who is not None else None
         return Heard("ok" if match else "unsure", speech_s, match, closest.id if closest else None, best, second,
                      one_voice, voiceprint, sure, new)
@@ -562,9 +589,10 @@ class VoiceRecognition(Service):
             else:
                 known = self.store.known()
                 own = next((k for k in known if k.id == person["id"]), None)
-                mine = float(np.dot(centre, own.centre)) if own is not None and own.centre.size == centre.size else -1.0
-                rivals = [(float(np.dot(centre, k.centre)), k) for k in known
-                          if k.id != person["id"] and k.centre.size == centre.size]
+                like = likeness.alike(centre, own.centre) if own is not None else None
+                mine = -1.0 if like is None else like
+                rivals = [(x, k) for k in known
+                          if k.id != person["id"] and (x := likeness.alike(centre, k.centre)) is not None]
                 close = max(rivals, key=lambda r: r[0], default=None)
                 if close is not None and close[0] > mine:
                     odds = self._odds(centre, ENROL_WINDOW_S * len(vs), close[1])
@@ -625,18 +653,17 @@ class VoiceRecognition(Service):
     def _odds(self, voiceprint: np.ndarray, seconds: float, voice: vstore.Voice | None) -> float | None:
         """How much speaks for ``voiceprint`` being theirs (``likeness.cosine_odds``); None: nothing to compare it with, or
         the voice model has no measured odds."""
-        if voice is None or not self.weighs or voice.centre.size != voiceprint.size:
+        if voice is None or not self.weighs:
             return None
-        return likeness.cosine_odds(float(np.dot(voice.centre, voiceprint)), min(seconds, MAX_EMBED_S), voice.seconds)
+        return likeness.saved_odds(voice.centre, voice.seconds, voiceprint, min(seconds, MAX_EMBED_S))
 
     def _someone_else(self, voiceprint: np.ndarray, seconds: float, voice: vstore.Voice | None) -> bool:
         """It is clearly not the voice LittleBot knows as theirs."""
         odds = self._odds(voiceprint, seconds, voice)
         if odds is not None:
             return odds < CLAIM_ODDS
-        if voice is None or voice.centre.size != voiceprint.size:
-            return False
-        return float(np.dot(voiceprint, voice.centre)) < CLAIM_MIN_SCORE
+        like = likeness.alike(voiceprint, voice.centre) if voice is not None else None
+        return like is not None and like < CLAIM_MIN_SCORE
 
     def meet(self, name: str, voiceprint: np.ndarray, seconds: float, *, role: str = "",
              child: bool = False) -> dict[str, Any]:
@@ -712,16 +739,18 @@ def one_voice_pieces(vs: list[np.ndarray]) -> tuple[list[np.ndarray], list[float
     """The recording's voiceprints that sound like one voice: ``(kept, scores, worst)``. ``scores``: each piece
     against the average of the others. Pieces unlike the rest (below ENROL_CONSISTENT: a cough, the baby, a door)
     are left out, the least alike first, up to ENROL_MAX_ODD of them; ``worst`` is then the least alike two kept
-    (1.0 for one piece). Two people talking in turns leave more than that unlike each other: still below."""
+    (1.0 for one piece). Two people talking in turns leave more than that unlike each other: still below. (By the first
+    voice model alone: these likenesses were measured with it.)"""
     if len(vs) < 2:
         return list(vs), [1.0] * len(vs), 1.0
-    total = np.sum(vs, axis=0)
-    scores = [float(np.dot(v, unit(total - v))) for v in vs]
+    ones = [likeness.halves(v)[0] for v in vs]
+    total = np.sum(ones, axis=0)
+    scores = [float(np.dot(v, unit(total - v))) for v in ones]
     odd = sorted((i for i, x in enumerate(scores) if x < ENROL_CONSISTENT), key=lambda i: scores[i])
     odd = odd[:int(len(vs) * ENROL_MAX_ODD)]
-    kept = [v for i, v in enumerate(vs) if i not in odd]
-    worst = min((float(np.dot(a, b)) for i, a in enumerate(kept) for b in kept[i + 1:]), default=1.0)
-    return kept, scores, worst
+    kept = [i for i in range(len(vs)) if i not in odd]
+    worst = min((float(np.dot(ones[a], ones[b])) for n, a in enumerate(kept) for b in kept[n + 1:]), default=1.0)
+    return [vs[i] for i in kept], scores, worst
 
 
 __all__ = [

@@ -1,9 +1,9 @@
-"""The speaker-embedding model (sherpa-onnx) and the small sound helpers around it.
+"""The speaker-embedding models (sherpa-onnx) and the small sound helpers around them.
 
-``SpeakerEngine`` turns a stretch of speech (16 kHz mono float) into a voiceprint: 192 numbers (for
-the default model, 3D-Speaker's ERes2Net trained on VoxCeleb) that describe how someone sounds, not what
-they said. Nothing here keeps any sound: every function takes the samples it is given and returns
-numbers or a new array; the caller drops the samples afterwards.
+``SpeakerEngine`` turns a stretch of speech (16 kHz mono float) into a voiceprint: 512 numbers (for the usual model,
+WeSpeaker's CAM++) that describe how someone sounds, not what they said. ``Together`` has two models listen to it, and
+puts what both make of it into one voiceprint (littlebot/voices/likeness.py). Nothing here keeps any sound: every
+function takes the samples it is given and returns numbers or a new array; the caller drops the samples afterwards.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 
 from littlebot.audio import dsp
+from littlebot.voices.likeness import side_by_side
 
 log = logging.getLogger("littlebot.voices")
 
@@ -80,6 +81,19 @@ class SpeakerEngine:
         return unit(v)
 
 
+class Together:
+    """Two voice models that listen together: ``embed`` gives one voiceprint of both. It is the ``first`` one's name that
+    says whose voiceprints these are."""
+
+    def __init__(self, first: SpeakerEngine, second: SpeakerEngine) -> None:
+        self.first, self.second = first, second
+        self.name = first.name
+        self.dim = first.dim + second.dim
+
+    def embed(self, samples: np.ndarray) -> np.ndarray:
+        return side_by_side(self.first.embed(samples), self.second.embed(samples))
+
+
 def unit(values: Any) -> np.ndarray:
     """Finite numbers as a unit-length float32 vector (ValueError otherwise)."""
     v = np.asarray(values, dtype=np.float32).reshape(-1)
@@ -134,6 +148,7 @@ __all__ = [
     "RATE",
     "EngineUnavailable",
     "SpeakerEngine",
+    "Together",
     "sherpa_installed",
     "speech_only",
     "to_model_rate",

@@ -84,7 +84,7 @@ class Strangers:
         """This voice was asked not long ago, or said no."""
         now, mine = self._now(), voice.voiceprint
         self._asked = [a for a in self._asked if now < a[0]]
-        return mine is not None and any(x >= SAME for x in Saved(self._asked, mine.size).odds(mine, voice.seconds))
+        return mine is not None and any(x >= SAME for x in Saved(self._asked).odds(mine, voice.seconds))
 
 
 class Meeting:

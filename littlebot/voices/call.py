@@ -38,7 +38,7 @@ from typing import Any
 
 import numpy as np
 
-from littlebot.voices import naming
+from littlebot.voices import likeness, naming
 from littlebot.voices.service import (
     MIN_SPEECH_S,
     ONE_VOICE_MIN,
@@ -378,8 +378,8 @@ class CallVoices:
         self._claim = None
         if now > until or heard.voiceprint is None or heard.one_voice is not True:
             return
-        if short is not None and short.size == heard.voiceprint.size \
-                and float(np.dot(short, heard.voiceprint)) < ONE_VOICE_MIN:
+        like = likeness.alike(likeness.halves(short)[0], likeness.first(heard.voiceprint)) if short is not None else None
+        if like is not None and like < ONE_VOICE_MIN:
             log.info("live voice: the turn after \"I'm ...\" didn't sound like the same voice; nothing learned")
             return
         person = self.voices.store.people.person(pid)

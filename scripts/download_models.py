@@ -5,7 +5,7 @@
     .venv/bin/python scripts/download_models.py haar       # Haar cascade XML (OpenCV 4.x builds without it)
     .venv/bin/python scripts/download_models.py hands      # optional: count fingers on the robot (~8 MB)
     .venv/bin/python scripts/download_models.py faces      # optional: recognise family members (YuNet + SFace, 39 MB)
-    .venv/bin/python scripts/download_models.py voices     # optional: recognise family voices (ERes2Net, 26 MB)
+    .venv/bin/python scripts/download_models.py voices     # optional: tell voices apart (two models, 57 MB)
     .venv/bin/python scripts/download_models.py vosk-en    # wake word "Hey LittleBot" (Vosk small English, 40 MB)
     .venv/bin/python scripts/download_models.py all
     .venv/bin/python scripts/download_models.py --list     # what is installed / verified
@@ -13,9 +13,10 @@
 
 YuNet and Haar only find WHERE faces are. SFace (``faces``) is used only when a parent switches
 on "Recognise family members" in Privacy: it tells apart the family members the parent added on
-the dashboard, on the robot (littlebot/vision/faces.py). The speaker model (``voices``) is used only when a
-parent switches on "Recognise family voices": it tells apart the voices of the same people, on the robot
-(littlebot/voices/; needs the "voices" extra, sherpa-onnx). Nothing else does any biometric analysis.
+the dashboard, on the robot (littlebot/vision/faces.py). The speaker models (``voices``) are used only when a
+parent switches on "Recognise family voices": they tell apart the voices of the same people, and of whoever talks with
+LittleBot, on the robot (littlebot/voices/; needs the "voices" extra, sherpa-onnx). Nothing else does any biometric
+analysis.
 Every file is checked against a pinned SHA-256 hash; a mismatch is deleted and reported. Standard
 library only.
 
@@ -117,8 +118,9 @@ MODELS: dict[str, Model] = {
         note="SFace for cv2.FaceRecognizerSF: recognises family members (privacy.face_recognition_enabled); "
              "~110 MB RAM in use",
     ),
-    # Optional: recognise the family's voices (littlebot/voices/, opt-in in Privacy). 192 numbers per
-    # voiceprint, kept on the robot. Needs the "voices" extra (sherpa-onnx). Get it with: download_models.py voices
+    # Optional: tell voices apart (littlebot/voices/, opt-in in Privacy). Two models listen together; a voiceprint is 512
+    # numbers of the first and 192 of the second, kept on the robot. Need the "voices" extra (sherpa-onnx). Get both with:
+    # download_models.py voices
     "speaker": Model(
         filename="wespeaker_en_voxceleb_CAM++.onnx",
         sha256="00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833",
@@ -128,6 +130,16 @@ MODELS: dict[str, Model] = {
         license="CC-BY-4.0 (WeSpeaker CAM++, VoxCeleb; exported for sherpa-onnx by k2-fsa)",
         note="speaker embeddings for sherpa-onnx: recognises family voices (privacy.voice_recognition_enabled); "
              "the fastest one sherpa-onnx loads; everyone records their voice again after it is installed",
+    ),
+    "speaker_two": Model(
+        filename="3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+        sha256="53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
+        size=28_281_165,
+        urls=["https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
+              "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"],
+        license="Apache-2.0 (3D-Speaker CAM++, 200,000 Chinese and English speakers; exported for sherpa-onnx by k2-fsa)",
+        note="listens beside the one above (voices.second_model): together they make a quarter fewer mistakes; voices "
+             "recorded before it came still count",
     ),
     # the most accurate one (109 MB, about ten times slower): voices.model in config/local.yaml to use it
     "speaker_best": Model(
@@ -153,7 +165,7 @@ MODELS: dict[str, Model] = {
     ),
 }
 GROUPS: dict[str, list[str]] = {"hands": ["hand_palm", "hand_pose"], "faces": ["yunet", "sface"],
-                                "voices": ["speaker"]}  # groups (and friendlier names)
+                                "voices": ["speaker", "speaker_two"]}  # groups (and friendlier names)
 
 
 @dataclass(frozen=True)
@@ -360,9 +372,9 @@ def main(argv: list[str] | None = None) -> int:
     if ok and "yunet" in names:
         print("Done. vision.detector: yunet (the default) will now use YuNet; check with scripts/check_camera.py.")
     if ok and "speaker" in names:
-        print("Done. To recognise family voices: install the package (.venv/bin/python -m pip install -e '.[voices]'), "
-              "switch on \"Recognise family voices\" in Privacy, then press Record voice under Who's who on the "
-              "Profile page.")
+        print("Done. To tell voices apart: install the package (.venv/bin/python -m pip install -e '.[voices]') and "
+              "switch on \"Recognise family voices\" in Privacy. LittleBot then asks people it doesn't know for their "
+              "name; or press Record voice under Who's who on the Profile page.")
     if ok and "sface" in names:
         print("Done. To recognise family members: switch on \"Recognise family members\" in Privacy, then add "
               "people under Who's who on the Profile page.")

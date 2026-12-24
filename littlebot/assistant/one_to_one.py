@@ -31,7 +31,7 @@ import numpy as np
 
 from littlebot.assistant.partner import STEP, Part, Partner, was_theirs
 from littlebot.audio import dsp
-from littlebot.voices.likeness import Sketch
+from littlebot.voices.likeness import Sketch, first
 
 log = logging.getLogger("littlebot.assistant")
 
@@ -120,7 +120,7 @@ class OneToOne:
         if audio is None or not getattr(audio, "follows", False):
             return
         try:
-            audio.follow(self._moment if sound is None else sound, self.partner.voice.voiceprint, more=more)
+            audio.follow(self._moment if sound is None else sound, first(self.partner.voice.voiceprint), more=more)
         except Exception:  # noqa: BLE001 - everybody is heard then, as before
             log.warning("assistant: following one voice failed", exc_info=True)
         if not more:
@@ -146,7 +146,7 @@ class OneToOne:
             try:
                 from littlebot.audio.ears.one_voice import only_theirs  # noqa: PLC0415 - loads the network
 
-                x = await asyncio.to_thread(only_theirs, x, self._moment, self.partner.voice.voiceprint)
+                x = await asyncio.to_thread(only_theirs, x, self._moment, first(self.partner.voice.voiceprint))
                 theirs = np.asarray(dsp.resample(x, RATE, rate), dtype=np.float32)
             except Exception:  # noqa: BLE001 - then all of it is taken for theirs, as before
                 log.warning("assistant: telling who talked with the wake word failed", exc_info=True)
