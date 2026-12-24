@@ -697,3 +697,27 @@ async def test_whether_speech_to_text_could_have_heard_the_voice_itself(make):
     words = make(prepare=assistant(listen_through=True))  # it talks on while they are heard
     assert not words.audio.without_own_voice
     words.audio.close()
+
+
+async def test_what_counts_as_sent_is_what_the_call_took(make):
+    """live.py notices by it that a call has stopped taking the microphone, and starts over."""
+    t = make()
+    await t.ticks(0.2, voice=False)
+    assert t.audio.frames_in == 10
+    for _ in range(5):  # the microphone goes on, and nobody reads it
+        t.audio.engine._record_cb(np.zeros((320, 1), dtype=np.int16), 320, None, None)
+        await asyncio.sleep(0)
+    assert t.audio.frames_in == 10 and t.audio.input_behind_s() == pytest.approx(0.1)
+    for _ in range(5):
+        await t.audio.read_frame()
+    assert t.audio.frames_in == 15 and t.audio.input_behind_s() == 0.0
+
+
+async def test_it_is_still_speaking_in_a_breath_between_two_words(make):
+    """However short the tail is that the way before needs after the voice (chatgpt.live_echo_tail_ms)."""
+    t = make(prepare=lambda audio: setattr(audio, "echo_tail_s", 0.05))
+    await t.ticks(1.0)
+    await t.ticks(0.2, voice=False)
+    assert t.audio.speaking
+    await t.ticks(0.4, voice=False)
+    assert not t.audio.speaking
