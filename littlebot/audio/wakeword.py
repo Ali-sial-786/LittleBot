@@ -121,6 +121,7 @@ MIN_LISTEN_SECONDS = 0.3  # a listen that ends sooner is followed by a short pau
 CONNECT_GRACE_SECONDS = 10.0  # beyond chatgpt.live_connect_timeout_seconds
 # The earcon is 0.27 s: a speaker that hangs never keeps live voice (and so the wake word) waiting longer.
 EARCON_TIMEOUT = 8.0
+SAY_WHY_TIMEOUT, SAY_WHY_AGAIN_SECONDS = 20.0, 60.0  # "I'm not connected to the internet right now ..."
 # A video was just closed for the chat: its browser lets go of the USB speaker a moment later. The earcon
 # waits (at most this long) until the speaker plays again, or it fails and the speaker counts as unplugged.
 VIDEO_SPEAKER_WAIT_SECONDS = 2.0
@@ -419,7 +420,7 @@ class WakeWordService(Service):
         self._played_at = float("-inf")  # the speaker last played something then (only with the ears)
         self._said_stop, self._said_name = SaidStop(), SaidName()
         self._lately = Lately()  # the words the ears spotted themselves, at the recogniser's times
-        self._stop_again_at = 0.0
+        self._stop_again_at = self._say_why_again_at = 0.0
         self.stops = 0
         self.last_stop: dict[str, Any] | None = None
 
@@ -1292,6 +1293,7 @@ class WakeWordService(Service):
             if entered:
                 ctx.state.release(RobotState.LISTENING, "wake word: live voice could not start")
             await self._play("uhoh", "error sound")
+            await self._say_why()
             if video is not None:
                 await self._resume_video("live voice could not start")
         except asyncio.CancelledError:
@@ -1339,6 +1341,7 @@ class WakeWordService(Service):
                 log.warning("wake word: live voice did not connect (%s)", why)
                 self._note("failed", error="not_connected", detail=str(why))
                 await self._play("uhoh", "error sound")
+                await self._say_why()
             return
         log.warning("wake word: live voice still connecting after %.0f s", timeout)
 
@@ -1469,6 +1472,23 @@ class WakeWordService(Service):
             why = f"the speaker is lent to {lent}" if lent else f"{_speaker_note(audio)}; see the audio log"
             log.warning("wake word: %s '%s' not played (%s)", what, name, why)
         return ok
+
+    async def _say_why(self) -> None:
+        """LittleBot says why it can't talk with them ("I'm not connected to the internet right now ..."), if it knows
+        (littlebot/core/health.py); once a minute at most. Never raises."""
+        health, audio, now = getattr(self.ctx, "health", None), self.ctx.audio, time.monotonic()
+        if health is None or audio is None or now < self._say_why_again_at:
+            return
+        try:
+            why = await asyncio.to_thread(health.excuse)
+            if why:
+                self._say_why_again_at = now + SAY_WHY_AGAIN_SECONDS
+                log.info("wake word: saying why: \"%s\"", why)
+                await asyncio.wait_for(audio.say(why), SAY_WHY_TIMEOUT)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the sound before it has to do
+            log.debug("wake word: saying why failed", exc_info=True)
 
     def _note(self, result: str, *, error: str | None = None, detail: str | None = None) -> None:
         heard = dict(self.last_heard or {"phrase": None, "at": time.time()})

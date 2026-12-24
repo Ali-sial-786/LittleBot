@@ -349,6 +349,45 @@ async def test_failed_connect_plays_uhoh(rig):
     await _listening(r)
 
 
+class Unwell:
+    """``ctx.health``: something is wrong with LittleBot (littlebot/core/health.py)."""
+
+    def __init__(self, why: str) -> None:
+        self.why = why
+
+    def excuse(self) -> str:
+        if self.why == "broken":
+            raise RuntimeError("no idea")
+        return self.why
+
+
+@pytest.mark.parametrize("how", [{"error": "not_signed_in"}, {"connect": False}])
+async def test_it_says_why_it_can_not_talk(rig, how):
+    r = await rig(**how)
+    r.ctx.health = Unwell("I'm not connected to the internet right now.")
+    await _listening(r)
+    r.rec.say("hey little bot")
+    await until(lambda: any(s.startswith("speech:") for s in _sounds(r.out)), what="the reason, spoken")
+    said = [s for s in _sounds(r.out) if s.startswith("speech:")]
+    assert _sounds(r.out)[-2] == "sound:uhoh" and "internet" in said[0]
+    await _listening(r)
+    r.rec.say("hey little bot")  # again at once: the sound will do
+    await until(lambda: _sounds(r.out).count("sound:uhoh") == 2, what="uhoh again")
+    await _listening(r)
+    assert len([s for s in _sounds(r.out) if s.startswith("speech:")]) == 1
+
+
+@pytest.mark.parametrize("why", ["", "broken"])
+async def test_without_a_known_reason_the_sound_has_to_do(rig, why):
+    r = await rig(error="not_signed_in")
+    r.ctx.health = Unwell(why)
+    await _listening(r)
+    r.rec.say("hey little bot")
+    await until(lambda: "sound:uhoh" in _sounds(r.out), what="uhoh")
+    await _listening(r)
+    assert not any(s.startswith("speech:") for s in _sounds(r.out))
+
+
 async def test_log_says_why_the_earcon_was_not_heard(rig, caplog):
     caplog.set_level(logging.INFO, logger="littlebot.wake")
     r = await rig()

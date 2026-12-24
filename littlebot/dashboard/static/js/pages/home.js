@@ -28,6 +28,9 @@ function device(name, iconName) {
   return { el, set(cls, label) { el.className = `device ${cls}`; setText(state, label); } };
 }
 
+// Where a problem can be put right (littlebot/core/health.py, Problem.page).
+const HELP_PAGES = { ai: 'AI', camera: 'Camera', devices: 'Audio & devices', privacy: 'Privacy', settings: 'Settings' };
+
 const STEP_KIND = { note: 'Tip for you', song: 'Sing along', sing: 'Sing along', say: 'LittleBot says', prompt: 'Your turn', wait: 'Waiting' };
 
 export default {
@@ -97,9 +100,31 @@ export default {
     const sysCard = h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('cpu'), 'System')),
       h('div', { class: 'stats' }, Object.values(st).map((x) => x.el)));
 
-    view.append(h('div', { class: 'grid two' }, promptCard, hero, stopCard, actCard, mediaCard, batCard, devCard, sysCard));
+    // ---------- something is wrong with LittleBot itself (littlebot/core/health.py)
+    const helpBody = h('div', { class: 'stack-sm' });
+    const helpCard = h('section', { class: 'card span-2', id: 'needs-help', hidden: true, 'aria-live': 'polite' },
+      h('div', { class: 'card-head' }, h('h2', {}, icon('alert'), 'LittleBot needs your help')), helpBody);
+    let helpKey = '';
+
+    view.append(h('div', { class: 'grid two' }, promptCard, helpCard, hero, stopCard, actCard, mediaCard, batCard, devCard, sysCard));
 
     get(`/activities`).then((res) => { suggestions = res; actKey = ''; if (app.status) renderActivity(app.status); }).catch(() => { suggestions = { items: [] }; });
+
+    function renderHelp(s) {
+      const problems = s.health?.problems || [];
+      const key = JSON.stringify(problems);
+      if (key === helpKey) return;
+      helpKey = key;
+      helpCard.hidden = !problems.length;
+      clear(helpBody);
+      for (const p of problems) {
+        const box = banner(p.level === 'bad' ? 'danger' : 'warn', 'alert', p.title, p.fix);
+        append(box.lastChild, [
+          p.detail ? h('span', { class: 'muted found', text: `Found: ${p.detail}` }) : null,
+          HELP_PAGES[p.page] ? h('a', { href: `#/${p.page}`, class: 'btn soft small mt-2', text: `Open ${HELP_PAGES[p.page]}` }) : null]);
+        helpBody.append(box);
+      }
+    }
 
     function renderPrompt(s) {
       const p = s.activities?.prompt;
@@ -308,6 +333,7 @@ export default {
           clear(sleepBtn).append(icon(asleep ? 'sun' : 'moon'), h('span', { text: label }));
         }
         renderPrompt(s);
+        renderHelp(s);
         renderActivity(s);
         renderMedia(s);
         renderBattery(s);

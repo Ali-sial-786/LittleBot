@@ -56,6 +56,7 @@ class RobotContext:
     voices: Any = None  # the family's voices, opt-in (littlebot.voices.service.VoiceRecognition; get_voices(ctx))
     power: Any = None  # the battery, when a monitor is fitted (littlebot.power.service.PowerService)
     backup: Any = None  # daily copies of the settings (littlebot.core.backup.Backups)
+    health: Any = None  # what is wrong with LittleBot itself (littlebot.core.health.Health)
     extras: dict[str, Any] = field(default_factory=dict)
 
     def age_policy(self) -> AgePolicy:

@@ -260,6 +260,7 @@ class DashState:
 
             out["power"] = power_view(ctx)
         out["alerts"] = self.alerts()
+        out["health"] = _safe_status(ctx.health) if ctx.health is not None else {"ok": True, "problems": []}
         out["server_time"] = time.time()
         return out
 

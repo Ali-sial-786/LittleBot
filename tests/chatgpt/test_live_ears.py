@@ -188,6 +188,12 @@ async def test_devices_the_ears_cannot_open_leave_the_call_as_it_was_before_them
     assert "own ears could not start" in caplog.text
     await wait_for(lambda: before.frames > 10)  # and its voice comes in aiortc's own way
     assert before.peak > 1000
+    assert call.svc.status()["ears_failed"]  # littlebot/core/health.py tells the parent
+    await call.svc.stop_session()
+    call.sound.broken = 0
+    call.server.channel_ready.clear()
+    c = await call.connect()
+    assert isinstance(c.audio, FullDuplexAudio) and call.svc.status()["ears_failed"] is None
 
 
 async def test_ears_off_uses_the_way_before_them(call):

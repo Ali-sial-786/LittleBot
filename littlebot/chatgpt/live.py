@@ -567,6 +567,7 @@ class LiveVoiceService(Service):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subs: list[Subscription] = []
         self.last_call: dict[str, Any] | None = None
+        self.ears_failed: str | None = None
         self._sound: Any = None  # a sound process of our own, when the audio service has none to share
 
     # ------------------------------------------------------------ lifecycle
@@ -752,6 +753,7 @@ class LiveVoiceService(Service):
                            "has_anthropic_key": bool(self.ctx.config.anthropic_api_key
                                                      and self.ctx.config.anthropic_api_key.get_secret_value())},
             "last_call": self.last_call,
+            "ears_failed": self.ears_failed,  # why the last conversation went without LittleBot's own ears
         }
         if call is not None:
             out.update(call.snapshot())
@@ -1028,6 +1030,7 @@ class LiveCall:
         """Open the microphone and speaker; when LittleBot's own ears can't, the way it was before them."""
         try:
             await asyncio.to_thread(self.audio.open, loop)
+            self.svc.ears_failed = None
         except Exception as e:  # noqa: BLE001
             other = getattr(self.audio, "fallback", None)
             if other is None or self._ended.is_set():
@@ -1035,6 +1038,7 @@ class LiveCall:
             log.warning("live voice: LittleBot's own ears could not start (%s); trying without them", e)
             self.audio = other()
             await asyncio.to_thread(self.audio.open, loop)
+            self.svc.ears_failed = str(e) or type(e).__name__  # (only when it works without them: else it's the device)
 
     def _make_director(self) -> Any:
         """The screen director for this call, when there is a screen service and its cards are switched on."""

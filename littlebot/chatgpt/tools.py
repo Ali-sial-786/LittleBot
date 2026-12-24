@@ -92,7 +92,8 @@ TOOLS: tuple[_Tool, ...] = (
     _Tool("get_robot_status", "LittleBot's own status right now: what it is doing, CPU temperature, CPU load, "
           "memory, how long it has been running, Wi-Fi, which devices work (camera, microphone, speaker, screen, "
           "motors), volume, the ChatGPT plan, live voice on or off, any video / activity / game running, and the "
-          "privacy switches. Use it for questions like 'how hot are you?' or 'are you connected?'.", _obj()),
+          "privacy switches, and what is wrong with LittleBot itself and how to put it right. Use it for questions "
+          "like 'how hot are you?', 'are you connected?', 'are you okay?' or 'what's wrong with you?'.", _obj()),
     _Tool("battery", "LittleBot's battery right now: percent left, charging or not, about how long it lasts (or how "
           "long until it is full), its temperature and any warning. Use it for 'how much battery do you have?', 'do you "
           "need charging?' or 'how long can you keep going?'. It also shows the battery on LittleBot's screen for a "
@@ -410,6 +411,9 @@ class RobotToolbox:
         power = self._power()
         if power is not None:
             out["battery"] = _safe(power.describe)  # only on a robot with a battery monitor
+        health = getattr(ctx, "health", None)
+        if health is not None:
+            out["problems"] = [{"what": p.title, "what_to_do": p.fix} for p in _safe(health.look) or []] or "none"
         out["privacy"] = {k: v for k, v in (_safe(ctx.privacy.snapshot) or {}).items()
                           if k in ("camera_enabled", "microphone_enabled", "cloud_enabled", "ai_camera_enabled")}
         return _json(out)

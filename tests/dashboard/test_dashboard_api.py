@@ -696,6 +696,20 @@ async def test_player_router_mounted_without_parent_auth(dctx, monkeypatch):
         assert (await c.get("/api/status")).status_code == 401  # parent API still protected
 
 
+# ------------------------------------------------------------------ what is wrong with LittleBot itself
+async def test_what_is_wrong_is_on_the_home_page(authed, dctx):
+    from littlebot.core.health import WARN, Health, Problem
+
+    assert (await authed.get("/api/status")).json()["health"] == {"ok": True, "problems": []}  # no such service
+    dctx.health = Health(dctx)
+    assert (await authed.get("/api/status")).json()["health"]["ok"]
+    dctx.health.problems = [Problem("camera", WARN, "LittleBot can't see", "Check the plug.", page="camera")]
+    health = (await authed.get("/api/status")).json()["health"]
+    assert not health["ok"] and health["problems"][0]["fix"] == "Check the plug."
+    home = (await authed.get("/static/js/pages/home.js")).text
+    assert "s.health?.problems" in home
+
+
 # ------------------------------------------------------------------ parent alerts
 async def test_attention_alerts_reach_the_parent(authed, dctx):
     dctx.bus.publish(Topics.BRAIN_STATUS, {"provider": "safety", "status": "attention", "detail": "hurt"}, source="brain")

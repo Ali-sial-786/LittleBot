@@ -10,7 +10,8 @@ instead of text-to-speech. Sources:
 * ``game:<id>`` - what the screen games say (``host.say``: the peekaboo animals' noises);
 * ``replies`` - the scripted chat replies and greetings (the offline conversation provider, for the
   child's age now) and the fixed fallback / safety lines of the conversation;
-* ``robot`` - the "test speech" phrase.
+* ``robot`` - the "test speech" phrase, and why it can't talk right now ("I'm not connected to the internet
+  right now ...", ``littlebot.core.health``).
 
 Lines that can't be known in advance (an AI's answer, what the child said, a video title) are not
 here: they keep the text-to-speech voice. Activities that suit the child's age now come first.
@@ -157,9 +158,11 @@ def _reply_lines(config: Any, profile: dict[str, Any], age: int | None, robot_na
 
 
 def _robot_lines() -> list[str]:
+    from littlebot.core.health import SAY  # noqa: PLC0415
+
     os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
     try:
         from littlebot.face.display import TEST_PHRASE  # noqa: PLC0415
     except Exception:  # noqa: BLE001
-        return []
-    return [TEST_PHRASE]
+        return list(SAY.values())
+    return [TEST_PHRASE, *SAY.values()]
