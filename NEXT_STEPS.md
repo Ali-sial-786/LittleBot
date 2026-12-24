@@ -15,7 +15,7 @@ LittleBot's own ears, its word spotter and the smoother voice were built and mea
    nobody saying anything (it must not stop by itself).
 4. **Between conversations:** "Hey LittleBot" during a song and during a video; "stop" during a song; "stop the video". A song
    while a card is on the screen: it must not crackle.
-5. **An evening with the TV on:** does it start conversations nobody asked for? The AI page says what it heard and when.
+5. **An evening with the TV on:** does it start conversations nobody asked for? The Assistant page says what it heard and when.
 6. **If something isn't right,** the result of the hearing test and these lines say why (no words that were said, only
    times and levels):
 

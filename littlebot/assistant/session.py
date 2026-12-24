@@ -309,7 +309,7 @@ class VoiceSession:
     def summary(self) -> dict[str, Any]:
         return {"connected": self.connect_ms is not None, "error": self.error, "ended_reason": self.end_reason,
                 "heard_user": self.heard_user, "turns": self.turns, "barge_ins": self.barge_ins,
-                "seconds": round(self._now() - self._started, 1), "stt": self.stt_name}
+                "seconds": round(self._now() - self._started, 1), "ended_at": time.time(), "stt": self.stt_name}
 
     def end(self, reason: str) -> None:
         if not self._ended.is_set():

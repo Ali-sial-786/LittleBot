@@ -88,7 +88,7 @@ def build_core_context(
     healed = None
     if db_path is None:
         db_path = cfg.data_path / "littlebot.db"
-        healed = backup.heal(db_path, backup.folder_of(cfg.data_path))  # damaged by a power cut: the last good copy
+        healed = backup.heal(db_path, backup.folder_of(cfg.data_path))  # damaged by a power cut: repaired, or a copy
     db = Database(db_path)
     settings = Settings(db, bus, build_defaults(cfg))
     link_config(settings, cfg, bus)  # the voice and its models chosen on the dashboard

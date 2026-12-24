@@ -113,7 +113,7 @@ ERRORS: dict[str, str] = {
     "rate_limited": "ChatGPT is busy right now. Try again in a little while.",
     "usage_limit": "Your ChatGPT plan's usage limit was reached. Try again later.",
     "expired": MESSAGES["expired"],
-    "auth": "ChatGPT did not accept the sign-in. Sign in again on the AI page.",
+    "auth": "ChatGPT did not accept the sign-in. Sign in again on the Assistant page.",
     "plan_not_included": "Your ChatGPT plan does not include this.",
     "refused": "ChatGPT would not answer that. Try asking another way.",
     "provider_error": "ChatGPT could not answer. Try again.",

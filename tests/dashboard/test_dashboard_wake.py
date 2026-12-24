@@ -1,4 +1,4 @@
-"""Dashboard: the wake word switch and status on the AI page (``/api/chatgpt``)."""
+"""Dashboard: the wake word switch and status on the Assistant page (``/api/chatgpt``)."""
 
 from __future__ import annotations
 

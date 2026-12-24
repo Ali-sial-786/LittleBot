@@ -102,7 +102,7 @@ def main() -> int:
         print("input:", json.dumps(body["input"])[:300], f"... + 1 image of {len(jpeg)} bytes")
         return 0
     if not auth.signed_in:
-        print("Not signed in with ChatGPT on this robot. Sign in on the dashboard's AI page first.")
+        print("Not signed in with ChatGPT on this robot. Sign in on the dashboard's Assistant page first.")
         return 1
 
     print(f"1) Test picture ({TEST_QUESTION})")

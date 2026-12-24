@@ -29,7 +29,7 @@ function device(name, iconName) {
 }
 
 // Where a problem can be put right (littlebot/core/health.py, Problem.page).
-const HELP_PAGES = { ai: 'AI', camera: 'Camera', devices: 'Audio & devices', privacy: 'Privacy', settings: 'Settings' };
+const HELP_PAGES = { assistant: 'Assistant', camera: 'Camera & drive', devices: 'Audio & devices', keys: 'Keys', privacy: 'Privacy', settings: 'Settings' };
 
 const STEP_KIND = { note: 'Tip for you', song: 'Sing along', sing: 'Sing along', say: 'LittleBot says', prompt: 'Your turn', wait: 'Waiting' };
 

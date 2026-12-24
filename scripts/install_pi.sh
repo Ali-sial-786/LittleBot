@@ -399,7 +399,7 @@ if ((SYSTEM_OPENCV)) && ((DRY_RUN == 0)); then
 fi
 
 # Live voice (GPT-Live over WebRTC, docs/CHATGPT.md) is optional, so its own step: a failure
-# only warns and LittleBot's AI page then says "Not installed on this robot yet". aiortc is pure
+# only warns and LittleBot's Assistant page then says "Not installed on this robot yet". aiortc is pure
 # Python; --only-binary makes pip fail fast instead of compiling PyAV / SRTP / cryptography.
 if ((NO_LIVE == 0)); then
     step "Live voice (aiortc)"
@@ -421,7 +421,7 @@ fi
 # Wake word ("Hey LittleBot" starts live voice, docs/CHATGPT.md): Vosk, an offline speech
 # recogniser (one prebuilt aarch64 wheel for every Python 3; its small helper "srt" is pure
 # Python) and its small English model, unpacked into models/vosk-model-small-en-us-0.15. Optional,
-# so its own step: a failure only warns and the AI page then says what is missing.
+# so its own step: a failure only warns and the Assistant page then says what is missing.
 if ((NO_WAKE == 0)); then
     step "Wake word (offline speech recogniser)"
     run "${PIP[@]}" install --prefer-binary --only-binary=vosk,cffi -e "${REPO_DIR}[local-stt]" \

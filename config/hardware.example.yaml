@@ -104,7 +104,7 @@ motion:
   servo_output: "off"        # off | rp2040
 # ---------------------------------------------------------------------------
 # Sign in with ChatGPT + live voice (docs/CHATGPT.md). Sign in and start calls on the
-# dashboard's AI page; the sign-in is stored in data/chatgpt_auth.json (mode 0600), never
+# dashboard's Assistant page; the sign-in is stored in data/chatgpt_auth.json (mode 0600), never
 # here. Live voice needs the "live" extra (install_pi.sh installs it unless --no-live).
 # The defaults suit the robot; uncomment to change them.
 # ---------------------------------------------------------------------------

@@ -24,10 +24,11 @@ import enum
 import logging
 import os
 from pathlib import Path
-from typing import Any, Literal
+from types import UnionType
+from typing import Any, Literal, Union, get_args, get_origin
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from littlebot.core.paths import CONFIG_DIR, PROJECT_ROOT
 
@@ -42,8 +43,32 @@ class Mode(str, enum.Enum):
     OFFLINE = "offline"  # no network, no keys, no devices required
 
 
+def _choices(annotation: Any) -> tuple[Any, ...]:
+    """The words a setting can be (``Literal["auto", "off"]``, also with ``| None``)."""
+    kind = get_origin(annotation)
+    if kind is Literal:
+        return get_args(annotation)
+    return tuple(w for part in get_args(annotation) for w in _choices(part)) if kind in (Union, UnionType) else ()
+
+
 class _Section(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _yaml_words(cls, data: Any) -> Any:
+        """YAML reads a bare ``on`` or ``off`` as true or false. Where a setting is one of a few words (``ears: off``),
+        the word is meant ("on" without such a choice is the usual "auto"): LittleBot must not refuse to start."""
+        if not isinstance(data, dict):
+            return data
+        meant = {}
+        for name, value in data.items():
+            if isinstance(value, bool) and name in cls.model_fields:
+                choices = _choices(cls.model_fields[name].annotation)
+                word = next((w for w in (("on", "auto") if value else ("off",)) if w in choices), None)
+                if word is not None and value not in choices:
+                    meant[name] = word
+        return {**data, **meant} if meant else data
 
 
 DeviceBackend = Literal["auto", "real", "mock", "none"]

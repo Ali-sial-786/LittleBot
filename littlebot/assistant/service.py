@@ -235,6 +235,15 @@ class AssistantService(Service):
             "openai": bool(c.openai_api_key and c.openai_api_key.get_secret_value()),
             "anthropic": bool(c.anthropic_api_key and c.anthropic_api_key.get_secret_value())}
 
+    def can_think(self) -> bool:
+        """A brain is set up: Claude with its key, or ChatGPT signed in (which of them: ``agent.Brain.provider``)."""
+        claude = bool(self.ctx.config.claude.model)
+        if claude and self.keys()["anthropic"]:
+            return True
+        from littlebot.chatgpt import get_auth  # noqa: PLC0415
+
+        return bool((self.ctx.config.text.fallback or not claude) and get_auth(self.ctx).signed_in)
+
     def speaker(self) -> Any:
         """Who is talking in the conversation going on now (``assistant.who.Who``: voice and face recognition), or
         None (no conversation, recognition off, or not sure). The calendar uses it: "what's on today?" is theirs."""
@@ -434,6 +443,7 @@ class AssistantService(Service):
             "pipeline_setting": self.cfg.pipeline,
             "pipeline_reason": self.pipeline_reason(),
             "keys": self.keys(),  # whether each key is set (never the keys)
+            "can_think": self.can_think(),
             "can_start": session is None and reason is None,
             "blocked": reason,
             "blocked_detail": ERRORS.get(reason or ""),

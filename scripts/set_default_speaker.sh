@@ -16,6 +16,8 @@
 #   3. `wpctl set-default <id>` for the USB speaker and microphone. WirePlumber remembers
 #      that choice (~/.local/state/wireplumber/default-nodes) and it outranks any priority,
 #      so this also replaces an earlier HDMI choice made in the volume menu.
+#      Where the echo canceller's devices (scripts/setup_echo_cancel.sh) are the default, they stay it: they
+#      use the USB ones.
 #   4. Shows the result (`wpctl inspect @DEFAULT_AUDIO_SINK@`) and warns if it is still HDMI.
 # Everything that uses the system default follows: YouTube in Chromium, aplay/speaker-test
 # without -D, and LittleBot when audio.speaker.device is not set.
@@ -221,8 +223,14 @@ def main():
     if mic_hint and not mic:
         mic_note = "no microphone matches --mic '%s'" % mic_hint
 
+    def default_now(kind):
+        name = meta.get("default.configured.audio." + kind) or meta.get("default.audio." + kind, "")
+        return name if any(n["name"] == name for n in nodes) else ""
+
     out = {
         "APPLIED": applied,
+        "DEFAULT_SINK": default_now("sink"),
+        "DEFAULT_SOURCE": default_now("source"),
         "CONFIGURED_SINK": meta.get("default.configured.audio.sink", ""),
         "SINKS": "; ".join("%s [%s]" % (n["desc"], n["id"]) for n in sinks),
         "SPEAKER_NOTE": spk_note,
@@ -243,14 +251,14 @@ PY
 # Read the PipeWire graph once (read-only) and set the P_* variables. Fails if unreadable.
 discover() {
     local out key val
-    P_APPLIED="" P_CONFIGURED_SINK="" P_SINKS="" P_ERROR=""
+    P_APPLIED="" P_CONFIGURED_SINK="" P_SINKS="" P_ERROR="" P_DEFAULT_SINK="" P_DEFAULT_SOURCE=""
     P_SPEAKER_ID="" P_SPEAKER_NAME="" P_SPEAKER_DESC="" P_SPEAKER_NOTE=""
     P_MIC_ID="" P_MIC_NAME="" P_MIC_DESC="" P_MIC_NOTE=""
     out="$(timeout 10 pw-dump 2>/dev/null | python3 -c "$PICKER" "$SPEAKER_HINT" "$MIC_HINT" \
         "$PRIO_USB_SINK" "$PRIO_USB_SOURCE" "$PRIO_HDMI_SINK")" || return 1
     while IFS=$'\t' read -r key val; do
         case "$key" in
-            APPLIED | CONFIGURED_SINK | SINKS | ERROR | SPEAKER_ID | SPEAKER_NAME | \
+            APPLIED | CONFIGURED_SINK | DEFAULT_SINK | DEFAULT_SOURCE | SINKS | ERROR | SPEAKER_ID | SPEAKER_NAME | \
                 SPEAKER_DESC | SPEAKER_NOTE | MIC_ID | MIC_NAME | MIC_DESC | MIC_NOTE)
                 printf -v "P_$key" '%s' "$val" ;;
         esac
@@ -473,6 +481,9 @@ fi
 # 3. Restart WirePlumber if the rule is new or not active yet
 # ---------------------------------------------------------------------------
 discover || P_APPLIED=""
+KEEP_SPEAKER="" KEEP_MIC=""  # the echo canceller's devices, where they are the default
+[[ -z "$SPEAKER_HINT" && "$P_DEFAULT_SINK" == littlebot_ec_speaker ]] && KEEP_SPEAKER="$P_DEFAULT_SINK"
+[[ -z "$MIC_HINT" && "$P_DEFAULT_SOURCE" == littlebot_ec_mic ]] && KEEP_MIC="$P_DEFAULT_SOURCE"
 if ((CHANGED)) || [[ "$P_APPLIED" != yes ]]; then
     step "Restarting WirePlumber"
     ((CHANGED)) || info "the rule is installed but not active yet"
@@ -506,7 +517,9 @@ STATUS=0
 [[ -n "$P_SPEAKER_NOTE" ]] && warn "$P_SPEAKER_NOTE"
 [[ -n "$P_MIC_NOTE" ]] && warn "$P_MIC_NOTE"
 
-if [[ -n "$P_SPEAKER_ID" ]]; then
+if [[ -n "$P_SPEAKER_ID" && -n "$KEEP_SPEAKER" ]]; then
+    info "speaker: the echo canceller's ($KEEP_SPEAKER) stays the default; it plays on $P_SPEAKER_DESC"
+elif [[ -n "$P_SPEAKER_ID" ]]; then
     info "speaker: $P_SPEAKER_DESC ($P_SPEAKER_NAME)"
     run wpctl set-default "$P_SPEAKER_ID" || { warn "wpctl set-default $P_SPEAKER_ID failed"; STATUS=1; }
 else
@@ -520,7 +533,9 @@ else
     fi
 fi
 
-if [[ -n "$P_MIC_ID" ]]; then
+if [[ -n "$P_MIC_ID" && -n "$KEEP_MIC" ]]; then
+    info "microphone: the echo canceller's ($KEEP_MIC) stays the default; it hears $P_MIC_DESC"
+elif [[ -n "$P_MIC_ID" ]]; then
     info "microphone: $P_MIC_DESC ($P_MIC_NAME)"
     run wpctl set-default "$P_MIC_ID" || warn "wpctl set-default $P_MIC_ID failed"
 else
@@ -536,11 +551,11 @@ if ((DRY_RUN)); then
 fi
 
 step "Result"
-SINK_NOW="" SOURCE_NOW=""
+SINK_NOW="" SOURCE_NOW="" WANTED="${KEEP_SPEAKER:-$P_SPEAKER_NAME}"
 start=$SECONDS
 while :; do  # set-default is applied asynchronously by WirePlumber
     SINK_NOW="$(default_node @DEFAULT_AUDIO_SINK@ || true)"
-    if [[ -z "$P_SPEAKER_NAME" || "${SINK_NOW%%$'\t'*}" == "$P_SPEAKER_NAME" ]] || ((SECONDS - start >= 5)); then
+    if [[ -z "$WANTED" || "${SINK_NOW%%$'\t'*}" == "$WANTED" ]] || ((SECONDS - start >= 5)); then
         break
     fi
     sleep 0.5
@@ -555,8 +570,8 @@ else
     if [[ "${SINK_NOW%%$'\t'*}" == *hdmi* ]]; then
         warn "Sound still goes to HDMI (the screen). Check: wpctl status - then wpctl set-default <ID of the USB speaker>"
         STATUS=1
-    elif [[ -n "$P_SPEAKER_NAME" && "${SINK_NOW%%$'\t'*}" != "$P_SPEAKER_NAME" ]]; then
-        warn "The default speaker is not $P_SPEAKER_DESC. Check: wpctl status"
+    elif [[ -n "$WANTED" && "${SINK_NOW%%$'\t'*}" != "$WANTED" ]]; then
+        warn "The default speaker is not ${KEEP_SPEAKER:-$P_SPEAKER_DESC}. Check: wpctl status"
         STATUS=1
     fi
 fi

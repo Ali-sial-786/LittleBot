@@ -28,7 +28,7 @@ CACHE_S = 15.0  # the card polls every few seconds while recording: work the lin
 
 
 class RecordVoicesBody(Body):
-    with_name: bool | None = None  # also the lines with the child's nickname (None: the AI page's sharing switch)
+    with_name: bool | None = None  # also the lines with the child's nickname (None: the Assistant page's sharing switch)
     again: bool = False  # re-record lines that are recorded already
 
 
@@ -69,7 +69,7 @@ def _blocked(dash: DashState) -> tuple[str, str] | None:
     from littlebot.chatgpt.live import ERRORS, aiortc_error  # noqa: PLC0415
 
     if not get_auth(ctx).signed_in:
-        return "not_signed_in", "Sign in with ChatGPT on the AI page first: the recording uses that voice."
+        return "not_signed_in", "Sign in with ChatGPT on the Assistant page first: the recording uses that voice."
     if aiortc_error():
         return "unavailable", ERRORS["unavailable"]
     return None

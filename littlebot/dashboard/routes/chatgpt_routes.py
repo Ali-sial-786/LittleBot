@@ -38,7 +38,7 @@ def _wake_status(dash: DashState) -> dict[str, Any]:
         return fallback
     try:
         return wake.status()
-    except Exception:  # never break the AI page's poll
+    except Exception:  # never break the Assistant page's poll
         log.exception("wake word status failed")
         return fallback
 
@@ -66,7 +66,7 @@ def _look_status(dash: DashState) -> dict[str, Any]:
         return dict(_LOOK_UNAVAILABLE)
     try:
         return look.status()
-    except Exception:  # never break the AI page's poll
+    except Exception:  # never break the Assistant page's poll
         log.exception("camera look status failed")
         return dict(_LOOK_UNAVAILABLE)
 

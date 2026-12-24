@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import logging
+import sqlite3
 import threading
 from typing import Any, Callable
 
@@ -275,6 +276,9 @@ class Settings:
         self._values: dict[str, Any] = copy.deepcopy(defaults)
         self._lock = threading.RLock()
         self._validators: dict[str, Callable[[Any], Any]] = dict(BUILTIN_VALIDATORS)
+        self._unsaved: dict[str, bool] = {}  # what the memory card didn't take; True: a kept value is to go (reset)
+        self._why_unsaved = ""
+        self._saving = threading.RLock()  # one at a time, and always the value that counts then
         self.load()
 
     def load(self) -> None:
@@ -306,22 +310,54 @@ class Settings:
             old = self._values.get(key)
             self._values[key] = copy.deepcopy(value)
         if store and key not in _NON_PERSISTENT:
-            self._db.kv_set(_PREFIX + key, value)
+            self._save(key)
         if old != value:
             self._bus.publish(Topics.SETTINGS_CHANGED, {"key": key, "value": value, "old": old}, source=source or "settings")
         return value
+
+    def _save(self, key: str, *, forget: bool = False) -> None:
+        """A memory card that is full, worn out or read-only must not keep a switch from working ("camera off"!): what
+        was changed counts, and is saved as soon as it can be (``save_again``; littlebot/core/health.py tells)."""
+        with self._saving:
+            try:
+                if forget:
+                    self._db.kv_delete(_PREFIX + key)
+                else:
+                    self._db.kv_set(_PREFIX + key, self.get(key))
+            except sqlite3.ProgrammingError:  # closed: LittleBot is ending
+                raise
+            except sqlite3.DatabaseError as e:
+                if not self._unsaved:
+                    log.error("settings can't be saved (%s): what is changed now counts only until the next start", e)
+                self._unsaved[key], self._why_unsaved = forget, str(e)
+            else:
+                self._unsaved.pop(key, None)
+
+    def save_again(self) -> str | None:
+        """Try to save what couldn't be saved. None: everything is; else why not."""
+        with self._saving:
+            waiting = dict(self._unsaved)
+            for key, forget in waiting.items():
+                self._save(key, forget=forget)
+            if self._unsaved:
+                return self._why_unsaved
+        if waiting:
+            log.info("settings: what couldn't be saved is saved now (%d)", len(waiting))
+        return None
 
     def update(self, values: dict[str, Any], *, source: str = "") -> dict[str, Any]:
         return {k: self.set(k, v, source=source) for k, v in values.items()}
 
     def reset(self, key: str, *, source: str = "") -> Any:
         """Back to the default, and nothing kept: a later start uses the config's value again."""
-        self._db.kv_delete(_PREFIX + key)
+        self._save(key, forget=True)
         return self.set(key, copy.deepcopy(self._defaults[key]), source=source, store=False)
 
     def is_stored(self, key: str) -> bool:
         """Whether ``key`` was changed (and kept) rather than left at its default."""
         missing = object()
+        if (forget := self._unsaved.get(key)) is not None:
+            return not forget
         return self._db.kv_get(_PREFIX + key, missing) is not missing
 
     def all(self) -> dict[str, Any]:

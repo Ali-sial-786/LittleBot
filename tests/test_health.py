@@ -5,12 +5,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
 
+from littlebot import chatgpt
 from littlebot.app.spoken_lines import _robot_lines
 from littlebot.chatgpt.tools import RobotToolbox
+from littlebot.core import health as health_module
 from littlebot.core.config import Mode
 from littlebot.core.health import (BAD, CHANGED, LOW_DISK_BYTES, NO_DISK_BYTES, SAY, SETTLE_S, WARN, Facts, Health,
                                    _clock_set, connected, problems)
@@ -22,11 +28,16 @@ FINE: dict[str, Any] = {
     "audio": {"microphone": {"backend": "sounddevice", "status": "ok"}, "speaker": {"backend": "sounddevice", "status": "ok"}},
     "vision": {"camera": "ok"},
     "face": {"display": True},
+    "assistant": {"pipeline": "assistant", "can_think": True, "last_call": {"connected": True, "error": None},
+                  "ears_failed": None},
     "live": {"available": True, "blocked": None, "last_call": {"connected": True, "error": None}, "ears_failed": None},
     "wake": {"enabled": True, "unavailable": None},
     "backup": {"failed": None, "healed": None},
     "services": {"face": {"status": "running"}, "power": {"status": "disabled"}},
 }
+
+
+LIVE: dict[str, Any] = {"assistant": {"pipeline": "live"}}  # the conversations are with GPT-Live
 
 
 def facts(change: dict[str, Any] | None = None, **kw: Any) -> Facts:
@@ -42,7 +53,7 @@ def found(change: dict[str, Any] | None = None, **kw: Any) -> dict[str, str]:
 
 
 def test_a_robot_that_is_well_has_no_problems():
-    assert found() == {}
+    assert found() == {} and found(LIVE) == {}
 
 
 @pytest.mark.parametrize(("change", "kw", "expected"), [
@@ -51,8 +62,9 @@ def test_a_robot_that_is_well_has_no_problems():
     ({"audio": {"speaker": {"backend": "null", "status": "unavailable"}}}, {}, {"speaker": BAD}),
     ({"vision": {"camera": "disconnected"}}, {}, {"camera": WARN}),
     ({"face": {"display": False}}, {}, {"screen": WARN}),
-    ({"live": {"blocked": "not_signed_in"}}, {}, {"sign_in": BAD}),
-    ({"live": {"blocked": "unavailable", "available": False}}, {}, {"live_voice": BAD}),
+    ({"assistant": {"can_think": False}}, {}, {"brain": BAD}),
+    ({**LIVE, "live": {"blocked": "not_signed_in"}}, {}, {"sign_in": BAD}),
+    ({**LIVE, "live": {"blocked": "unavailable", "available": False}}, {}, {"live_voice": BAD}),
     ({}, {"network": False}, {"internet": BAD}),
     ({"system": {"throttled_flags": ["under-voltage now", "under-voltage has occurred"]}}, {}, {"power_supply": BAD}),
     ({"system": {"throttled_flags": ["under-voltage has occurred"]}}, {}, {"power_supply": WARN}),
@@ -62,13 +74,31 @@ def test_a_robot_that_is_well_has_no_problems():
     ({}, {"disk_free": LOW_DISK_BYTES - 1}, {"disk": WARN}),
     ({}, {"disk_free": NO_DISK_BYTES - 1}, {"disk": BAD}),
     ({"wake": {"unavailable": "model_missing", "unavailable_detail": "Download it."}}, {}, {"wake_word": WARN}),
-    ({"live": {"ears_failed": "no such device"}}, {}, {"ears": WARN}),
+    ({"assistant": {"ears_failed": "no such device"}}, {}, {"ears": WARN}),
+    ({**LIVE, "live": {"ears_failed": "no such device"}}, {}, {"ears": WARN}),
     ({"backup": {"failed": "disk full"}}, {}, {"backup": WARN}),
     ({"backup": {"healed": "the copy of 24 Dec"}}, {}, {"healed": WARN}),
+    ({"backup": {"healed": "nothing was lost", "healed_how": "repaired"}}, {}, {"healed": WARN}),
+    ({"backup": {"healed": "10 of 40 rows", "healed_how": "part"}}, {}, {"healed": BAD}),
+    ({"backup": {"healed": "no copy", "healed_how": "new"}}, {}, {"healed": BAD}),
+    ({"backup": {"healed": "no room", "healed_how": "stuck"}}, {}, {"healed": BAD}),
     ({}, {"clock_set": False}, {"clock": WARN}),
+    ({}, {"unsaved": "disk I/O error"}, {"unsaved": BAD}),
+    ({}, {"update_cut_off": True}, {"update": WARN}),
 ])
 def test_what_is_wrong_is_found(change, kw, expected):
     assert found(change, **kw) == expected
+
+
+def test_only_the_voice_in_use_can_be_a_problem():
+    """GPT-Live isn't signed in or installed, or failed last week: no matter while the assistant answers, and the other
+    way round."""
+    live = {"blocked": "not_signed_in", "available": False, "ears_failed": "x",
+            "last_call": {"connected": False, "error": "expired", "ended_at": 1e6}}
+    assistant = {"can_think": False, "ears_failed": "x",
+                 "last_call": {"connected": False, "error": "stt_failed", "ended_at": 1e6}}
+    assert found({"live": live}) == {}
+    assert found({"assistant": {**assistant, "pipeline": "live"}}) == {}
 
 
 def test_every_problem_says_what_to_do():
@@ -85,11 +115,13 @@ def test_every_problem_says_what_to_do():
 @pytest.mark.parametrize(("change", "kw"), [
     ({"audio": {"microphone": {"status": "disconnected"}}, "privacy": {"microphone_enabled": False}}, {}),
     ({"vision": {"camera": "disconnected"}, "privacy": {"camera_enabled": False}}, {}),
-    ({"live": {"blocked": "not_signed_in"}, "privacy": {"cloud_enabled": False}}, {"network": False}),
-    ({"live": {"blocked": "not_signed_in"}, "privacy": {"offline_mode": True}}, {"network": False}),
+    ({"assistant": {"can_think": False}, "privacy": {"cloud_enabled": False}}, {"network": False}),
+    ({**LIVE, "live": {"blocked": "not_signed_in"}, "privacy": {"cloud_enabled": False}}, {"network": False}),
+    ({**LIVE, "live": {"blocked": "not_signed_in"}, "privacy": {"offline_mode": True}}, {"network": False}),
     ({"wake": {"enabled": False, "unavailable": "model_missing"}}, {}),
     ({"audio": {"microphone": {"backend": "mock"}}, "vision": {"camera": "unavailable"}},
      {"own": {"microphone": True, "camera": True}}),
+    ({"face": {"display": False}}, {"own": {"screen": True}}),
 ])
 def test_what_a_parent_switched_off_is_no_problem(change, kw):
     assert found(change, **kw) == {}
@@ -104,10 +136,47 @@ def test_the_first_minute_and_the_simulation_are_not_judged():
 
 def test_a_conversation_that_could_not_start_is_told_until_one_does():
     failed = {"connected": False, "error": "The ChatGPT sign-in expired. Sign in again.", "ended_at": 1e6 - 60}
-    assert found({"live": {"last_call": failed}}) == {"last_call": WARN}
-    assert found({"live": {"last_call": failed}}, network=False) == {"internet": BAD}  # that explains it
-    assert found({"live": {"last_call": {**failed, "ended_at": 1e6 - 86400}}}) == {}
-    assert found({"live": {"last_call": {**failed, "connected": True}}}) == {}
+    assert found({**LIVE, "live": {"last_call": failed}}) == {"last_call": WARN}
+    assert found({**LIVE, "live": {"last_call": failed}}, network=False) == {"internet": BAD}  # that explains it
+    assert found({**LIVE, "live": {"last_call": {**failed, "ended_at": 1e6 - 86400}}}) == {}
+    assert found({**LIVE, "live": {"last_call": {**failed, "connected": True}}}) == {}
+
+
+@pytest.mark.parametrize(("error", "says"), [
+    ("no_stt", "no speech-to-text"), ("stt_failed", "speech-to-text didn't answer"), ("audio", "couldn't be opened"),
+    ("RuntimeError", "RuntimeError")])
+def test_the_assistants_conversation_that_could_not_start(error, says):
+    failed = {"connected": False, "error": error, "ended_at": 1e6 - 60}
+    p, = problems(facts({"assistant": {"last_call": failed}}))
+    assert p.key == "last_call" and says in p.detail and "Keys page" in p.fix
+
+
+def test_what_the_assistant_says_is_what_is_looked_at(ctx):
+    """The names used here are the ones littlebot/assistant/service.py gives."""
+    from littlebot.assistant.service import AssistantService
+    from littlebot.assistant.session import VoiceSession
+
+    ctx.config.assistant.pipeline = "cascade"
+    svc = AssistantService(ctx)
+    status = svc.status()
+    assert status["pipeline"] == "assistant" and status["can_think"] is False and "ears_failed" in status
+    assert {"connected", "error", "ended_at"} <= VoiceSession(svc).summary().keys() and "last_call" in status
+    ctx.config.anthropic_api_key, ctx.config.claude.model = SecretStr("sk-test"), "claude-haiku-5-5"
+    assert svc.status()["can_think"] is True
+    ctx.config.claude.model = ""  # only ChatGPT
+    assert svc.status()["can_think"] is False
+    ctx.extras[chatgpt._KEY] = SimpleNamespace(signed_in=True)
+    assert svc.status()["can_think"] is True
+
+
+def test_the_pages_that_help_are_there():
+    """The dashboard offers a button to each (home.js), and the page exists (app.js)."""
+    source = Path(health_module.__file__).read_text(encoding="utf-8")
+    pages = set(re.findall(r'page="(\w+)"', source))
+    static = Path(health_module.__file__).parents[1] / "dashboard" / "static" / "js"
+    shown = re.search(r"const HELP_PAGES = \{(.*?)\}", (static / "pages" / "home.js").read_text(encoding="utf-8"))
+    assert shown and pages <= set(re.findall(r"(\w+):", shown.group(1)))
+    assert all((static / "pages" / f"{page}.js").exists() for page in pages), pages
 
 
 def test_the_way_out_of_here(tmp_path):
@@ -182,7 +251,9 @@ def test_its_excuse_is_why_it_can_not_talk(health, ctx):
     assert health.excuse() == ""
     ctx.extras["robot"].now["vision"] = {"camera": "disconnected"}
     assert health.excuse() == ""  # true, but not why
-    ctx.extras["robot"].now["live"] = {**FINE["live"], "blocked": "not_signed_in"}
+    ctx.extras["robot"].now["assistant"] = {**FINE["assistant"], "can_think": False}
+    assert health.excuse() == SAY["brain"]
+    ctx.extras["robot"].now |= {"assistant": {"pipeline": "live"}, "live": {**FINE["live"], "blocked": "not_signed_in"}}
     assert health.excuse() == SAY["sign_in"]
     health._network = lambda: False
     assert health.excuse() == SAY["internet"]

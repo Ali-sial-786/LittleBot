@@ -24,7 +24,7 @@ microphone and speaker are not used: LittleBot can keep running meanwhile, and i
 recording at once (no restart needed).
 
 Your child's name is only sent to ChatGPT with your OK: lines with it are recorded when "share the
-child's name with the AI" is on (AI page) or with --with-name.
+child's name with the AI" is on (Assistant page) or with --with-name.
 
 Recordings: data/voice_lines/<hash>.wav plus index.json (text, hash, voice, date). Updates never
 touch data/. Delete the folder to go back to the robot voice everywhere.
@@ -135,7 +135,7 @@ async def main_async(args: argparse.Namespace, ctx: Any = None) -> int:
     who = info["nickname"] or "your child"
     if info["named"] and not info["with_name"]:
         print(f"{info['named']} lines with {who}'s name are left out: the name is only sent to ChatGPT with your OK. "
-              "Add --with-name to record them too (or turn on sharing the child's name on the AI page).")
+              "Add --with-name to record them too (or turn on sharing the child's name on the Assistant page).")
     elif info["named"]:
         print(f"{info['named']} lines have {who}'s name in them; they are recorded with it.")
     if args.dry_run:
@@ -155,7 +155,7 @@ async def main_async(args: argparse.Namespace, ctx: Any = None) -> int:
         return 1
     auth = get_auth(ctx)
     if not auth.signed_in:
-        print("Not signed in with ChatGPT on this robot. Sign in on the dashboard's AI page first.")
+        print("Not signed in with ChatGPT on this robot. Sign in on the dashboard's Assistant page first.")
         return 1
     err = aiortc_error()
     if err:

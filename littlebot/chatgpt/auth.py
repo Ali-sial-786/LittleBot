@@ -49,8 +49,8 @@ PERMANENT_REFRESH_ERRORS = frozenset(
 
 # Friendly, parent-facing messages (no provider text is ever shown).
 MESSAGES = {
-    "not_signed_in": "Not signed in with ChatGPT. Sign in on the AI page.",
-    "expired": "The ChatGPT sign-in expired. Sign in again on the AI page.",
+    "not_signed_in": "Not signed in with ChatGPT. Sign in on the Assistant page.",
+    "expired": "The ChatGPT sign-in expired. Sign in again on the Assistant page.",
     "offline": "Could not reach OpenAI. Check the robot's internet connection.",
     "device_code_disabled": "Code sign-in is off for your ChatGPT account. Turn on \"device code login\" "
                             "in ChatGPT > Settings > Security, then try again.",

@@ -27,27 +27,34 @@ if str(REPO_ROOT) not in sys.path:
 from littlebot.core import backup  # noqa: E402
 
 SERVICES = (["systemctl", "--user"], ["sudo", "systemctl"])  # scripts/systemd/littlebot.service, the headless one
+UNIT = "littlebot.service"
+KEEP = 7  # daily copies, when the settings don't say (system.backups)
 
 
-def _data_dir(given: str | None) -> Path:
+def _data_dir(given: str | None) -> tuple[Path, int]:
+    """Where LittleBot keeps its data, and how many daily copies it keeps there."""
     if given:
-        return Path(given).expanduser().resolve()
+        return Path(given).expanduser().resolve(), KEEP
     try:
         from littlebot.core.config import load_config
 
-        return load_config().data_path
+        cfg = load_config()
+        return cfg.data_path, max(1, cfg.system.backups or KEEP)
     except Exception as e:  # noqa: BLE001 - a broken local.yaml is a reason to restore
-        print(f"(config/local.yaml can't be read, using {REPO_ROOT / 'data'}: {str(e).splitlines()[0]})", file=sys.stderr)
-        return REPO_ROOT / "data"
+        why = (str(e).splitlines() or [type(e).__name__])[0]
+        print(f"(config/local.yaml can't be read, using {REPO_ROOT / 'data'}: {why})", file=sys.stderr)
+        return REPO_ROOT / "data", KEEP
 
 
 def _running() -> list[str] | None:
-    """How to talk to the LittleBot service that runs, or None."""
+    """How to talk to the LittleBot service that runs, or None. One that keeps failing counts too: a damaged database
+    may be why, and it is to run again with the one that is put back."""
     if shutil.which("systemctl") is None:
         return None
     for cmd in SERVICES:
-        ask = [c for c in cmd if c != "sudo"] + ["is-active", "--quiet", "littlebot.service"]
-        if subprocess.run(ask, capture_output=True).returncode == 0:
+        ask = [c for c in cmd if c != "sudo"] + ["show", "-p", "ActiveState", UNIT]
+        state = subprocess.run(ask, capture_output=True, text=True).stdout.strip().removeprefix("ActiveState=")
+        if state and state != "inactive":
             return cmd
     return None
 
@@ -64,12 +71,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="the copies there are (the default)")
     create = sub.add_parser("create", help="make a copy now")
     create.add_argument("--why", default="by-hand", help="a word for its name (the newest 3 of each are kept)")
+    create.add_argument("--if-any", action="store_true", help="no failure when there is nothing to copy yet")
     back = sub.add_parser("restore", help="put a copy back")
     back.add_argument("which", help="'latest', a name from the list, or a path")
     back.add_argument("--database-only", action="store_true", help="leave config/ and your own files as they are")
     back.add_argument("--yes", "-y", action="store_true", help="don't ask")
     args = p.parse_args(argv)
-    data = _data_dir(args.data_dir)
+    data, keep = _data_dir(args.data_dir)
     folder = backup.folder_of(data)
     there = backup.copies(folder)
 
@@ -82,8 +90,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.what == "create":
+        if args.if_any and not (data / backup.DB_NAME).exists() and not there:
+            print("Nothing to back up yet.")
+            return 0
         try:
-            c = backup.make(data, why=args.why)
+            c = backup.make(data, why=args.why, keep=keep)
         except backup.BackupError as e:
             print(f"No backup could be made: {e}", file=sys.stderr)
             return 1
@@ -114,18 +125,20 @@ def main(argv: list[str] | None = None) -> int:
     service = _running()
     if service:
         print("Stopping LittleBot ...")
-        if subprocess.run([*service, "stop", "littlebot.service"]).returncode != 0:
+        if subprocess.run([*service, "stop", UNIT]).returncode != 0:
             print("LittleBot could not be stopped: nothing changed.", file=sys.stderr)
             return 1
     try:
-        done = backup.restore(path, data, database_only=args.database_only)
+        done = backup.restore(path, data, database_only=args.database_only, tell=print)
     except backup.BackupError as e:
         print(f"Nothing was put back: {e}", file=sys.stderr)
         return 1
     finally:
         if service:
             print("Starting LittleBot ...")
-            subprocess.run([*service, "start", "littlebot.service"])
+            # one that failed too often isn't started again before this
+            subprocess.run([*service, "reset-failed", UNIT], capture_output=True)
+            subprocess.run([*service, "start", UNIT])
     print(f"Put back from {path.name}: {', '.join(done)}")
     if not service:
         print("Start LittleBot again if you stopped it: systemctl --user start littlebot")

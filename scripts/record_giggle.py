@@ -192,7 +192,7 @@ async def main_async(args: argparse.Namespace) -> int:
         token_file = cfg.data_path / token_file
     auth = ChatGPTAuth(token_file, originator=cfg.chatgpt.originator, user_agent="LittleBot giggle recorder")
     if not auth.signed_in:
-        print("Not signed in with ChatGPT on this robot. Sign in on the dashboard's AI page first.")
+        print("Not signed in with ChatGPT on this robot. Sign in on the dashboard's Assistant page first.")
         return 1
     # data/ is outside the code: updates never touch the recordings, and they win over the shipped clips.
     like = None

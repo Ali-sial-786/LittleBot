@@ -1,3 +1,3 @@
-from littlebot.app.main import main
+from littlebot.app.main import run
 
-raise SystemExit(main())
+run()

@@ -147,7 +147,7 @@ def test_install_live_voice_extra(stub_path, tmp_path: Path, no_live: bool) -> N
         pytest.skip("not a Debian-family system")
     assert res.returncode == 0, res.stdout + res.stderr
     pip_lines = [line for line in res.stdout.splitlines() if "[dry-run]" in line and "pip install" in line]
-    core = [line for line in pip_lines if "[vision,audio,pi]" in line]
+    core = [line for line in pip_lines if "[vision,audio,pi,mirror]" in line]
     live = [line for line in pip_lines if line.rstrip().endswith("[live,claude]")]  # and Claude as its text model
     assert len(core) == 1, pip_lines  # the core extras are unchanged (and never include live)
     assert "live" not in core[0].split("-e", 1)[1]
@@ -156,7 +156,7 @@ def test_install_live_voice_extra(stub_path, tmp_path: Path, no_live: bool) -> N
     else:
         assert len(live) == 1 and "--only-binary=av," in live[0], pip_lines
         assert 'live voice: pip install -e ".[live,claude]"' in res.stdout
-        assert res.stdout.index("[vision,audio,pi]") < res.stdout.index("Live voice (aiortc)")
+        assert res.stdout.index("[vision,audio,pi,mirror]") < res.stdout.index("Live voice (aiortc)")
     assert not [c for c in _calls(log) if c.split()[0] in ("sudo", "apt-get", "apt")]
 
 
@@ -209,11 +209,11 @@ def test_install_wake_word_step(stub_path, tmp_path: Path, args: list[str], pip:
     dry = [line for line in res.stdout.splitlines() if "[dry-run]" in line]
     stt = [line for line in dry if "pip install" in line and line.rstrip().endswith("[local-stt]")]
     fetch = [line for line in dry if "download_models.py vosk-en" in line]
-    assert len([line for line in dry if "pip install" in line and "[vision,audio,pi]" in line]) == 1  # core unchanged
+    assert len([line for line in dry if "pip install" in line and "[vision,audio,pi,mirror]" in line]) == 1  # core unchanged
     assert len(stt) == int(pip) and len(fetch) == int(model), dry
     if pip:
         assert "--only-binary=vosk,cffi" in stt[0]
-        assert res.stdout.index("[vision,audio,pi]") < res.stdout.index("Wake word (offline speech recogniser)")
+        assert res.stdout.index("[vision,audio,pi,mirror]") < res.stdout.index("Wake word (offline speech recogniser)")
         assert 'wake word: pip install -e ".[local-stt]"' in res.stdout
     else:
         assert "wake word: skipped (--no-wake-word)" in res.stdout
@@ -258,6 +258,8 @@ FAKE_NODES = {
     53: (USB_SPK_MIC, "Audio/Source", "UACDemoV1.0 Mono", 50, 2009),
     61: (USB_MIC, "Audio/Source", "USB PnP Sound Device Mono", 60, 2009),
     62: (USB_MIC_OUT, "Audio/Sink", "USB PnP Sound Device Analog Stereo", 60, 1009),
+    80: ("littlebot_ec_speaker", "Audio/Sink", "LittleBot speaker (echo cancelled)", 90, 1600),
+    81: ("littlebot_ec_mic", "Audio/Source", "LittleBot microphone (echo cancelled)", 90, 2200),
 }
 
 _FAKE_PW_DUMP = r'''
@@ -276,9 +278,9 @@ for n in g["nodes"]:
     out.append({"id": n["id"], "type": "PipeWire:Interface:Node", "info": {"props": {
         "node.name": n["name"], "media.class": n["cls"], "node.description": n["desc"],
         "device.id": n["device"], "priority.session": prio, "priority.driver": prio}}})
-configured = st.get("configured_sink", g.get("configured_sink"))
-meta = [{"subject": 0, "key": "default.configured.audio.sink", "type": "Spa:String:JSON",
-         "value": {"name": configured}}] if configured else []
+chosen = {kind: st.get("configured_" + kind, g.get("configured_" + kind)) for kind in ("sink", "source")}
+meta = [{"subject": 0, "key": "default.configured.audio." + kind, "type": "Spa:String:JSON", "value": {"name": name}}
+        for kind, name in chosen.items() if name]
 out.append({"id": 30, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
             "metadata": meta})
 print(json.dumps(out, indent=2))
@@ -342,10 +344,11 @@ def fake_pw(tmp_path: Path):
         (bindir / name).write_text(f"#!{sys.executable}\n{body}")
         (bindir / name).chmod(0o755)
 
-    def run(node_ids, *args: str, **extra_env: str):
+    def run(node_ids, *args: str, defaults: dict[str, str] | None = None, **extra_env: str):
         nodes = [dict(zip(("id", "name", "cls", "desc", "device", "prio"), (i, *FAKE_NODES[i]))) for i in node_ids]
         (state / "graph.json").write_text(json.dumps({
-            "nodes": nodes, "configured_sink": HDMI0, "default_sink": HDMI0, "default_source": USB_SPK_MIC}))
+            "nodes": nodes, "configured_sink": HDMI0, "default_sink": HDMI0, "default_source": USB_SPK_MIC,
+            **(defaults or {})}))
         env = {k: v for k, v in os.environ.items() if k not in ("SUDO_USER", "XDG_CONFIG_HOME")}
         env.update(PATH=f"{bindir}{os.pathsep}{env.get('PATH', '')}", HOME=str(home), FAKE_PW_DIR=str(state),
                    XDG_RUNTIME_DIR=str(tmp_path), **extra_env)
@@ -425,6 +428,30 @@ def test_set_default_speaker_full_run_is_idempotent_and_undoable(fake_pw) -> Non
     assert res.returncode == 0, res.stdout + res.stderr
     assert not (home / DROPIN_05).exists()
     assert calls == ["systemctl --user restart wireplumber"]
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not installed")
+def test_set_default_speaker_leaves_the_echo_canceller_the_default(fake_pw) -> None:
+    """The installer runs this at every update: LittleBot must go on hearing "Hey LittleBot" over a video."""
+    ec = {f"{what}_{kind}": name for kind, name in (("sink", "littlebot_ec_speaker"), ("source", "littlebot_ec_mic"))
+          for what in ("configured", "default")}
+    res, calls, _ = fake_pw((*PI5, 80, 81), "--wait", "2", defaults=ec)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert calls == ["systemctl --user restart wireplumber"]  # (the rule is new here)
+    assert "littlebot_ec_speaker) stays the default; it plays on UACDemoV1.0" in res.stdout
+    assert "default speaker is not" not in res.stderr
+    assert "default speaker:    LittleBot speaker (echo cancelled)" in res.stdout
+    res, calls, _ = fake_pw((*PI5, 80, 81), "--speaker", "UACDemo", defaults=ec)  # chosen by name: as asked
+    assert calls == ["wpctl set-default 52"]
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not installed")
+def test_set_default_speaker_after_the_echo_canceller_is_gone(fake_pw) -> None:
+    """(setup_echo_cancel.sh --remove runs this last: the saved choice may still name what isn't there any more.)"""
+    res, calls, _ = fake_pw(PI5, "--wait", "2", defaults={"configured_sink": "littlebot_ec_speaker",
+                                                          "configured_source": "littlebot_ec_mic"})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert calls[1:] == ["wpctl set-default 52", "wpctl set-default 61"]
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not installed")

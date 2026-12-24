@@ -67,6 +67,7 @@ class LittleBot:
         ctx.runtime = self.runtime
         ctx.extras["robot"] = self
         self.services: list[tuple[str, Any]] = []
+        self.missing: dict[str, str] = {}  # parts that couldn't be built, and why
         self.dashboard: Any = None
         self.behaviours: Any = None
         self.shutdown_event = threading.Event()
@@ -98,6 +99,7 @@ class LittleBot:
             if factory is None:
                 if attr == "face":
                     raise RuntimeError("face subsystem is required but could not be loaded")
+                self.missing[attr] = "can't be loaded"
                 continue
             try:
                 svc = factory(self.ctx)
@@ -105,6 +107,7 @@ class LittleBot:
                 if attr == "face":
                     raise
                 log.exception("failed to build %s subsystem; continuing without it", attr)
+                self.missing[attr] = "can't be built"
                 self.ctx.bus.publish(Topics.SYSTEM_ERROR, {"module": attr, "error": "build failed", "recoverable": True})
                 continue
             setattr(self.ctx, attr, svc)
@@ -118,11 +121,12 @@ class LittleBot:
             log.exception("behaviour glue unavailable")
         if self.ctx.config.dashboard.enabled and (only is None or "dashboard" in only):
             factory = _load_factory("littlebot.dashboard")
-            if factory is not None:
-                try:
-                    self.dashboard = factory(self.ctx)
-                except Exception:  # noqa: BLE001
-                    log.exception("failed to build dashboard; continuing without it")
+            try:
+                self.dashboard = factory(self.ctx) if factory is not None else None
+            except Exception:  # noqa: BLE001
+                log.exception("failed to build dashboard; continuing without it")
+            if self.dashboard is None:
+                self.missing["dashboard"] = "can't be built"
 
     # -------------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -275,9 +279,18 @@ class LittleBot:
         for attr, _ in SUBSYSTEMS:
             svc = getattr(ctx, attr)
             out[attr] = _safe_status(svc) if svc is not None else {"status": "unavailable"}
-        out["services"] = {name: (svc.health() if isinstance(svc, Service) else {"name": name, "status": "running"})
-                           for name, svc in self.services}
+        out["services"] = self._parts()
         return out
+
+    def _parts(self) -> dict[str, dict[str, Any]]:
+        """How every part of LittleBot is, those that aren't there included."""
+        there = [*self.services, *([("dashboard", self.dashboard)] if self.dashboard is not None else [])]
+        return {name: {"name": name, "status": "failed", "detail": why} for name, why in self.missing.items()} | {
+            name: svc.health() if isinstance(svc, Service) else {"name": name, "status": "running"} for name, svc in there}
+
+    def broken(self) -> list[str]:
+        """The parts that aren't there or didn't start, by name (scripts/update.py tries a new version out)."""
+        return sorted(name for name, part in self._parts().items() if part.get("status") == "failed")
 
 
 def _load_factory(module_path: str) -> Callable[[RobotContext], Any] | None:

@@ -401,10 +401,22 @@ scripts/update.py --branch NAME   # change to another branch, for example to try
 
 It copies your settings first (section 12), gets the new version, installs new dependencies when they changed, tries
 the new version without the screen and devices, and starts LittleBot. LittleBot must then say that it runs and go on
-running. If anything of that fails, **the version from before is put back and started**, and the reason is printed.
-Your `config/local.yaml`, `.env` and `data/` are never touched.
+running. If anything of that fails, or a part of LittleBot that started before no longer does, **the version from before
+is put back and started**, and the reason is printed. Your `config/local.yaml`, `.env` and `data/` are never touched.
 
-By hand, which is also how to get a version that has `scripts/update.py` for the first time:
+It needs about 500 MB of free space, and says so before it changes anything. It goes on when the ssh connection breaks
+off: what it did is in `data/logs/update.log`. After a power cut in the middle of it, the dashboard's Home page says
+that the update was interrupted: run it again, and it first puts everything back as it was.
+
+A LittleBot from before there was `scripts/update.py` gets it together with the newest version, in the same careful way:
+
+```bash
+cd ~/LittleBot
+git fetch origin main && git show FETCH_HEAD:scripts/update.py > /tmp/update.py
+LITTLEBOT_REPO=$PWD python3 /tmp/update.py --branch main
+```
+
+By hand:
 
 ```bash
 cd ~/LittleBot
@@ -430,10 +442,10 @@ LittleBot copies what can't be installed again **once a day by itself**, also wh
 | `data/sounds`, `data/activities` | sounds you recorded, activities you wrote |
 
 **A damaged database repairs itself.** A power cut or a worn SD card can break `data/littlebot.db`. When LittleBot
-starts and finds it damaged, it puts it aside (`littlebot.db.damaged-…`) and takes the newest good copy; the
-dashboard's Settings page then says so. If that happens more than once, replace the SD card.
-The ChatGPT sign-in (`data/chatgpt_auth.json`) is deliberately left out: after a restore, sign
-in again on the Assistant page ([CHATGPT.md](CHATGPT.md)).
+starts and finds it damaged, it repairs it, usually without losing anything; if that can't be done, it takes the newest
+good copy; without one, what can still be read; and only when there is nothing left, it begins as new. The damaged one is
+kept (`littlebot.db.damaged-…`). The dashboard's Home page says which of these it was, and what to look through. If it
+happens more than once, replace the SD card.
 
 ```bash
 .venv/bin/python scripts/backup.py                    # the copies there are
@@ -447,7 +459,7 @@ It holds private things (the child's profile, faces), so keep it safe.
 
 Not in the copies on purpose, so that they hold no keys: `.env` and `data/anthropic_api_key` (API keys: note them in a
 password manager) and the ChatGPT sign-in (`data/chatgpt_auth.json`: after a restore on a new card, sign in again on
-the AI page, [CHATGPT.md](CHATGPT.md)). Voice lines recorded with `scripts/record_voice_lines.py` can be recorded again.
+the Assistant page, [CHATGPT.md](CHATGPT.md)). Voice lines recorded with `scripts/record_voice_lines.py` can be recorded again.
 
 A full SD card image (Imager/`dd` on your computer) is the quickest way back after a card failure.
 

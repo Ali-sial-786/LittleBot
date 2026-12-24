@@ -695,6 +695,7 @@ if ((PAIR)); then
             PAIRED=1
         fi
         run sudo systemctl start avahi-daemon.socket avahi-daemon.service || warn "start it again: sudo systemctl start avahi-daemon"
+        # shellcheck disable=SC2034  # (the trap above reads it)
         AVAHI_PAUSED=0
     fi
     run systemctl --user start "$UNIT_NAME"

@@ -64,7 +64,7 @@ async def test_status_says_what_is_needed_first(authed, dctx, store):
     assert 0 < d["minutes_without_name"] < d["minutes"] and d["for_age_missing"] > 100
     dctx.privacy.set(cloud_enabled=True)
     d = (await authed.get("/api/voice-lines")).json()
-    assert d["blocked"] == "not_signed_in" and "AI page" in d["blocked_detail"]
+    assert d["blocked"] == "not_signed_in" and "Assistant page" in d["blocked_detail"]
     r = await authed.post("/api/voice-lines/record", json={})
     assert r.status_code == 403 and "Sign in with ChatGPT" in r.json()["detail"]
 

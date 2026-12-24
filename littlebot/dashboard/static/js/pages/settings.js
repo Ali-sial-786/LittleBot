@@ -5,6 +5,15 @@ import { get, post, put } from '../api.js';
 import { banner, button, clear, confirmDialog, fmtClock, fmtDuration, h, icon, pageHead, rangeField, setText, switchRow, titleCase, toast } from '../ui.js';
 import { trafficPanel } from './traffic_panel.js';
 
+// What became of a damaged database when LittleBot started (littlebot/core/backup.py, heal()).
+const HEALED = {
+  repaired: "LittleBot's database was damaged and has been repaired: nothing was lost",
+  copy: "LittleBot's database was damaged, and its newest copy took its place",
+  part: "LittleBot's database was damaged, and only a part of it could be kept: look through all settings, Privacy first",
+  new: "LittleBot's database was damaged and nothing of it could be kept: set LittleBot up again, Privacy first",
+  stuck: "LittleBot's database is damaged and can't be repaired",
+};
+
 export default {
   mount(view, app) {
     const cur = h('input', { type: 'password', id: 'pw-cur', autocomplete: 'current-password', maxlength: 256 });
@@ -225,7 +234,7 @@ export default {
         ? `Newest: ${when(newest)} (${Math.max(1, Math.round(newest.size / 1024))} KB). ${d.copies.length} ${d.copies.length === 1 ? 'copy' : 'copies'} on LittleBot.`
         : (d.keep ? 'No copy yet: the first one is made a few minutes after LittleBot starts.' : 'Daily copies are switched off (system.backups).'));
       clear(bkBanner);
-      if (d.healed) bkBanner.append(banner('warn', 'alert', "LittleBot's database was damaged and has been repaired", `${d.healed}. If this happens again, the memory card may be wearing out.`));
+      if (d.healed) bkBanner.append(banner(d.healed_how === 'repaired' || d.healed_how === 'copy' ? 'warn' : 'danger', 'alert', HEALED[d.healed_how] || HEALED.copy, `Found: ${d.healed}. If this happens again, the memory card may be wearing out.`));
       if (d.failed) bkBanner.append(banner('danger', 'alert', 'The last backup failed', d.failed));
       bkGet.hidden = !newest;
       if (newest) { bkGet.href = `/api/system/backups/${encodeURIComponent(newest.name)}`; bkGet.setAttribute('download', newest.name); }

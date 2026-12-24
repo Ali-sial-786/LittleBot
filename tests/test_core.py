@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -20,6 +22,33 @@ import datetime as dt
 
 
 # ----------------------------------------------------------------- config
+@pytest.mark.parametrize(("section", "name", "written", "meant"), [
+    ("audio", "ears", "off", "off"), ("audio", "ears", "on", "auto"), ("audio", "echo_cancel", "on", "on"),
+    ("dashboard", "remote", "off", "off"), ("dashboard", "enabled", "off", False), ("wake", "oww_mode", "off", "off"),
+    ("motion", "servo_output", "off", "off"), ("decide", "provider", "off", "off"),
+])
+def test_on_and_off_are_words_where_a_setting_is_one_of_a_few(tmp_path, section, name, written, meant):
+    """YAML reads a bare ``off`` as false: written by hand (as the docs say), it kept LittleBot from starting."""
+    (tmp_path / "local.yaml").write_text(f"{section}:\n  {name}: {written}\n")
+    cfg = load_config("simulation", config_dir=tmp_path, environ={}, use_dotenv=False)
+    assert getattr(getattr(cfg, section), name) == meant
+
+
+def test_every_setting_that_can_be_off_takes_the_word():
+    from littlebot.core.config import LittleBotConfig, _choices
+
+    tried = []
+    for section, field in LittleBotConfig.model_fields.items():
+        for name, setting in getattr(field.annotation, "model_fields", {}).items():
+            if "off" in _choices(setting.annotation):
+                assert getattr(field.annotation(**{name: False}), name) == "off", f"{section}.{name}"
+                tried.append(name)
+    assert len(tried) >= 7
+    with pytest.raises(ValueError):  # and nothing else is guessed
+        load_config("simulation", environ={}, use_dotenv=False, include_local=False,
+                    overrides={"motion": {"servo_output": True}})
+
+
 def test_an_old_3in5_local_yaml_gets_the_7in_screen(tmp_path, caplog):
     """A config/local.yaml written for the 3.5" MPI3508 (480x320, a 720x480 mode) would squash the 7" screen."""
     import logging
@@ -264,6 +293,57 @@ def test_settings_persist_and_validate(tmp_path):
     assert s2.get("audio.volume") == 0.3
     assert s2.get("privacy.camera_enabled") is False
     assert s2.get("motion.physical_armed") is False  # never persisted
+
+
+def test_a_switch_works_even_when_it_cannot_be_saved(tmp_path, caplog):
+    """A full, worn-out or read-only memory card: "camera off" must count at once, and be kept as soon as it can be."""
+    cfg, bus = make_test_config(), EventBus()
+    db = Database(tmp_path / "s.db")
+    s = Settings(db, bus, build_defaults(cfg))
+    s.set("audio.volume", 0.3)
+    seen = collect(bus, [Topics.SETTINGS_CHANGED])
+    db.execute("PRAGMA query_only=ON")  # what a card that turned read-only does to every write
+    assert s.set("privacy.camera_enabled", False) is False and s.reset("audio.volume") == cfg.audio.speaker.volume
+    s.set("night.enabled", True)
+    s.set("night.enabled", False)
+    assert s.get("privacy.camera_enabled") is False and [e.get("key") for e in seen].count("privacy.camera_enabled") == 1
+    assert s.is_stored("privacy.camera_enabled") and not s.is_stored("audio.volume")
+    assert "readonly" in (s.save_again() or "") and caplog.text.count("can't be saved") == 1
+
+    def after_a_restart() -> Settings:
+        return Settings(Database(tmp_path / "s.db"), EventBus(), build_defaults(cfg))
+
+    assert after_a_restart().get("privacy.camera_enabled") is True  # (nothing was kept yet)
+    db.execute("PRAGMA query_only=OFF")
+    assert s.save_again() is None and s.save_again() is None
+    again = after_a_restart()
+    assert again.get("privacy.camera_enabled") is False and again.get("night.enabled") is False
+    assert not again.is_stored("audio.volume")  # the reset is kept as one: the config file's value counts again
+    db.close()
+    with pytest.raises(sqlite3.ProgrammingError):  # closed is no memory card's fault
+        s.set("audio.volume", 0.4)
+
+
+def test_what_is_saved_is_what_counts(tmp_path):
+    """Two changes at the same time, and one that is tried again: the last value is the one that is kept."""
+    db = Database(tmp_path / "s.db")
+    s = Settings(db, EventBus(), build_defaults(make_test_config()))
+    write, slow = db.kv_set, threading.Event()
+
+    def kv_set(key, value):
+        if threading.current_thread().name == "slow":
+            slow.set()
+            time.sleep(0.05)
+        write(key, value)
+
+    db.kv_set = kv_set
+    late = threading.Thread(target=s.set, args=("audio.volume", 0.2), name="slow")
+    late.start()
+    assert slow.wait(5)
+    s.set("audio.volume", 0.9)
+    late.join(5)
+    assert s.get("audio.volume") == 0.9 and db.kv_get("setting:audio.volume") == 0.9
+    db.close()
 
 
 def test_profile_age_calculation():

@@ -108,7 +108,7 @@ async def test_the_childs_name_only_with_the_parents_ok(rctx, fake_recording, ca
     await rvl.main_async(args(dry_run=True, only=["peekaboo"], with_name=True), rctx)
     out = capsys.readouterr().out
     assert "Hi Amara! Let's play peekaboo!" in out and "recorded with it" in out
-    rctx.settings.set("ai.share_child_name", True)  # the AI page's sharing switch is the parent's OK too
+    rctx.settings.set("ai.share_child_name", True)  # the Assistant page's sharing switch is the parent's OK too
     await rvl.main_async(args(dry_run=True, only=["peekaboo"]), rctx)
     assert "Hi Amara! Let's play peekaboo!" in capsys.readouterr().out
 

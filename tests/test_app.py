@@ -3,7 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+
+from littlebot.app import main as main_mod
+from littlebot.app import robot as robot_mod
 from littlebot.app.behaviours import Behaviours
 from littlebot.app.main import build_parser, overrides_from_args
 from littlebot.app.robot import LittleBot
@@ -25,6 +36,7 @@ def test_cli_overrides():
     assert o["display"] == {"headless": True, "show_debug": True, "scale": 1.5}
     assert o["dashboard"] == {"port": 9001, "lan_access": True}
     assert o["logging"] == {"level": "DEBUG"}
+    assert overrides_from_args(build_parser().parse_args(["--port", "0"]))["dashboard"] == {"port": 0}  # any free one
 
 
 def test_robot_start_stop_lifecycle():
@@ -157,8 +169,105 @@ async def test_greeting_a_dozing_face_wakes_it_gently():
         await b.stop()
 
 
+def test_parts_that_are_not_there_are_named(monkeypatch):
+    """One that can't be loaded, one that can't be built and one that doesn't start: LittleBot runs without them, and
+    says which (the self-check, and scripts/update.py when it tries a new version)."""
+    class Bad(robot_mod.Service):
+        name = "bad"
+
+        async def start(self):
+            raise RuntimeError("no such device")
+
+    parts = {"littlebot.activities": None, "littlebot.games": lambda ctx: 1 / 0, "littlebot.info": lambda ctx: Bad(),
+             "littlebot.dashboard": None}
+    monkeypatch.setattr(robot_mod, "SUBSYSTEMS", [("activities", "littlebot.activities"), ("games", "littlebot.games"),
+                                                  ("info", "littlebot.info")])
+    monkeypatch.setattr(robot_mod, "_load_factory", parts.__getitem__)
+    ctx = make_test_context(dashboard={"enabled": True})
+    ctx.activities = ctx.games = ctx.info = None
+    bot = LittleBot(ctx)
+    bot.build_subsystems()
+    bot.start()
+    try:
+        assert bot.broken() == ["activities", "dashboard", "games", "info"]
+        services = bot.status()["services"]
+        assert {n: s["status"] for n, s in services.items()} == dict.fromkeys(bot.broken(), "failed")
+        assert services["games"]["detail"] == "can't be built" and services["info"]["detail"] == "start failed"
+    finally:
+        bot.shutdown("test")
+
+
+def _program(tmp_path: Path, bot: str) -> subprocess.CompletedProcess[str]:
+    """LittleBot as a program of its own, with a pretended robot; what it wrote and how it ended."""
+    code = textwrap.dedent("""
+        import threading, time
+        from littlebot.app import main, robot
+        from littlebot.testing import make_test_context
+        main.END_WITHIN_S, main.EXIT_WITHIN_S = 0.5, 0.5
+
+        class Bot:
+            restart_requested = poweroff_requested = False
+            def __init__(self):
+                self.ctx, self.shutdown_event = make_test_context(), threading.Event()
+            def start(self): pass
+            def broken(self): return []
+            def request_shutdown(self, reason, restart=False): self.shutdown_event.set()
+            def shutdown(self, reason): print("stopped")
+        """) + textwrap.dedent(bot) + textwrap.dedent(f"""
+        robot.LittleBot.create = classmethod(lambda cls, cfg: Bot2())
+        import sys
+        sys.argv = ["littlebot", "--headless", "--mode", "offline", "--data-dir", {str(tmp_path)!r}, "--run-for", "0.1"]
+        main.run()
+        """)
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                          cwd=Path(__file__).resolve().parents[1])
+
+
+def test_shutting_down_ends_as_asked_whatever_hangs(tmp_path):
+    """A part that never stops, and a library's thread that never ends: systemd would end LittleBot after 20 s and, as
+    after a crash, start it again."""
+    done = _program(tmp_path, """
+        class Bot2(Bot):
+            def shutdown(self, reason):
+                time.sleep(60)
+        """)
+    assert done.returncode == 0 and "something hangs while LittleBot ends" in done.stdout + done.stderr
+    assert "time.sleep(60)" in done.stderr or "in shutdown" in done.stderr  # where it hung
+    done = _program(tmp_path, """
+        class Bot2(Bot):
+            restart_requested = True
+            def start(self):
+                threading.Thread(target=time.sleep, args=(60,)).start()
+        """)
+    assert done.returncode == robot_mod.RESTART_EXIT_CODE and "stopped" in done.stdout and "hangs" not in done.stderr
+
+
+def test_a_trial_start_says_which_parts_are_missing(tmp_path):
+    done = _program(tmp_path, """
+        class Bot2(Bot):
+            def broken(self):
+                return ["dashboard", "media"]
+        """)
+    assert done.returncode == main_mod.NOT_ALL_PARTS
+    assert done.stderr.rstrip().endswith(main_mod.PARTS + "dashboard, media")
+
+
+def test_the_wheels_stop_even_when_the_end_hangs(monkeypatch):
+    stopped, ended = [], []
+    monkeypatch.setattr(main_mod.os, "_exit", ended.append)
+    monkeypatch.setattr(main_mod.faulthandler, "dump_traceback", lambda **_: None)
+    robot = SimpleNamespace(shutdown_event=threading.Event(),
+                            ctx=SimpleNamespace(motion=SimpleNamespace(emergency_stop=stopped.append)))
+    robot.shutdown_event.set()
+    main_mod._end_in_time(robot, threading.Event(), lambda: 7, within=0.01)
+    assert stopped == ["shutdown"] and ended == [7]
+    done = threading.Event()
+    done.set()
+    main_mod._end_in_time(robot, done, lambda: 8, within=0.01)  # it ended by itself: nothing to do
+    assert ended == [7]
+
+
 def test_restart_request_sets_flag_and_exit_code(monkeypatch):
-    from littlebot.app import main as main_mod
     from littlebot.app.robot import RESTART_EXIT_CODE
 
     bot = _robot()
