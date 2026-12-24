@@ -25,6 +25,9 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+# LittleBot tells systemd that it is alive; when it hangs for 90 s it is started again, like after a crash
+# (littlebot/core/watchdog.py switches this on once LittleBot runs).
+NotifyAccess=main
 User=@USER@
 WorkingDirectory=@REPO_DIR@
 Environment=PYTHONUNBUFFERED=1

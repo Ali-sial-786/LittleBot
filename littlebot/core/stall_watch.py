@@ -99,9 +99,12 @@ def where(thread: threading.Thread | None) -> str:
 
 
 class StallWatch:
+    """``on_alive()`` after every answer of the main loop (littlebot/core/watchdog.py passes it on to systemd)."""
+
     def __init__(self, runtime: Any, *, sample: Callable[[], dict[str, Any]] | None = None,
-                 now: Callable[[], float] = time.monotonic) -> None:
+                 now: Callable[[], float] = time.monotonic, on_alive: Callable[[], None] | None = None) -> None:
         self.runtime = runtime
+        self._on_alive = on_alive
         self._sample = sample or self._read_system
         self._now = now
         self._stop = threading.Event()
@@ -130,7 +133,8 @@ class StallWatch:
         next_sample = self._now() + 5.0
         next_health = self._now() + 60.0  # a first line soon after starting, then every HEALTH_EVERY_S
         while not self._stop.is_set():
-            self.ping()
+            if self.ping() is not None and self._on_alive is not None:
+                self._on_alive()
             before = self._now()
             if self._stop.wait(PING_EVERY_S):
                 return

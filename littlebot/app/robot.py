@@ -65,6 +65,8 @@ class LittleBot:
         self._stopped = False
         self.started_at = time.time()
         self.stall_watch: Any = None
+        self.watchdog: Any = None
+        self.face_alive_at: float | None = None  # the face's loop ran then (None: no window, or it waits for the screen)
 
     # ------------------------------------------------------------------ build
     @classmethod
@@ -117,14 +119,19 @@ class LittleBot:
             return
         self.runtime.start()
         try:
+            from littlebot.core import watchdog
             from littlebot.core.stall_watch import StallWatch
 
-            self.stall_watch = StallWatch(self.runtime)  # logs when the robot stops responding, and why
+            self.watchdog = watchdog.of(self)  # and systemd starts it again when it doesn't recover
+            # logs when the robot stops responding, and why
+            self.stall_watch = StallWatch(self.runtime, on_alive=self.watchdog.alive)
             self.stall_watch.start()
         except Exception:  # noqa: BLE001 - only a diagnostic
             log.exception("stall watch unavailable")
         self.runtime.run(self._start_async(), timeout=60)
         self._started = True
+        if self.watchdog is not None:
+            self.watchdog.start()
         self.ctx.bus.publish(Topics.SYSTEM_STARTED, {"mode": self.ctx.config.mode.value, "version": __version__})
         log.info("LittleBot %s started in %s mode", __version__, self.ctx.config.mode.value)
         ram = memory.total_mb()
@@ -156,6 +163,8 @@ class LittleBot:
         log.info("shutting down (%s)", reason)
         self.ctx.bus.publish(Topics.SYSTEM_SHUTDOWN, {"reason": reason})
         self.shutdown_event.set()
+        if self.watchdog is not None:
+            self.watchdog.stop()
         if self.stall_watch is not None:
             self.stall_watch.stop()
         if self.runtime.running:

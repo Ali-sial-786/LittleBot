@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import faulthandler
 import logging
 import os
 import signal
@@ -71,6 +73,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     # The database (password hash, sessions, child profile) and logs are private to this user.
     os.umask(0o077)
+    # What every thread was doing goes to the journal when LittleBot crashes in a library, or when systemd ends it
+    # because it hangs (littlebot/core/watchdog.py).
+    with contextlib.suppress(Exception):  # no real stderr (tests)
+        faulthandler.enable()
 
     from littlebot.core.config import load_config
     from littlebot.core.logging_setup import setup_logging

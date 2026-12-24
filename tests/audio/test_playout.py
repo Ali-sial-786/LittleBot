@@ -135,3 +135,60 @@ def test_clear_empties_it_and_a_huge_pile_drops_the_oldest():
     p.clear()
     assert p.queued_s == 0
     assert not np.any(p.pull(FRAME))
+
+
+def words(*parts: tuple[float, float]) -> np.ndarray:
+    """(seconds, level) after each other: a level of 0 is a pause."""
+    return np.concatenate([tone(s, level) for s, level in parts])
+
+
+def played(sound: np.ndarray, seconds: float) -> tuple[Playout, Clock]:
+    """All of ``sound`` is there; the speaker has had this much of it."""
+    clock = Clock()
+    p = Playout(RATE, now=clock)
+    p.push(sound)
+    p.target_s = MOST_S  # nothing to catch up with: every sample as it came
+    p.longest_s = 100.0
+    for _ in range(round(seconds / 0.02)):
+        clock.t += 0.02
+        p.pull(FRAME)
+    return p, clock
+
+
+def test_after_a_false_alarm_the_word_it_was_cut_off_in_is_said_again(monkeypatch):
+    monkeypatch.setattr("littlebot.audio.playout.CATCH_UP_S", 100.0)
+    sound = words((0.5, 0.1), (0.1, 0.0), (0.6, 0.1), (0.1, 0.0), (0.6, 0.1))
+    p, clock = played(sound, 1.0)  # 0.4 s into the second word, which began at 0.6 s
+    back = p.rewind(0.02, 1.5)
+    assert back == pytest.approx(0.4, abs=0.011)
+    out = []
+    for _ in range(50):
+        clock.t += 0.02
+        out.append(p.pull(FRAME))
+    out = np.concatenate(out)
+    assert np.abs(out[:FRAME]).max() > 0.05  # at once, without collecting a reserve first
+    start = round((1.0 - back) * RATE)
+    np.testing.assert_allclose(out[FRAME:40000], sound[start + FRAME:start + 40000], atol=1e-6)  # and nothing is lost
+
+
+def test_without_a_pause_it_goes_back_to_the_quietest_moment(monkeypatch):
+    monkeypatch.setattr("littlebot.audio.playout.CATCH_UP_S", 100.0)
+    sound = words((0.8, 0.1), (0.05, 0.02), (1.0, 0.1))
+    p, _ = played(sound, 1.2)
+    assert p.rewind(0.02, 0.6) == pytest.approx(0.375, abs=0.026)  # the softer 50 ms at 0.8 s
+
+
+def test_it_never_goes_back_further_than_asked_nor_less(monkeypatch):
+    monkeypatch.setattr("littlebot.audio.playout.CATCH_UP_S", 100.0)
+    p, _ = played(words((0.2, 0.1), (0.1, 0.0), (1.5, 0.1)), 1.4)  # the pause was 1.1 s ago
+    assert 0.1 <= p.rewind(0.1, 0.5) <= 0.5
+    p, _ = played(words((0.2, 0.1), (0.1, 0.0), (1.5, 0.1)), 1.4)
+    assert p.rewind(0.1, 1.5) == pytest.approx(1.1, abs=0.011)
+
+
+def test_there_is_nothing_to_go_back_to_before_it_said_anything():
+    p = Playout(RATE, now=Clock())
+    assert p.rewind(0.0, 1.0) == 0.0 and p.queued_s == 0.0
+    p, _ = played(words((1.0, 0.1)), 0.5)
+    p.clear()
+    assert p.rewind(0.0, 1.0) == 0.0  # what was dropped stays dropped

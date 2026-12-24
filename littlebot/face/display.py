@@ -305,6 +305,7 @@ class DisplayLoop:
                  " fullscreen" if self.fullscreen else "", pygame.display.get_driver())
 
     def close(self) -> None:
+        self.robot.face_alive_at = None
         if self._setup_sub is not None:
             self._setup_sub.cancel()
             self._setup_sub = None
@@ -435,8 +436,10 @@ class DisplayLoop:
                 self.face.update(dt)
                 self._draw(now)
                 self._work_ms.append((time.perf_counter() - t0) * 1000.0)
+                self.robot.face_alive_at = None  # waiting for the screen (off, or covered by a video) is no hang
                 pg.display.flip()
-                self._frame_stamps.append(time.monotonic())
+                self.robot.face_alive_at = time.monotonic()  # a sign of life (littlebot/core/watchdog.py)
+                self._frame_stamps.append(self.robot.face_alive_at)
                 self._errors = 0
             except pg.error as e:
                 if "not initialized" in str(e) or "video system" in str(e).lower():
