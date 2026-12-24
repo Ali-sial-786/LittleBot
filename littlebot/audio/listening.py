@@ -24,8 +24,8 @@ from typing import Any, Callable
 import numpy as np
 
 from littlebot.audio import devices as dev
-from littlebot.audio.duplex import (FAILURES, HOPS, KEEP_BLOCKS, LATE_BLOCKS, TAIL_S, Piece, _input_delay, _int16,
-                                    _latency, _pick_rate)
+from littlebot.audio.duplex import (FAILURES, HOPS, KEEP_BLOCKS, LATE_BLOCKS, TAIL_S, Piece, Shaken, _input_delay,
+                                    _int16, _latency, _pick_rate)
 from littlebot.audio.ears.echo import HOP, RATE as EARS_RATE
 from littlebot.audio.ears.rates import Resampler
 from littlebot.audio.ears.reference import Reference
@@ -71,6 +71,7 @@ class Listening:
         self._playing = self._talking = False
         self._level = 0.0
         self._failed = 0
+        self._shaken = Shaken()
         self.busy_s = 0.0
         self.late_blocks = self.overflows = self.stumbles = 0
 
@@ -234,7 +235,9 @@ class Listening:
                 assert self._reference is not None
                 heard = self._ears.step(self._reference.read(HOP, at), mic)
                 audio, talk, since = heard.audio, heard.talk, heard.since_played
-                if heard.words is not None:
+                if self._shaken.step(at, self._reference.jumps, self._ears.moved, self.late_blocks):
+                    talk = 0.0  # a hole in the sound: what is left of a song sounds like somebody now
+                elif heard.words is not None:
                     self._words = heard.words
                 self._failed = 0
             except Exception:  # noqa: BLE001 - the owner decides what to do without the ears

@@ -27,7 +27,7 @@ from typing import Any, Callable
 import numpy as np
 
 from littlebot.audio import dsp
-from littlebot.audio.duplex import FRAME, RATE, TAIL_S, DuplexSettings, Piece
+from littlebot.audio.duplex import FRAME, RATE, DuplexSettings, Piece
 from littlebot.audio.ears.echo import RATE as EARS_RATE
 from littlebot.audio.ears.talk_over import TalkOverSettings
 from littlebot.audio.errors import AudioDeviceError
@@ -37,6 +37,7 @@ log = logging.getLogger("littlebot.chatgpt.live")
 
 VOLUME_EVERY_S = 0.25
 WAITING_PIECES = 50  # 1 s of microphone waiting for the call: it is stuck, the oldest goes
+SPEAKING_S = 0.3  # the voice counts as speaking until this long after its last sound: a breath between two words
 
 
 @dataclass
@@ -74,7 +75,7 @@ class FullDuplexAudio(la.LiveAudio):
         self.engine = engine
         self.memory = memory or EarsMemory()
         self._remember = remember
-        self._pieces: list[np.ndarray] = []
+        self._pieces: list[tuple[np.ndarray, bool]] = []  # (sound, sent: not silence because only the voice talked)
         self._volume_at = float("-inf")
         self._voice_on_at = float("-inf")
         self._gone = False
@@ -188,13 +189,11 @@ class FullDuplexAudio(la.LiveAudio):
         self.mic_level = p.level
         self.level = self.engine.level
         self.peak_in = max(self.peak_in, p.level)
-        self.frames_in += 1
-        self.frames_gated += not p.sent
         if p.voice_on:
             self._voice_on_at = now
         if p.talking:
             self._user_loud_at = now
-        self._pieces.append(p.send)
+        self._pieces.append((p.send, p.sent))
         if len(self._pieces) > WAITING_PIECES:
             del self._pieces[0]
         if self._in_event is not None:
@@ -298,11 +297,11 @@ class FullDuplexAudio(la.LiveAudio):
             return
         self.engine.judge(number, stops=True, name=name)
 
-    def _carry_on(self, reason: str) -> None:
+    def _carry_on(self, reason: str, nobody: bool = False) -> None:
         if self._bstate != la._HELD:  # noqa: SLF001
             return
         self._bstate, self._await_final = la._WATCH, False  # noqa: SLF001
-        self.engine.carry_on()
+        self.engine.carry_on(nobody=nobody)
         self.false_alarms += 1
         log.info("live voice: false alarm (%s), the voice carried on", reason)
         self._notify("carried_on", {"reason": reason})
@@ -331,12 +330,15 @@ class FullDuplexAudio(la.LiveAudio):
             assert self._in_event is not None
             self._in_event.clear()
             await self._in_event.wait()
-        return self._pieces.pop(0)
+        pcm, sent = self._pieces.pop(0)
+        self.frames_in += 1  # counted here, where the call takes them: live.py sees by it that nothing is sent any more
+        self.frames_gated += not sent
+        return pcm
 
     # ------------------------------------------------------------ speaker
     @property
     def speaking(self) -> bool:
-        return self._bstate == la._WATCH and self._now() - self._voice_on_at < self.echo_tail_s - TAIL_S  # noqa: SLF001
+        return self._bstate == la._WATCH and self._now() - self._voice_on_at < SPEAKING_S  # noqa: SLF001
 
     @property
     def voice_low(self) -> bool:

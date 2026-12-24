@@ -115,11 +115,11 @@ def talking_room(words: Any, **kw: Any) -> Room:
 
 @pytest.mark.parametrize(("kind", "said"), [("stop", "stop"), ("wait", "wait"), ("quiet", "be quiet")])
 def test_one_short_word_stops_the_voice_at_once(kind: str, said: str):
-    room = talking_room(Told(**{kind: (5.5, 5.7)}))
-    begin, end = room.say(VOICES["stop"], 5.0, -26.0)
+    room = talking_room(Told(**{kind: (5.2, 5.4)}))  # sooner than anybody talking at all is sure (5.34)
+    room.say(VOICES["stop"], 5.0, -26.0)
     room.run(5.65)
     stopped = [(t, i) for t, what, i in room.events if what == "stopped"]
-    assert len(stopped) == 1 and stopped[0][0] <= 5.6 and stopped[0][1]["said"] == said
+    assert len(stopped) == 1 and stopped[0][0] <= 5.3 and stopped[0][1]["said"] == said
     assert room.when("interrupted") == stopped[0][0]
     room.engine.stop_now(100.0 + 5.4, "stop")  # speech recognition has it a moment later: the same word
     room.run(0.5)

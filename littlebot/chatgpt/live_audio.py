@@ -856,10 +856,11 @@ class LiveAudio:
         held = now - self._barge_at
         still = now - self._user_loud_at < STILL_TALKING_S
         if held >= self.barge.false_alarm_s and (not still or held >= max(FALSE_ALARM_MAX_S, self.barge.false_alarm_s)):
-            self._carry_on(f"no words within {held:.1f} s")
+            self._carry_on(f"no words within {held:.1f} s", nobody=True)
 
-    def _carry_on(self, reason: str) -> None:
-        """A false alarm: let the held voice play on and shut the gate again."""
+    def _carry_on(self, reason: str, nobody: bool = False) -> None:
+        """A false alarm (``nobody``: there was no one who said anything): let the held voice play on and shut the
+        gate again."""
         if self._bstate != _HELD:
             return
         self._bstate, self._barge_run, self._await_final = _WATCH, None, False

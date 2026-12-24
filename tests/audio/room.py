@@ -73,6 +73,7 @@ class Room:
         self._down = Resampler(RATE, EARS)
         self._out = np.zeros((FRAME, 1), dtype=np.float32)
         self._blocks = 0
+        self._holes: list[tuple[str, float, float]] = []
         self.events: list[tuple[float, str, dict[str, Any]]] = []
         self.pieces: list[Piece] = []
         self.heard: list[np.ndarray] = []  # the raw microphone
@@ -96,6 +97,13 @@ class Room:
         self._people[i:i + len(sound)] += sound * np.float32(10 ** ((level_db + 20.0) / 20.0))
         return at, at + len(sound) / EARS
 
+    def lose(self, what: str, at: float, seconds: float) -> None:
+        """A hole in the sound of the "microphone" (blocks that never come) or of the "speaker" (it runs dry)."""
+        self._holes.append((what, at, at + seconds - 0.001))
+
+    def _lost(self, what: str) -> bool:
+        return any(w == what and a <= self.t < b for w, a, b in self._holes)
+
     def run(self, seconds: float) -> None:
         for _ in range(round(seconds * 50)):
             self._tick()
@@ -107,7 +115,10 @@ class Room:
             d.play(self._voice[self._pos:self._pos + FRAME])
             self._pos += FRAME
         now = 100.0 + self.t
-        d._play_cb(self._out, FRAME, SimpleNamespace(currentTime=now, outputBufferDacTime=now + SPEAKER_S), None)
+        if self._lost("speaker"):
+            self._out[:] = 0.0
+        else:
+            d._play_cb(self._out, FRAME, SimpleNamespace(currentTime=now, outputBufferDacTime=now + SPEAKER_S), None)
         self.played.append(self._out[:, 0].copy())
         self._late[:-BLOCK] = self._late[BLOCK:]
         self._late[-BLOCK:] = self._bend(self._down.step(self._out[:, 0]))
@@ -119,6 +130,8 @@ class Room:
         self._blocks += 1
         mic = np.clip(mic, -1.0, 1.0).astype(np.float32)
         self.heard.append(mic)
+        if self._lost("microphone"):
+            return
         d._record_cb((mic * 32767).astype(np.int16)[:, None], BLOCK,
                      SimpleNamespace(currentTime=now, inputBufferAdcTime=now - 0.02), None)
 

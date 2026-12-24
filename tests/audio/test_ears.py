@@ -13,6 +13,7 @@ from littlebot.audio.ears.net import Gru, ListeningNet, Weights
 from littlebot.audio.ears.outbox import Outbox
 from littlebot.audio.ears.rates import Resampler
 from littlebot.audio.ears.reference import Reference
+from littlebot.audio.ears.pitch import voice_pitch
 from littlebot.audio.ears.talk_over import CLEAR, DUCKED, HELD, TalkOver, TalkOverSettings, UsualLevel
 from tests.audio.room import db, echo_path, rms, voices
 
@@ -266,13 +267,23 @@ class Driver:
         self.t = 0.0
         self.said: list[tuple[str, float]] = []
 
-    def run(self, seconds: float, likely: float, *, pitch: float = 120.0, level: float = 0.05, voice: bool = True) -> None:
+    def run(self, seconds: float, likely: float | None, *, pitch: float = 120.0, level: float = 0.05,
+            voice: bool = True) -> None:
         for _ in range(round(seconds * 100)):
             what = self.over.step(likely, level, self.t, voice_on=voice, turned_down=self.over.softer >= 1.0,
-                                  pitch=pitch if likely > 0.4 else 0.0)
+                                  pitch=pitch if likely is not None and likely > 0.4 else 0.0)
             if what:
                 self.said.append((what, self.t))
             self.t += 0.01
+
+    def held_after(self, likely: float = 0.97, most: float = 5.0) -> float | None:
+        """Somebody talks from now on: after how long does the voice stop?"""
+        began, n = self.t, self.what.count("hold")
+        while self.t - began < most:
+            self.run(0.01, likely)
+            if self.what.count("hold") > n:
+                return round(self.t - began, 2)
+        return None
 
     @property
     def what(self) -> list[str]:
@@ -321,12 +332,118 @@ def test_a_childs_babble_turns_it_down_but_does_not_stop_it():
     assert d.over.stop_now(d.t) is not None and d.over.state == HELD  # a stop word would
 
 
+def test_a_few_wrong_pitches_do_not_make_a_grown_up_a_small_child():
+    d = Driver()
+    d.run(0.06, 0.95, pitch=440.0)  # the first sounds, misread: an overtone, or LittleBot's own voice under theirs
+    d.run(0.3, 0.95, pitch=150.0)
+    assert d.over.state == HELD
+    d = Driver()
+    d.run(0.3, 0.95, pitch=440.0, level=0.004)  # an echo's pitch, while they are hardly heard yet
+    d.run(0.5, 0.95, pitch=150.0, level=0.05)
+    assert d.over.state == HELD
+
+
+def test_the_pitch_of_a_voice_with_one_loud_overtone():
+    t = np.arange(320) / 8000
+    rng = np.random.default_rng(1)
+
+    def voice(hz: float, loud: int) -> np.ndarray:
+        parts = [(6.0 if k == loud else 1.0) / k ** 0.5 * np.sin(2 * np.pi * k * hz * t + k) for k in range(1, 12)]
+        return (0.03 * np.sum(parts, axis=0) + rng.normal(scale=0.003, size=len(t))).astype(np.float32)
+
+    for hz, loud in ((110.0, 1), (150.0, 2), (150.0, 3), (220.0, 2), (400.0, 1)):
+        assert voice_pitch(voice(hz, loud), 8000) == pytest.approx(hz, rel=0.06), (hz, loud)
+    assert voice_pitch(rng.normal(scale=0.05, size=320).astype(np.float32), 8000) == 0.0
+    assert voice_pitch(np.zeros(320, dtype=np.float32), 8000) == 0.0
+
+
 def test_far_quieter_than_the_people_here_is_not_meant_for_it():
     d = Driver(TalkOver(usual=UsualLevel(0.05)))
     d.run(1.0, 0.97, level=0.004)
     assert d.what == []
     d.run(1.0, 0.97, level=0.02)
     assert d.what == ["duck", "hold"]
+
+
+def test_somebody_quiet_is_heard_saying_stop_and_can_cut_in_once_they_were_understood():
+    usual = UsualLevel(0.05)
+    d = Driver(TalkOver(usual=usual))
+    d.run(1.0, 0.97, level=0.005)  # ten times quieter than whoever talked before
+    assert d.what == [] and d.over.softer == 0.0
+    assert d.over.stop_now(d.t) is not None and d.over.state == HELD
+    d.over.release()
+    usual.learn(d.over.talk.level)  # what they said in a pause of the voice was meant for LittleBot
+    d.run(0.5, 0.02)
+    d.run(0.5, 0.97, level=0.005)
+    assert d.what == ["duck", "hold"]
+
+
+def test_the_end_of_a_question_does_not_stop_a_quick_answer():
+    d = Driver()
+    d.run(1.5, 0.97, voice=False)
+    d.run(0.15, 0.97)  # LittleBot answers before their last word is over
+    d.run(1.0, 0.03)
+    assert "hold" not in d.what and d.over.state == CLEAR
+    d = Driver()
+    d.run(1.5, 0.97, voice=False)
+    assert d.held_after() == pytest.approx(0.26, abs=0.03)  # they weren't done: now they do talk over it
+
+
+def test_in_a_breath_between_two_words_of_the_voice_they_can_cut_in_as_well():
+    d = Driver()
+    d.run(1.0, 0.03)
+    d.run(0.3, 0.97, voice=False)
+    d.run(0.02, 0.97)
+    assert d.what == ["hold"]
+
+
+def test_the_same_humming_stops_it_once_and_after_mistakes_it_takes_longer_for_a_while():
+    d = Driver()
+    assert d.held_after() <= 0.3
+    d.over.release(meant=False)  # nobody said anything
+    assert d.held_after(most=6.0) is None  # it goes on: not again for the same one ...
+    assert d.over.stop_now(d.t) is not None  # ... unless there is a "stop" in it
+    d.over.release()
+    d.run(0.5, 0.02)
+    assert d.held_after() == pytest.approx(0.5, abs=0.03)
+    for longer in (1.0, 2.0, 2.0):
+        d.over.release(meant=False)
+        d.run(0.5, 0.02)
+        assert d.held_after() == pytest.approx(longer, abs=0.03)
+    d.over.release(meant=False)
+    d.run(TalkOver.MISTAKE_S * 3 + 1.0, 0.02)  # long ago now
+    assert d.held_after() <= 0.3
+    d.over.release(meant=False)
+    d.run(0.5, 0.02)
+    assert d.held_after() == pytest.approx(0.5, abs=0.03)
+    d.over.release(meant=True)  # this time they were understood
+    d.run(0.5, 0.02)
+    assert d.held_after() <= 0.3
+
+
+def test_who_was_understood_does_not_stop_it_a_second_time_in_the_same_breath():
+    """The voice is over a moment after its rest was dropped: until then they may well go on talking."""
+    d = Driver()
+    assert d.held_after() <= 0.3
+    d.over.release(meant=True)
+    d.run(0.2, 0.97)
+    assert d.what == ["duck", "hold"] and d.over.state == CLEAR
+    d.run(0.5, 0.97, voice=False)
+    assert d.held_after() <= 0.3  # LittleBot answers, and they are still talking
+
+
+def test_while_the_ears_cannot_tell_nothing_counts_for_or_against_anybody():
+    d = Driver()
+    d.run(0.2, 0.97)
+    talk = d.over.talk
+    d.run(0.4, None)
+    assert d.what == ["duck"] and d.over.talk is talk
+    assert d.held_after() == pytest.approx(0.26, abs=0.03) and d.over.stopped_by is talk
+    d = Driver()
+    d.run(0.2, 0.97)
+    d.run(0.4, None)
+    d.run(1.0, 0.03)  # it was the voice itself
+    assert d.what == ["duck", "back"]
 
 
 def test_the_usual_level_comes_down_quickly_and_goes_up_slowly():
@@ -337,6 +454,9 @@ def test_the_usual_level_comes_down_quickly_and_goes_up_slowly():
     down = usual.level
     usual.learn(0.05)
     assert 0.01 < down < 0.03 and down < usual.level < 0.03
+    for _ in range(20):
+        usual.learn(0.3)  # a child right at the microphone for a while
+    assert usual.least(14.0) < down  # whoever sat across the room before is still heard
 
 
 def test_a_stop_word_needs_somebody_who_was_talking_then():

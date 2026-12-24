@@ -36,6 +36,7 @@ from littlebot.audio import devices as dev
 from littlebot.audio import dsp
 from littlebot.audio.ears.echo import HOP, RATE as EARS_RATE
 from littlebot.audio.ears.outbox import Outbox
+from littlebot.audio.ears.pitch import voice_pitch
 from littlebot.audio.ears.rates import Resampler
 from littlebot.audio.ears.reference import AHEAD_S, Reference
 from littlebot.audio.ears.talk_over import DUCKED, HELD, Talk, TalkOver, TalkOverSettings, UsualLevel
@@ -60,6 +61,8 @@ AGAIN_WITHIN_S = 20.0  # ... if it wasn't silent for so long that it would sound
 WHO_AFTER_S = 0.4  # voice recognition is asked once this much of somebody was heard
 SAME_WORD_S = 1.0  # stop words this close together are one, heard in two ways
 NEW_S = 1.0  # what the room does to LittleBot's voice isn't known this soon after its first word: no stop word counts yet
+SHAKEN_S = 0.4  # after a hole in the sound the ears can't tell LittleBot's voice from somebody else's for so long
+UNDERSTOOD_S, UNDERSTOOD_WITHIN_S = 0.25, 6.0  # what was understood just now: at least this much speech, this lately
 SPOTTED_BEFORE_S, SPOTTED_MAYBE = 1.0, 0.25  # speech recognition's "stop": the ears had this much of it before
 LATE_BLOCKS = 25  # 0.5 s of microphone waiting for the ears: they can't keep up, skip some
 KEEP_BLOCKS = 4
@@ -140,6 +143,7 @@ class Duplex:
         self._pitch = _Pitch()
         self._reference: Reference | None = None
         self._failed = 0
+        self._shaken = Shaken()
         self._asked: set[int] = set()
         # the devices
         self._in_stream: Any = None
@@ -209,6 +213,7 @@ class Duplex:
         self._room.clear()
         self._asked.clear()
         self.voice_heard_at = float("-inf")
+        self._shaken = Shaken()
         with self._lock:
             self.talk_over = TalkOver(self.settings.talk_over, self.talk_over.usual)
             self._hits.reset()
@@ -306,17 +311,18 @@ class Duplex:
     def drop(self) -> None:
         """Forget what the voice still wanted to say (they are heard, or asked it to be quiet)."""
         self.voice.clear()
-        self._release()
+        self._release(meant=True)
 
-    def carry_on(self) -> None:
-        """Nobody after all: the voice goes on, from the pause before the words it was stopped in."""
+    def carry_on(self, nobody: bool = False) -> None:
+        """It wasn't meant for LittleBot, or (``nobody``) there was no one at all: the voice goes on, from the pause
+        before the words it was stopped in."""
         if self.talk_over.state == HELD and self._now() - self._held_at < AGAIN_WITHIN_S:
             self.voice.rewind(self._soft / self.out_rate, AGAIN_S)
-        self._release()
+        self._release(meant=False if nobody else None)
 
-    def _release(self) -> None:
+    def _release(self, meant: bool | None) -> None:
         with self._lock:
-            self.talk_over.release()
+            self.talk_over.release(meant)
             self._set_goal()
 
     def stop_now(self, at: float, said: str, own: bool = False) -> None:
@@ -351,9 +357,10 @@ class Duplex:
     def understood(self, level: float | None = None) -> None:
         """What was said last was meant for LittleBot: people here talk about this loud."""
         with self._lock:
-            talks = [t for t in (self.talk_over.talk, *reversed(self.talk_over.recent)) if t is not None]
-            if level is None and talks:
-                level = talks[0].level
+            if level is None:  # the loudest of the last seconds: there may be a television in the next room as well
+                since = self._now() - UNDERSTOOD_WITHIN_S
+                level = max((t.level for t in (self.talk_over.talk, *self.talk_over.recent)
+                             if t is not None and t.last >= since and t.speech_s >= UNDERSTOOD_S), default=None)
             if level:
                 self.talk_over.usual.learn(level)
 
@@ -462,15 +469,18 @@ class Duplex:
 
     def _hop(self, mic: np.ndarray, at: float) -> None:
         """10 ms of the microphone that began at ``at``."""
-        audio, talk, level, since, words = mic, 0.0, 0.0, float("inf"), None
+        audio, level, since = mic, 0.0, float("inf")
+        talk: float | None = 0.0
+        words: np.ndarray | None = None
         if self._failed < FAILURES:
             try:
                 assert self._reference is not None
                 heard = self._ears.step(self._reference.read(HOP, at), mic)
                 audio, talk, level, words = heard.audio, heard.talk, heard.level, heard.words
                 since = heard.since_played
-                if self._ears.delay is None and since < UNSURE_S:
-                    talk, words = 0.0, None  # the first second with a new device: echo and people can't be told apart
+                shaken = self._shaken.step(at, self._reference.jumps, self._ears.moved, self.late_blocks)
+                if shaken or self._ears.delay is None and since < UNSURE_S:
+                    talk, words = None, None  # a hole in the sound, a new device's first second: echo or a person?
                 self._failed = 0
             except Exception:  # noqa: BLE001 - the conversation must go on, if need be one at a time
                 self._failed += 1
@@ -491,9 +501,9 @@ class Duplex:
         if len(self._out) == HOPS:
             self._hand_over(at)
 
-    def _decide(self, audio: np.ndarray, likely: float, level: float, at: float, voice_on: bool) -> None:
+    def _decide(self, audio: np.ndarray, likely: float | None, level: float, at: float, voice_on: bool) -> None:
         over = self.talk_over
-        pitch = self._pitch.step(audio, likely >= over.s.likely)
+        pitch = self._pitch.step(audio, likely is not None and likely >= over.s.likely)
         before = over.state
         what = over.step(likely, level, at, voice_on=voice_on and self.settings.can_stop,
                          turned_down=self._is_low(at), pitch=pitch)
@@ -535,7 +545,7 @@ class Duplex:
         self.mouths.clear()
         self._box.open(at - talk.onset + LEAD_S)
         self._emit("interrupted", {"number": talk.number, "speech_s": round(talk.speech_s, 2),
-                                   "after_s": round(at - talk.onset, 2), "pitch_hz": round(talk.pitch),
+                                   "after_s": round(at - talk.over, 2), "pitch_hz": round(talk.pitch),
                                    "name": talk.name, "level": round(talk.level, 4), "said": said})
 
     def _is_low(self, at: float) -> bool:
@@ -548,7 +558,8 @@ class Duplex:
         return at >= since + max(0.0, (delay or 0) / EARS_RATE - ahead)
 
     def _ask_who(self, talk: Talk | None, voice_on: bool, at: float) -> None:
-        if talk is None or not voice_on or talk.speech_s < WHO_AFTER_S or talk.number in self._asked:
+        if (talk is None or not voice_on or talk.speech_s < WHO_AFTER_S or talk.number in self._asked
+                or self.talk_over.is_far(talk)):
             return
         self._asked.add(talk.number)
         self._emit("who", {"number": talk.number, "samples": self._box.last(at - talk.onset + 0.05)})
@@ -604,6 +615,24 @@ class Duplex:
                 "reserve_ms": round(self.voice.target_s * 1000)}
 
 
+class Shaken:
+    """Was a piece of the sound lost a moment ago (a device ran dry, the computer was too busy), or did the echo turn
+    out to come later than thought? The echo filter then has to find its place again, and until it has, what it leaves
+    of LittleBot's own voice sounds like somebody."""
+
+    def __init__(self) -> None:
+        self._counts: tuple[int, ...] | None = None
+        self._until = float("-inf")
+
+    def step(self, at: float, *counts: int) -> bool:
+        """``counts``: whatever goes up when that happens."""
+        if counts != self._counts:
+            if self._counts is not None:
+                self._until = at + SHAKEN_S
+            self._counts = counts
+        return at < self._until
+
+
 class _Pitch:
     """The pitch of the last 40 ms, every 20 ms while somebody may be talking."""
 
@@ -617,9 +646,7 @@ class _Pitch:
         self._even = not self._even
         if not wanted or not self._even:
             return 0.0
-        low = self._last.reshape(-1, 2).mean(axis=1)  # 8 kHz is plenty for a pitch
-        f0, voicing = dsp.estimate_pitch(low, EARS_RATE // 2)
-        return f0 if voicing >= 0.5 and f0 >= dsp.PITCH_LOWEST_HZ else 0.0
+        return voice_pitch(self._last.reshape(-1, 2).mean(axis=1), EARS_RATE // 2)  # 8 kHz is plenty for a pitch
 
 
 def _int16(x: np.ndarray) -> np.ndarray:

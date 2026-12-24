@@ -11,12 +11,16 @@ in two steps instead, from how likely a person is talking (littlebot/audio/ears/
    first word on. Nobody after all: the voice comes back up, and all there was to hear is a softer syllable.
 
 So the first step can be quick to react because a mistake costs nearly nothing, and the second can be sure
-without being late. A small child's babble doesn't stop the voice (its pitch; a stop word still does, see
-littlebot/chatgpt/stop_words.py), nor do voices far quieter than the people LittleBot talks with (a television
-in the next room), nor somebody voice recognition knows to be talking to someone else.
+without being late. A small child's babble doesn't stop the voice (its pitch), nor do voices far quieter than the
+people LittleBot talks with (a television in the next room), nor somebody voice recognition knows to be talking to
+someone else. A stop word stops it all the same, also a child's or one from across the room: :meth:`TalkOver.stop_now`.
 
 The signs are added up as evidence: a moment that is probably a person counts a little, a clear one a lot, one
-without anybody takes it away again. Pure logic: no audio devices, no clock of its own.
+without anybody takes it away again. Only what is said *over* the voice counts: the last words of a question aren't
+talking over the answer, however quickly it comes. And when the voice was stopped by mistake, by somebody humming for
+example, the same sound doesn't stop it again, and for a while it takes longer to (:data:`TalkOver.HARDER`).
+
+Pure logic: no audio devices, no clock of its own.
 """
 
 from __future__ import annotations
@@ -29,6 +33,9 @@ import numpy as np
 
 HOP_S = 0.01
 CLEAR, DUCKED, HELD = "clear", "ducked", "held"
+YOUNG_SHARE, YOUNG_LEAST = 0.67, 3  # a small child's voice: at least this share of its pitches is high, and so many
+PITCHES = 100  # what somebody's pitch is judged by: every 20 ms of the last two seconds they were heard
+FAINT = 0.2  # ... but nothing this much quieter than their loudest: there it may be an echo's pitch, not theirs
 
 
 @dataclass
@@ -50,17 +57,18 @@ class Talk:
     number: int
     onset: float
     last: float
+    over: float = 0.0  # when they began to talk over LittleBot: `onset`, or when its voice began, if that was later
     speech: int = 0  # blocks of 10 ms in which a person was likely
+    before: int = 0  # of them, before LittleBot's voice began
     surely: float = 0.0  # how likely, added up over them
     evidence: float = 0.0
-    clear: int = 0  # of them, with LittleBot's voice turned down (or silent)
-    adult: int = 0
-    child: int = 0
-    pitches: list[float] = field(default_factory=list)
-    high: list[float] = field(default_factory=list)
+    clear: int = 0  # of them, with LittleBot's voice turned down (or in one of its pauses)
+    max_pitch_hz: float = 260.0
+    pitches: collections.deque[tuple[float, float]] = field(
+        default_factory=lambda: collections.deque(maxlen=PITCHES))  # (Hz, how loud it was there)
     level: float = 0.0  # RMS, near the loudest
-    over_voice: bool = False  # LittleBot was talking during at least a part of it
     vetoed: str | None = None  # why this one doesn't stop the voice (voice recognition)
+    in_vain: bool = False  # the voice was stopped for this one, and nothing came of it
     grown_up: bool = False  # voice recognition: a grown-up LittleBot talks with
     name: str | None = None
 
@@ -73,14 +81,24 @@ class Talk:
         """How likely a person was talking, on average over what sounded like one."""
         return self.surely / self.speech if self.speech else 0.0
 
+    def _low_and_high(self) -> tuple[list[float], list[float]]:
+        """The pitches heard where they were loud: a grown-up's, and the ones above."""
+        clear = [hz for hz, level in self.pitches if level >= FAINT * self.level]
+        return [hz for hz in clear if hz <= self.max_pitch_hz], [hz for hz in clear if hz > self.max_pitch_hz]
+
     @property
     def sounds_young(self) -> bool:
-        return self.child > self.adult and not self.grown_up
+        """A small child's voice. A grown-up's is mistaken for a high one now and then, so it takes a clear majority."""
+        if self.grown_up:
+            return False
+        low, high = self._low_and_high()
+        return len(high) >= YOUNG_LEAST and len(high) >= YOUNG_SHARE * (len(low) + len(high))
 
     @property
     def pitch(self) -> float:
         """The usual pitch in Hz (0: nothing voiced)."""
-        pitches = self.high if self.child > self.adult else self.pitches or self.high
+        low, high = self._low_and_high()
+        pitches = high if self.sounds_young else low or high
         return float(np.median(pitches)) if pitches else 0.0
 
 
@@ -97,8 +115,9 @@ class UsualLevel:
         if self.level is None:
             self.level = level
             return
-        # quickly towards quieter people, slowly towards louder ones: nobody should have to shout
-        keep = 0.6 if level < self.level else 0.85
+        # quickly towards quieter people, slowly towards louder ones: whoever sits further away is heard as well, also
+        # after a child has talked into the microphone for an hour
+        keep = 0.6 if level < self.level else 0.97
         self.level = math.exp(keep * math.log(self.level) + (1.0 - keep) * math.log(level))
 
     def least(self, quieter_db: float) -> float:
@@ -118,6 +137,10 @@ class TalkOver:
     WEARY = 1.5  # after a false first sign the next one needs this much more ...
     WEARIEST = 6.0  # ... at most this
     WEARY_S = 45.0  # and it wears off in about this time
+    BEGINS_S = 0.35  # silent for longer than this, the voice begins anew; shorter: a pause in what it says
+    HARDER = 2.0  # stopped by mistake: the next one needs this many times more (speech and evidence) ...
+    MISTAKES = 3  # ... and again after the next mistake, at most this often
+    MISTAKE_S = 30.0  # one is forgiven after this long, all of them when somebody was understood
 
     def __init__(self, settings: TalkOverSettings | None = None, usual: UsualLevel | None = None) -> None:
         self.s = settings or TalkOverSettings()
@@ -125,6 +148,7 @@ class TalkOver:
         self.recent: collections.deque[Talk] = collections.deque(maxlen=8)
         self.ducks = self.holds = 0
         self._count = 0
+        self._mistakes = 0.0
         self.reset()
 
     def reset(self) -> None:
@@ -133,23 +157,38 @@ class TalkOver:
         self.stopped_by: Talk | None = None
         self.softer = 0.0
         self.evidence = 0.0
+        self._at = 0.0
         self._peak = 0.0  # of it since the voice was turned down
         self._quiet = 0  # blocks without any since then
         self._no_duck: int | None = None  # the talk that has had its turned-down time already
         self._weary = 0.0
+        self._silent = 10 ** 6  # blocks since LittleBot's voice was last heard
 
     # ---------------------------------------------------------------- every 10 ms
-    def step(self, likely: float, level: float, at: float, *, voice_on: bool, turned_down: bool,
+    def step(self, likely: float | None, level: float, at: float, *, voice_on: bool, turned_down: bool,
              pitch: float = 0.0) -> str | None:
-        """``likely``: 0..1, a person is talking; ``level``: how loud (RMS); ``at``: when (seconds); ``voice_on``:
-        LittleBot's voice can be heard; ``turned_down``: and what is heard of it is the turned-down voice already;
-        ``pitch``: of what is left without LittleBot's voice, in Hz (0: none)."""
-        if level < max(self.LEAST_LEVEL, self.usual.least(self.s.quieter_db)):
+        """``likely``: 0..1, a person is talking (None: can't tell at the moment); ``level``: how loud (RMS); ``at``:
+        when (seconds); ``voice_on``: LittleBot's voice can be heard; ``turned_down``: and what is heard of it is the
+        turned-down voice already; ``pitch``: of what is left without LittleBot's voice, in Hz (0: none)."""
+        self._at = at
+        if voice_on and self._silent * HOP_S > self.BEGINS_S:
+            self._afresh()  # whoever was talking until now didn't talk over it
+            self._no_duck = None
+        self._silent = 0 if voice_on else self._silent + 1
+        self._weary *= 1.0 - HOP_S / self.WEARY_S
+        self._mistakes = max(0.0, self._mistakes - HOP_S / self.MISTAKE_S)
+        if likely is None:  # whoever was talking may still be, and has to show it again afterwards
+            self._afresh()
+            if self.talk is not None:
+                self.talk.last += HOP_S
+            return None
+        if level < self.LEAST_LEVEL:
             likely = min(likely, 0.02)
         worth = self._worth(likely)
-        self.evidence = min(self.MOST, max(0.0, self.evidence + worth))
-        self._weary *= 1.0 - HOP_S / self.WEARY_S
         talk = self._follow(likely, worth, level, at, voice_on, turned_down, pitch)
+        if level < self.usual.least(self.s.quieter_db):
+            worth = min(worth, self._worth(0.0))  # far away: known, and heard if they say "stop", but no first sign
+        self.evidence = min(self.MOST, max(0.0, self.evidence + worth))
         if not voice_on:
             return self._back()
         if self.state == HELD:
@@ -162,6 +201,13 @@ class TalkOver:
             self.holds += 1
             return "hold"
         return self._soften(talk)
+
+    def _afresh(self) -> None:
+        """What was heard until now doesn't count as talking over the voice (any more)."""
+        self.evidence = 0.0
+        if self.talk is not None:
+            self.talk.before, self.talk.over = self.talk.speech, self._at
+            self.talk.evidence, self.talk.clear = 0.0, 0
 
     def _worth(self, likely: float) -> float:
         p = min(0.999, max(0.001, likely))
@@ -209,20 +255,14 @@ class TalkOver:
         if likely >= self.s.likely:
             if talk is None:
                 self._count += 1
-                talk = self.talk = Talk(self._count, onset=at, last=at)
+                talk = self.talk = Talk(self._count, onset=at, last=at, over=at, max_pitch_hz=self.s.max_pitch_hz)
             talk.last = at
             talk.speech += 1
             talk.surely += likely
             talk.clear += turned_down or not voice_on
-            talk.over_voice |= voice_on
             talk.level = max(level, talk.level * 0.995)
             if pitch > 0:
-                if pitch <= self.s.max_pitch_hz:
-                    talk.adult += 1
-                    talk.pitches.append(pitch)
-                else:
-                    talk.child += 1
-                    talk.high.append(pitch)
+                talk.pitches.append((pitch, level))
         elif talk is not None and at - talk.last > self.s.over_s:
             self.talk = None
             self.recent.append(talk)
@@ -232,11 +272,16 @@ class TalkOver:
         return self.talk
 
     def _is_sure(self, talk: Talk) -> bool:
-        if talk.sounds_young:
+        if talk.sounds_young or talk.in_vain or self.is_far(talk):
             return False
-        need = self.s.speech_s * (0.7 if talk.grown_up else 1.0)
-        return (talk.speech_s >= need - 1e-9 and talk.evidence >= self.s.sure
+        harder = self.HARDER ** math.ceil(self._mistakes)
+        need = self.s.speech_s * (0.7 if talk.grown_up else 1.0) * harder
+        return ((talk.speech - talk.before) * HOP_S >= need - 1e-9 and talk.evidence >= self.s.sure * harder
                 and talk.clear * HOP_S >= min(self.s.after_duck_s, need) - 1e-9)
+
+    def is_far(self, talk: Talk) -> bool:
+        """Far quieter than the people LittleBot talks with."""
+        return talk.level < self.usual.least(self.s.quieter_db)
 
     # ---------------------------------------------------------------- from outside
     def stop_now(self, at: float, own: bool = False) -> Talk | None:
@@ -267,10 +312,18 @@ class TalkOver:
                 return self.state == HELD and self.stopped_by is talk
         return False
 
-    def release(self) -> None:
-        """The voice may go on (nobody after all), or what it still wanted to say was dropped."""
+    def release(self, meant: bool | None = None) -> None:
+        """The voice may go on, or what it still wanted to say was dropped. ``meant``: whoever stopped it was
+        understood (True), or there was nobody who said anything (False)."""
+        if meant:
+            self._mistakes = 0.0
+        elif meant is False and self.state == HELD:
+            self._mistakes = min(float(self.MISTAKES), math.ceil(self._mistakes) + 1.0)
+            if self.stopped_by is not None:
+                self.stopped_by.in_vain = True
         self.state = CLEAR
-        self.softer = self.evidence = 0.0
+        self.softer = 0.0
         self.stopped_by = None
+        self._afresh()
         if self.talk is not None:
             self._no_duck = self.talk.number

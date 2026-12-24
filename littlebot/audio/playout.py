@@ -92,6 +92,7 @@ class Playout:
         self._fade_in = False
         self._dry_at: float | None = None
         self._lateness: collections.deque[float] = collections.deque(maxlen=WINDOW)
+        self._offsets: collections.deque[float] = collections.deque(maxlen=WINDOW)  # of this spurt: came in when?
         self._media = 0.0  # seconds of sound in this spurt so far
         self._spurt_at: float | None = None
         self._last_in: float | None = None
@@ -122,16 +123,15 @@ class Playout:
                 self.dropped_s += gone / self.rate
 
     def _measure(self, now: float, dur: float) -> None:
-        """How late does sound come, compared with the promptest piece of its sentence?"""
+        """How late does sound come, compared with the promptest piece of the last seconds? (Not of all time: a voice
+        that comes a bit later from some moment on, all of it, needs no bigger reserve for that.)"""
         if self._last_in is None or self._spurt_at is None or now - self._last_in > NEW_SPURT_S:
             self._spurt_at, self._media = now, 0.0
+            self._offsets.clear()
         self._last_in = now
-        late = (now - self._spurt_at) - self._media
-        if late < 0:  # promptest so far: everything before it was later than that
-            self._spurt_at += late
-            late = 0.0
+        self._offsets.append((now - self._spurt_at) - self._media)
         self._media += dur
-        self._lateness.append(late)
+        self._lateness.append(self._offsets[-1] - min(self._offsets))
         if len(self._lateness) >= 25:
             wanted = float(np.quantile(np.fromiter(self._lateness, dtype=np.float32), SHARE)) + SPARE_S
         else:

@@ -173,7 +173,7 @@ class Host:
             d = self._kept if self._names == found else None
             if d is None:
                 if names != found:  # measured with other devices: start from nothing
-                    delay, drift = None, 0.0
+                    delay, drift, usual_level = None, 0.0, None
                 d = self._engine(on_piece=self._piece, on_event=self._event, settings=chosen, delay=delay,
                                  drift=drift, usual_level=usual_level)
             d.settings = chosen
@@ -380,6 +380,13 @@ class DuplexProcess:
             self._do("quit")
         self._reap()
 
+    def _end_stuck(self) -> None:
+        """It doesn't answer: end it, which also closes its devices. The next one starts afresh."""
+        log.warning("the sound process is stuck: ending it")
+        if self._process is not None:
+            self._process.kill()
+        self._reap()
+
     def _reap(self) -> None:
         process, self._process = self._process, None
         sock, self._sock = self._sock, None
@@ -423,6 +430,8 @@ class DuplexProcess:
             self.user = user
             self._counts = {}
             self._ask(how, ("opened", "failed"), OPEN_TIMEOUT_S, **args)
+            if self._answer is None:  # it hangs in a driver, or would open them when nobody wants it any more
+                self._end_stuck()
             answer = self._answer or {}
             if answer.get("what") != "opened":
                 raise AudioDeviceError(str(answer.get("error") or "the sound process didn't answer"))
@@ -444,10 +453,7 @@ class DuplexProcess:
             if self.running:
                 self._ask("close", ("closed",), CLOSE_TIMEOUT_S)
                 if (self._answer or {}).get("what") != "closed":
-                    log.warning("the sound process is stuck: ending it")
-                    if self._process is not None:
-                        self._process.kill()
-                    self._reap()
+                    self._end_stuck()
             self.mouths.clear()
             self.level = 0.0
             self.mic_at = self.speaker_at = None
@@ -504,8 +510,8 @@ class DuplexProcess:
     def drop(self) -> None:
         self._do("drop")
 
-    def carry_on(self) -> None:
-        self._do("carry_on")
+    def carry_on(self, nobody: bool = False) -> None:
+        self._do("carry_on", nobody=nobody)
 
     def mute(self) -> None:
         self.mouths.clear()
