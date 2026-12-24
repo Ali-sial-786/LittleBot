@@ -39,7 +39,7 @@ from littlebot.audio.ears.outbox import Outbox
 from littlebot.audio.ears.rates import Resampler
 from littlebot.audio.ears.reference import AHEAD_S, Reference
 from littlebot.audio.ears.talk_over import DUCKED, HELD, Talk, TalkOver, TalkOverSettings, UsualLevel
-from littlebot.audio.ears.words import SAID, STOPS, Hits, Lately
+from littlebot.audio.ears.words import SAID, STEP_S, Hits, Lately
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.audio.playout import Playout
 
@@ -59,6 +59,7 @@ AGAIN_S = 1.6  # after a mistake the voice says at most this much again ...
 AGAIN_WITHIN_S = 20.0  # ... if it wasn't silent for so long that it would sound odd
 WHO_AFTER_S = 0.4  # voice recognition is asked once this much of somebody was heard
 SAME_WORD_S = 1.0  # stop words this close together are one, heard in two ways
+NEW_S = 1.0  # what the room does to LittleBot's voice isn't known this soon after its first word: no stop word counts yet
 SPOTTED_BEFORE_S, SPOTTED_MAYBE = 1.0, 0.25  # speech recognition's "stop": the ears had this much of it before
 LATE_BLOCKS = 25  # 0.5 s of microphone waiting for the ears: they can't keep up, skip some
 KEEP_BLOCKS = 4
@@ -103,7 +104,8 @@ class Duplex:
         self._ears = ears
         self._lock = threading.RLock()  # the talk-over state and what is sent: the ears' thread and the owner's
         self.talk_over = TalkOver(self.settings.talk_over, UsualLevel(usual_level))
-        self._hits, self._lately = Hits(STOPS), Lately()
+        self._hits, self._lately = Hits(), Lately()
+        self._voice_s = 0.0  # LittleBot's voice was heard for so long so far
         self._told_at = float("-inf")  # a stop word was heard then, and stopped the voice
         self._box = Outbox()
         # the speaker
@@ -325,7 +327,7 @@ class Duplex:
         with self._lock:
             if abs(at - self._told_at) < SAME_WORD_S:
                 return
-            if own and any(self._lately.best(kind, at - SPOTTED_BEFORE_S)[0] >= SPOTTED_MAYBE for kind in STOPS):
+            if own and any(self._lately.best(kind, at - SPOTTED_BEFORE_S)[0] >= SPOTTED_MAYBE for kind in SAID):
                 own = False  # the ears tell LittleBot's voice from a person's: this one came from the room
             was = self.talk_over.state
             talk = self.talk_over.stop_now(at, own)
@@ -517,8 +519,14 @@ class Duplex:
     def _spot(self, words: np.ndarray, at: float, voice_on: bool) -> None:
         """A stop word the ears know themselves (ears/words.py): there is no waiting for speech recognition."""
         self._lately.add(words, at)
-        hit = self._hits.step(words, at)
-        if hit is not None and self.settings.can_stop and (voice_on or self.talk_over.state == HELD):
+        held = self.talk_over.state == HELD
+        if voice_on:
+            self._voice_s += STEP_S
+        if not self.settings.can_stop or not (held or voice_on and self._voice_s >= NEW_S):
+            return
+        talks = self.talk_over.talking_at(at)
+        hit = self._hits.step(words, at, talks[0].evidence) if talks else None
+        if hit is not None:
             self.stop_now(at, SAID[hit.kind])
 
     def _begin(self, talk: Talk, at: float, said: str = "") -> None:

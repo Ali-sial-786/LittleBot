@@ -23,7 +23,6 @@ from littlebot.audio.ears.net import Gru, Weights
 
 KINDS = ("wake", "stop", "wait", "quiet")
 SAID = {"stop": "stop", "wait": "wait", "quiet": "be quiet"}  # the words that end LittleBot's own voice, for the log
-STOPS = {"stop": 0.5, "wait": 0.5, "quiet": 0.5}  # and from how likely on they do
 INPUTS = 2 * BANDS + 1  # what is left, the echo, somebody is talking
 FRAMES = 2  # of 10 ms per step
 STEP_S = 0.02
@@ -77,34 +76,33 @@ class Hit:
 
 
 class Hits:
-    """``step(likely, at)`` with every answer of the :class:`WordSpotter`: a :class:`Hit` once per word said, at the
-    moment it is as sure as it gets (or :data:`SOON` after it passed ``least``)."""
+    """``step(likely, at, somebody)`` with every answer of the :class:`WordSpotter`: a :class:`Hit` once per stop word
+    (:data:`SAID`) that was said.
 
-    SOON = 3  # steps: not waiting longer than this for it to become surer
+    ``somebody``: how much speaks for a person talking at that moment (``Talk.evidence``, talk_over.py). What LittleBot's
+    own voice leaves behind sounds like "stop" now and then too, but hardly ever also like somebody talking. So a word
+    without any sign of a person has to be as sure as :data:`ALONE`, and the clearer the person, the less sure it has to
+    be, down to :data:`WITH_SOMEBODY`."""
+
+    ALONE = 0.75
+    WITH_SOMEBODY, CLEARLY = 0.45, 20.0
     AGAIN_S = 0.8  # the same word isn't said again sooner
 
-    def __init__(self, least: dict[str, float]) -> None:
-        self.least = np.array([least.get(k, 2.0) for k in KINDS], dtype=np.float32)
+    def __init__(self) -> None:
+        self._kinds = [KINDS.index(k) for k in SAID]
         self.reset()
 
     def reset(self) -> None:
-        self._best = np.zeros(len(KINDS), dtype=np.float32)
-        self._since = np.zeros(len(KINDS), dtype=np.int64)
-        self._until = np.full(len(KINDS), -np.inf)
+        self._until = [float("-inf")] * len(KINDS)
 
-    def step(self, likely: np.ndarray, at: float) -> Hit | None:
+    def step(self, likely: np.ndarray, at: float, somebody: float = 0.0) -> Hit | None:
+        least = self.ALONE - (self.ALONE - self.WITH_SOMEBODY) * min(1.0, somebody / self.CLEARLY)
         hit: Hit | None = None
-        for k in np.flatnonzero((likely >= self.least) | (self._since > 0)):
-            if at < self._until[k]:
-                continue
-            rising = likely[k] > self._best[k]
-            self._best[k] = max(self._best[k], likely[k])
-            self._since[k] += 1
-            if rising and self._since[k] < self.SOON:
-                continue
-            if hit is None or self._best[k] > hit.likely:
-                hit = Hit(KINDS[k], at, float(self._best[k]))
-            self._best[k], self._since[k], self._until[k] = 0.0, 0, at + self.AGAIN_S
+        for k in self._kinds:
+            if likely[k] >= least and at >= self._until[k]:
+                self._until[k] = at + self.AGAIN_S
+                if hit is None or likely[k] > hit.likely:
+                    hit = Hit(KINDS[k], at, float(likely[k]))
         return hit
 
 

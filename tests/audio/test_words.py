@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -24,28 +25,30 @@ def likely(**kinds: float) -> np.ndarray:
 
 
 # ---------------------------------------------------------------- one word, one hit
-def feed(hits: Hits, values: list[float], kind: str = "stop", at: float = 0.0) -> list[Any]:
-    found = [hits.step(likely(**{kind: v}), at + i * STEP_S) for i, v in enumerate(values)]
+def feed(hits: Hits, values: list[float], kind: str = "stop", at: float = 0.0, somebody: float = 0.0) -> list[Any]:
+    found = [hits.step(likely(**{kind: v}), at + i * STEP_S, somebody) for i, v in enumerate(values)]
     return [h for h in found if h is not None]
 
 
-def test_a_word_is_one_hit_at_its_surest_moment():
-    [hit] = feed(Hits({"stop": 0.5}), [0.1, 0.4, 0.6, 0.8, 0.7, 0.6, 0.5, 0.3, 0.1])
-    assert hit.kind == "stop" and hit.likely == pytest.approx(0.8) and hit.at == pytest.approx(4 * STEP_S)
+@pytest.mark.parametrize("kind", ["stop", "wait", "quiet"])
+def test_a_word_is_one_hit_as_soon_as_it_is_sure_enough(kind: str):
+    [hit] = feed(Hits(), [0.1, 0.4, 0.6, 0.8, 0.9, 0.9, 0.7, 0.3, 0.1], kind)
+    assert hit.kind == kind and hit.likely == pytest.approx(0.8) and hit.at == pytest.approx(3 * STEP_S)
 
 
-def test_it_does_not_wait_long_for_it_to_become_surer():
-    [hit] = feed(Hits({"stop": 0.5}), [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8])
-    assert hit.at == pytest.approx((Hits.SOON - 1) * STEP_S)
+def test_the_clearer_a_person_is_talking_the_less_sure_it_has_to_be():
+    assert not feed(Hits(), [0.7, 0.7]) and feed(Hits(), [0.76])
+    assert not feed(Hits(), [0.55], somebody=10.0) and feed(Hits(), [0.61], somebody=10.0)
+    assert not feed(Hits(), [0.44], somebody=20.0) and feed(Hits(), [0.46], somebody=20.0)
+    assert not feed(Hits(), [0.44], somebody=100.0)  # it still has to sound like it
 
 
-def test_not_sure_enough_or_not_asked_for_is_no_hit():
-    assert not feed(Hits({"stop": 0.5}), [0.2, 0.45, 0.3])
-    assert not feed(Hits({"stop": 0.5}), [0.6, 0.9, 0.4], "wake")
+def test_its_name_stops_nothing():
+    assert not feed(Hits(), [0.6, 0.9, 0.4], "wake", somebody=20.0)
 
 
 def test_the_same_word_said_again_counts_again():
-    hits = Hits({"stop": 0.5})
+    hits = Hits()
     word = [0.1, 0.9, 0.2] + [0.0] * 10
     assert len(feed(hits, word)) == 1
     assert not feed(hits, word, at=0.3)  # still the same one, ringing in the room
@@ -55,9 +58,7 @@ def test_the_same_word_said_again_counts_again():
 
 
 def test_of_two_words_at_once_the_likelier_one():
-    hits = Hits({"stop": 0.3, "wait": 0.3})
-    assert hits.step(likely(stop=0.35, wait=0.6), 0.0) is None
-    hit = hits.step(likely(stop=0.3, wait=0.5), 0.02)
+    hit = Hits().step(likely(stop=0.48, wait=0.5), 0.0, 20.0)
     assert hit is not None and hit.kind == "wait"
 
 
@@ -124,6 +125,30 @@ def test_one_short_word_stops_the_voice_at_once(kind: str, said: str):
     room.run(0.5)
     assert [w for _, w, _ in room.events].count("stopped") == 1
     assert np.abs(np.concatenate(room.played[round(5.8 * 50):])).max() == 0.0
+
+
+@pytest.mark.parametrize(("sure", "begins", "stops"), [
+    (0.95, 5.06, True), (0.6, 5.06, False),  # hardly a sign of somebody yet: only a clear word counts
+    (0.6, 5.45, True),  # somebody is clearly talking by now
+])
+def test_a_word_and_somebody_talking_make_up_for_each_other(sure: float, begins: float, stops: bool):
+    room = talking_room(Told(sure, stop=(begins, begins + 0.02)))
+    room.say(VOICES["stop"], 5.0, -26.0)
+    room.run(5.8)
+    assert [w for _, w, _ in room.events].count("stopped") == stops
+
+
+def test_its_first_word_ever_stops_nothing():
+    """The first second of LittleBot's voice: what the room does to it is only being learned, and sounds like anything."""
+    room = talking_room(Told(stop=(0.3, 0.9)))
+    room.engine.talk_over.talking_at = lambda at: [SimpleNamespace(evidence=20.0)]  # type: ignore[method-assign,assignment]
+    asked: list[float] = []
+    room.engine.stop_now = lambda at, said, own=False: asked.append(at - 100.0)  # type: ignore[method-assign,assignment]
+    room.run(1.5)
+    assert not asked
+    room.engine._ears._words.when = {"stop": (1.6, 1.7)}
+    room.run(0.5)
+    assert len(asked) == 1
 
 
 def test_the_ears_know_whose_stop_it_was():

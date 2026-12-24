@@ -243,14 +243,17 @@ class TalkOver:
         """A stop word was heard in what was said at ``at``: the voice stops however short it was. None if nobody
         was talking then. ``own``: LittleBot's voice said that word itself lately, so it takes somebody who was
         clearly talking (what is left of an echo is never that clear for that long)."""
-        for talk in (self.talk, *reversed(self.recent)):
-            if talk is None or talk.vetoed or not talk.onset - 0.3 <= at or talk.last < at - 1.5:
-                continue
+        for talk in self.talking_at(at):
             if own and (talk.speech_s < self.OWN_WORD_S or talk.likely < self.OWN_WORD_LIKELY):
                 continue
             self.state, self.stopped_by, self.softer = HELD, talk, 1.0
             return talk
         return None
+
+    def talking_at(self, at: float) -> list[Talk]:
+        """Whoever was talking at ``at`` or just before, the latest first."""
+        return [talk for talk in (self.talk, *reversed(self.recent)) if talk is not None and not talk.vetoed
+                and talk.onset - 0.3 <= at and talk.last >= at - 1.5]
 
     def judge(self, number: int, *, stops: bool, name: str | None = None, why: str = "") -> bool:
         """Voice recognition's answer about talk ``number``. True: the voice was stopped for them by mistake."""
