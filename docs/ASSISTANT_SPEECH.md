@@ -90,6 +90,12 @@ Ink: `assistant.stt: [cartesia, deepgram, openai, vosk]` (AssemblyAI: `[assembly
 Turn the comparison off with `assistant.stt_shadow: ""`. Each costs for every second of a chat, silence
 included: Cartesia 3 credits a second (about 11,000 for an hour of chats), AssemblyAI about $0.45 an hour.
 
+**Which did best?** `scripts/speech_report.py` sums up the same logs per service: turns missed, who had the words
+first, failures, and each voice's time to its first sound. `--judge 30` shows you the turns the listening services
+heard differently, names hidden, and counts which you say was right. `--voices 5` has every voice in `assistant.tts`
+say LittleBot's last 5 answers, times them and saves them in `data/speech_test/` to listen to (a few credits with
+each service; the answers' words go to all of them).
+
 **From the dashboard.** The Assistant page's "Voices and models" card changes the same things without
 editing a file: what the wake word starts (`pipeline`), what listens first (`stt`: the others stay behind it
 as backups), what also listens to compare (`stt_shadow`, with `log_words`), the brain (`claude.model`) and the
