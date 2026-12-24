@@ -156,7 +156,7 @@ NAME_TIMES_TALKING = 8  # ...or while they go on ("Hey LittleBot, what's ..."); 
 # said. Whoever calls somebody begins with the name; what only sounds like it stands in the middle of other talk.
 # Talking that isn't meant for LittleBot must not start a conversation, so it takes...
 NAME_SURE = 0.97  # ...this much for the name by itself,
-NAME_CLEAR = 0.95  # this much when there was a pause before it,
+NAME_CLEAR = 0.92  # this much when there was a pause before it,
 FAIRLY = 0.6  # this much when the recogniser's words say it too, or when they say it twice (each time after a pause)
 PAUSE_S = 0.2  # a pause: nobody talked for this long...
 PAUSE_IN_S = (1.6, 0.5)  # ...somewhere between so many seconds before the moment they were surest
