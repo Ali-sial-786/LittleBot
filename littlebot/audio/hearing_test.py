@@ -46,7 +46,9 @@ FRAME_S = FRAME / RATE
 AHEAD_S = 0.12  # the voice is handed over this much ahead, like one that arrives over the internet
 VOICE_LEVEL = 0.1  # RMS
 SILENT_DB = -58.0  # LittleBot's voice this quiet at its own microphone: its speaker isn't heard at all
+LOW_PITCH_HZ = 240.0  # grown-ups talk up to about here
 LINES = 15  # of its recorded voice at most
+SET = ".venv/bin/python scripts/set_config.py"
 
 
 def test_voice(store: Any = None, seconds: float = 30.0) -> tuple[np.ndarray, str]:
@@ -105,6 +107,7 @@ class Result:
     tries: list[Try] = field(default_factory=list)
     devices: str = ""
     voice: str = ""
+    settings: list[str] = field(default_factory=list)  # what in_the_way() found
 
     @property
     def removed_db(self) -> float:
@@ -116,12 +119,14 @@ class Result:
             return "failed", [self.error], []
         found, tips = [], []
         if self.voice_db < SILENT_DB or self.voice_db < self.room_db + 3.0:
-            found.append("LittleBot's own voice hardly reached its microphone: the speaker was silent, very quiet or far away.")
+            found.append("LittleBot's own voice hardly reached its microphone: the speaker was silent, very quiet or far "
+                         "away.")
             tips.append("Turn LittleBot's volume up and check the speaker (dashboard: Audio & devices, Test speaker).")
         else:
             how = "very well" if self.removed_db >= 35 else "well" if self.removed_db >= 22 else "only partly"
             late = f", {self.delay_ms} ms after it is played" if self.delay_ms is not None else ""
-            found.append(f"Its own voice reaches the microphone{late}; its ears take it out {how} ({self.removed_db:.0f} dB).")
+            found.append(f"Its own voice reaches the microphone{late}; its ears take it out {how} "
+                         f"({self.removed_db:.0f} dB).")
             if self.removed_db < 22:
                 tips.append("Sound that echoes or crackles is hard to take out: turn the volume down a little, and keep the "
                             "speaker from touching or facing the microphone.")
@@ -152,7 +157,7 @@ class Result:
             "poor" if share < 0.5 or self.mistakes > 2 else "fair"
         if self.voice_db < SILENT_DB:
             verdict = "poor"
-        return verdict, found, tips
+        return verdict, found, tips + self.settings
 
     def as_dict(self) -> dict[str, Any]:
         verdict, found, tips = self.summary()
@@ -163,6 +168,42 @@ class Result:
                     "delay_ms": self.delay_ms, "mistakes": self.mistakes, "turned_down": self.turned_down,
                     "tries": [{"heard": t.heard, "after_s": round(t.after_s, 2), "level_db": round(t.level_db, 1)}
                               for t in self.tries]}}
+
+
+def in_the_way(config: Any, between: bool | None = None) -> list[str]:
+    """Settings, often left over from trying things out, that keep LittleBot from hearing people although its ears could.
+    ``between``: it can listen while it sings or shows a video (None: not known)."""
+    audio, talk = config.audio, config.chatgpt
+    found: list[str] = []
+    if audio.ears == "off":
+        found.append("LittleBot's own ears are switched off (audio.ears), so conversations go on the way they did before "
+                     f"it had them. To use them: {SET} audio.ears auto")
+    if talk.live_barge_in == "off":
+        found.append("In conversations it finishes its sentences whatever you say (chatgpt.live_barge_in is off). To be "
+                     f"able to interrupt it: {SET} chatgpt.live_barge_in auto")
+    elif not talk.live_stop_words:
+        found.append("In conversations a short \"stop\" doesn't count (chatgpt.live_stop_words is off). To change that: "
+                     f"{SET} chatgpt.live_stop_words true")
+    if not talk.live_half_duplex and audio.ears != "off":
+        found.append("The microphone is always open to ChatGPT (chatgpt.live_half_duplex is false). With its own ears that "
+                     f"isn't needed, and it can make LittleBot answer itself: {SET} chatgpt.live_half_duplex true")
+    if talk.live_barge_in_max_pitch_hz < LOW_PITCH_HZ:
+        found.append(f"Voices above {talk.live_barge_in_max_pitch_hz:.0f} Hz count as a small child's and only stop it with "
+                     "\"stop\" (chatgpt.live_barge_in_max_pitch_hz). Some grown-ups talk higher than that; if one of you "
+                     f"does: {SET} chatgpt.live_barge_in_max_pitch_hz 260")
+    if audio.ears == "calls":
+        found.append("While it sings or shows a video it doesn't hear you (audio.ears is \"calls\"). To change that: "
+                     f"{SET} audio.ears auto")
+    elif audio.ears == "auto" and between is False:
+        found.append("While it sings or shows a video it doesn't hear you yet: for that its sound has to go through "
+                     "PipeWire. " + (
+                         f"audio.echo_cancel is off; to change that: {SET} audio.echo_cancel auto"
+                         if audio.echo_cancel == "off" else
+                         f"audio.speaker.device names a sound card; to change that: {SET} --unset audio.speaker.device"
+                         if audio.speaker.device is not None else "Run scripts/setup_echo_cancel.sh on the robot, once."))
+    if any(SET in line for line in found):
+        found.append("After changing a setting: systemctl --user restart littlebot")
+    return found
 
 
 def _times(n: int) -> str:
@@ -325,7 +366,8 @@ class HearingTests:
         if holder is not None or getattr(audio, "suspended", None):
             return "LittleBot is in a conversation or listening for an activity right now. Try again after it."
         if audio.sound_process() is None:
-            return "LittleBot's own ears are switched off (audio.ears: off), so there is nothing to test."
+            return ("LittleBot's own ears are switched off (audio.ears), so there is nothing to test. To use them: "
+                    f"{SET} audio.ears auto")
         return None
 
     def start(self) -> str | None:
@@ -354,13 +396,17 @@ class HearingTests:
         audio, settings, cfg = self.ctx.audio, self.ctx.settings, self.ctx.config.audio
         log.info("hearing test: started")
         try:
+            between = getattr(audio, "ears_between", None)
+            through = between() if between is not None else None
             await audio.suspend(self.OWNER)
             voice, who = await asyncio.to_thread(_own_voice, self.ctx)
             test = self._make(audio.sound_process(), mic=cfg.microphone.device, speaker=cfg.speaker.device, voice=voice,
                               who=who, volume=min(cfg.speaker.max_volume, float(settings.get("audio.volume"))),
                               mic_gain=float(settings.get("audio.input_gain") or 1.0),
                               max_pitch_hz=self.ctx.config.chatgpt.live_barge_in_max_pitch_hz, say=self._say)
-            self._result = (await test.run()).as_dict()
+            result = await test.run()
+            result.settings = in_the_way(self.ctx.config, through)
+            self._result = result.as_dict()
             log.info("hearing test: %s: %s", self._result["verdict"], " ".join(self._result["found"]))
         except asyncio.CancelledError:
             self._say("stopped", "The hearing test was stopped.")

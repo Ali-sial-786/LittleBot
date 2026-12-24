@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 from littlebot.audio.errors import AudioDeviceError
-from littlebot.audio.hearing_test import HearingTest, Result, Try, test_voice
+from littlebot.audio.hearing_test import HearingTest, Result, Try, in_the_way, test_voice
+from littlebot.testing import make_test_config
 from tests.audio.room import EARS, Room, voices
 
 VOICES = voices()
@@ -129,6 +130,30 @@ def test_cancelled_it_gives_the_devices_back():
 def test_the_result_in_words(result: Result, verdict: str, words: str):
     got, found, _ = result.summary()
     assert got == verdict and words in " ".join(found), found
+
+
+def test_usual_settings_are_not_in_the_way():
+    assert in_the_way(make_test_config()) == [] and in_the_way(make_test_config(), between=True) == []
+
+
+@pytest.mark.parametrize(("changed", "between", "command"), [
+    ({"audio": {"ears": "off"}}, None, "set_config.py audio.ears auto"),
+    ({"audio": {"ears": "calls"}}, None, "set_config.py audio.ears auto"),
+    ({"chatgpt": {"live_barge_in": "off"}}, None, "set_config.py chatgpt.live_barge_in auto"),
+    ({"chatgpt": {"live_stop_words": False}}, None, "set_config.py chatgpt.live_stop_words true"),
+    ({"chatgpt": {"live_half_duplex": False}}, None, "set_config.py chatgpt.live_half_duplex true"),
+    ({"chatgpt": {"live_barge_in_max_pitch_hz": 200}}, None, "set_config.py chatgpt.live_barge_in_max_pitch_hz 260"),
+    ({"audio": {"echo_cancel": "off"}}, False, "set_config.py audio.echo_cancel auto"),
+    ({"audio": {"speaker": {"device": "UACDemo"}}}, False, "set_config.py --unset audio.speaker.device"),
+])
+def test_settings_that_keep_it_from_hearing_are_named_with_the_way_back(changed, between, command):
+    found = in_the_way(make_test_config(**changed), between)
+    assert len(found) == 2 and command in found[0] and "restart littlebot" in found[1], found
+
+
+def test_without_pipewire_it_says_what_to_run():
+    found = in_the_way(make_test_config(), between=False)
+    assert len(found) == 1 and "scripts/setup_echo_cancel.sh" in found[0]
 
 
 def test_it_talks_with_its_own_recorded_voice_when_there_is_enough_of_it():

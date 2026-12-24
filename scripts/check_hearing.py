@@ -82,13 +82,16 @@ def main(argv: list[str] | None = None) -> int:
         print("  LittleBot is running and has the microphone. Stop it first (systemctl --user stop littlebot), or use the\n"
               "  same test on its dashboard: Audio & devices.")
         return 2
+    from littlebot.audio.hearing_test import in_the_way  # noqa: PLC0415
     from littlebot.core.config import load_config  # noqa: PLC0415
 
+    cfg = load_config(mode="pi")
     try:
-        result = asyncio.run(test(load_config(), args))
+        result = asyncio.run(test(cfg, args))
     except KeyboardInterrupt:
         print("\n  Stopped.")
         return 2
+    result.settings = in_the_way(cfg)
     verdict, found, tips = result.summary()
     print(f"\n{VERDICTS[verdict]}")
     for line in found:

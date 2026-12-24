@@ -348,6 +348,10 @@ class AudioService(Service):
                                     memory=lambda: self.ctx.settings.get(EARS_MEMORY),
                                     remember=lambda d: self.ctx.settings.set(EARS_MEMORY, d))
 
+    def ears_between(self) -> bool:
+        """People can be heard between conversations while the speaker plays something (docs/EARS.md)."""
+        return self.cfg.ears == "auto" and dev.plays_through_pipewire(self._out)
+
     def _heard_through(self) -> bool:
         """What LittleBot plays right now is taken out of the microphone."""
         through = getattr(self._inp, "through", None)

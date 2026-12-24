@@ -95,6 +95,15 @@ async def test_it_runs_once_at_a_time_and_gives_the_devices_back(authed, dctx, t
     assert Test.given["mic"] == dctx.config.audio.microphone.device and len(Test.given["voice"]) > 48000
 
 
+async def test_settings_left_over_from_trying_things_out_are_pointed_out(authed, dctx, tests):
+    dctx.config.chatgpt.live_barge_in = "off"
+    dctx.audio.ears_between = lambda: False
+    Test.go.set()
+    await authed.post(URL)
+    tips = " ".join((await until_over(authed))["result"]["tips"])
+    assert "chatgpt.live_barge_in auto" in tips and "setup_echo_cancel.sh" in tips and "restart littlebot" in tips
+
+
 async def test_stopped_or_broken_the_devices_come_back_too(authed, dctx, tests):
     await authed.post(URL)
     await asyncio.sleep(0.05)
@@ -119,7 +128,7 @@ async def test_the_stop_button_ends_it(authed, dctx, tests):
 
 async def test_when_it_cannot_start_it_says_why(authed, dctx, tests):
     dctx.audio.sound = None
-    assert "audio.ears: off" in (await authed.post(URL)).json()["detail"]
+    assert "set_config.py audio.ears auto" in (await authed.post(URL)).json()["detail"]
     dctx.audio.sound = object()
     lease = dctx.arbiter.acquire("live", [Resource.MICROPHONE], Priority.PARENT)
     r = await authed.post(URL)
