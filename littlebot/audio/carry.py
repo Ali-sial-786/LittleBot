@@ -248,6 +248,12 @@ class SpeechCarry:
                 self.state, self.sealed_at = "sealed", time.monotonic()
         return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
 
+    def put_back(self, samples: np.ndarray) -> None:
+        """What ``take`` gave, without what others said in it: whoever takes it next gets this."""
+        with self._lock:
+            if self.state != "dropped" and len(samples):
+                self._chunks = [np.asarray(samples, dtype=np.float32), *self._chunks]
+
     # ------------------------------------------------------------ views
     @property
     def is_open(self) -> bool:

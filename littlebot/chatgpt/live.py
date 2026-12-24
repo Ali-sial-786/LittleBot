@@ -881,6 +881,7 @@ class LiveCall:
         self._faces: Any = None  # who is in front of the camera (littlebot/vision/faces.py), while warm
         self._director: Any = None  # what the screen shows for what was asked (littlebot/screens/director.py)
         self._voices: Any = None  # who is talking, by voice (littlebot/voices/call.py), when it's on
+        self.one: Any = None  # whose conversation it is (one_person.py); None: everybody's
 
     # ------------------------------------------------------------ views
     def snapshot(self) -> dict[str, Any]:
@@ -971,13 +972,14 @@ class LiveCall:
             self._suspended_audio = True
         self._set_state(RobotState.LISTENING)
         self.audio = self.svc._audio_factory()
+        self._with_one_person()
         await open_audio(self, asyncio.get_running_loop(), self.svc, "live voice", self._ended.is_set)
         self._barge_in_setup()
-        mic = self.audio
-        if self.carry is not None:  # started by the wake word: what they said with it goes first
+        mic = await self._one_persons_mic()
+        if self.carry is not None or self.one is not None:  # started by the wake word: what they said with it goes first
             from littlebot.chatgpt.live_audio import CarryFeed  # noqa: PLC0415
 
-            mic = self._feed = CarryFeed(self.audio, self.carry)
+            mic = self._feed = CarryFeed(mic, self.carry)
             self._feed.start(self._spawn)  # from now on: what they say while it connects waits there too
         bearer = await self.svc.auth.bearer()
         self.pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
@@ -1066,6 +1068,10 @@ class LiveCall:
             text += (f"\nGrown-ups talk to you too: only call someone {who} when it's clearly the child. If a "
                      f"grown-up tells you who they are, use their name.")
         text += self._barge_in_instructions()
+        if self.one is not None:
+            from littlebot.chatgpt.one_person import INTRO  # noqa: PLC0415
+
+            text += "\n" + INTRO
         notes = self._notes(nickname)
         if notes:
             text += "\nWhat the family asked you to remember: " + "; ".join(notes) + "."
@@ -1336,7 +1342,9 @@ class LiveCall:
                 params = inspect.signature(setup).parameters
             except (TypeError, ValueError):
                 params = {}
-            if "talking_with" in params:
+            if self.one is not None and "same_voice" in params:
+                hooks["same_voice"] = self.one.same_voice  # only the one it is talking with cuts in
+            elif "talking_with" in params:
                 hooks["talking_with"] = self._talking_with  # only they cut in; others talk to each other
             if "voice_said" in params:
                 hooks["voice_said"] = self._voice_said_lately  # its own "hang on" heard back isn't them
@@ -1372,10 +1380,79 @@ class LiveCall:
             self.phase = "listening"  # the face listens at once, not at the next poll
             self._set_state(RobotState.LISTENING)
             self._publish(Topics.AUDIO_VISEME, {"level": 0.0})
-        if what == "stop_word" and not self._ended.is_set():
+        if what == "named" and self.one is not None and not self._ended.is_set():
+            self._last_activity = self.svc._now()
+            self.one.named(info.get("samples"), bool(info.get("them")))
+        if what == "stop_word" and info.get("said") == "hey LittleBot" and not self._ended.is_set():  # (duplex.HEY)
+            self._called()
+        elif what == "stop_word" and not self._ended.is_set():
             # "stop" heard on the robot (littlebot/chatgpt/stop_words.py): quiet now, as for a "stop" in their
             # caption, which for so short a word often never comes (on the robot, 2026-10-29)
             self._asked_to_stop(str(info.get("said") or "stop"), first=False, early=True)
+
+    def _called(self) -> None:
+        """"Hey LittleBot", over the voice: it goes quiet and listens to whoever said it."""
+        from littlebot.chatgpt.one_person import CALLED  # noqa: PLC0415
+
+        log.info("live voice: they said its name over the voice: quiet now, listening")
+        self._last_activity = self.svc._now()
+        drop = getattr(self.audio, "drop_voice", None)
+        if callable(drop):
+            drop()
+        self._note(CALLED)
+
+    # ------------------------------------------------------------ whose conversation it is (one_person.py)
+    def _with_one_person(self) -> None:
+        """The call is with whoever started it, if LittleBot's ears can tell voices apart (assistant.listen_to)."""
+        cfg = self.ctx.config.assistant
+        if self.one is not None or str(getattr(cfg, "listen_to", "anyone")) == "anyone" or \
+                not getattr(self.audio, "follows", False):
+            return
+        from littlebot.assistant.one_to_one import OneToOne, wake_phrase  # noqa: PLC0415
+
+        self.one = OneToOne(voices=self._voices_on, spawn=self._spawn, on_partner=self._with_somebody_else)
+        self.one.begin(wake_phrase(self.carry))
+        self.audio.burst_preroll = True  # (OnePersonMic hands it on as fast as the call takes it)
+        self.one.attach(self.audio)
+        if self._voices is not None:
+            self._voices.one = self.one
+
+    async def _one_persons_mic(self) -> Any:
+        """The call's microphone, once it is open: only what the one person says, or everybody's words."""
+        if self.one is None:
+            return self.audio
+        if not getattr(self.audio, "follows", False):  # (LittleBot's ears didn't start after all)
+            self.one = None
+            if self._voices is not None:
+                self._voices.one = None
+            return self.audio
+        import numpy as np  # noqa: PLC0415
+
+        from littlebot.chatgpt.one_person import OnePersonMic  # noqa: PLC0415
+
+        carry = self.carry
+        if carry is not None and callable(getattr(carry, "put_back", None)):
+            phrase, said = carry.take_phrase(), carry.take()
+            if len(said):  # said in one breath with the wake word, maybe while others were talking
+                both = await self.one.said_at_once(np.concatenate([phrase, said]), int(carry.sample_rate))
+                carry.put_back(both[len(phrase):])
+        return OnePersonMic(self.audio, self.one)
+
+    def _voices_on(self) -> Any:
+        """``ctx.voices`` while voice recognition may listen, else None."""
+        voices = getattr(self.ctx, "voices", None)
+        try:
+            return voices if voices is not None and voices.blocked_reason() is None else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _with_somebody_else(self) -> None:
+        """Somebody else said "Hey LittleBot": the conversation is theirs."""
+        from littlebot.chatgpt.one_person import SOMEBODY_ELSE  # noqa: PLC0415
+
+        if self._voices is not None:
+            self._voices.somebody_else()
+        self._note(SOMEBODY_ELSE)
 
     def _barge_in_words(self, event: Any) -> None:
         """Their words after cutting in: tell the audio (it drops the voice it held), and when all they said was
@@ -1728,6 +1805,11 @@ class LiveCall:
             if not question:
                 heard = [c["text"] for c in self._captions if c["who"] == "heard"]
                 question = heard[-1] if heard else ""
+            named = await self._voices.told_name(d.prompt) if self._voices is not None else None
+            if named is not None:  # "their name is: Tom": somebody new, whom it has just asked (voices/call.py)
+                log.info("live voice: hand-off received (kind=name)")
+                self._send_result(d.id, named)
+                return
             keep = REMEMBER_ASK.match(d.prompt)  # the voice's own words only: "remember I'm her dad" has no names
             if keep:
                 log.info("live voice: hand-off received (kind=%s)", keep.group(1).lower())
@@ -2506,13 +2588,23 @@ class LiveCall:
                     return  # off (or not set up): nothing is listened to at all
                 self._voices = CallVoices(voices, tell=self._tell_faces, spawn=self._spawn, now=self.svc._now,
                                           publish=lambda data: self._publish(Topics.VOICE_SPEAKER, data),
-                                          hide=hidden_child_name(self.ctx))
+                                          hide=hidden_child_name(self.ctx), one=self.one, meeting=self._meeting())
                 self._voices.start_from_wake(self.carry)
                 self._spawn(self._voices.run())
             elif not on and self._voices is not None:
                 self._voices.close()
         except Exception:  # noqa: BLE001 - knowing who is talking must never stop the call
             log.debug("live voice: voice recognition failed", exc_info=True)
+
+    def _meeting(self) -> Any:
+        """Somebody new is asked for their name (littlebot/assistant/meeting.py), unless that is switched off."""
+        cfg = self.ctx.config.assistant
+        if not getattr(cfg, "ask_names", False) or str(getattr(cfg, "listen_to", "anyone")) == "anyone":
+            return None
+        from littlebot.assistant.meeting import Meeting, Strangers  # noqa: PLC0415
+
+        strangers = getattr(getattr(self.ctx, "assistant", None), "strangers", None) or Strangers(self.svc._now)
+        return Meeting(strangers, people=lambda: [], robot_name=str(self.ctx.config.robot_name))
 
     def _decider_sensors(self, on: bool) -> None:
         """While the call runs, each logged decision (littlebot/decide) also says who face and voice recognition
@@ -2717,6 +2809,8 @@ class LiveCall:
             self._check_audio(now)
             if self._ended.is_set():
                 break
+            if self.one is not None:
+                self.one.everybody(self._voice_game_on())  # (in a game anyone may answer)
             speaking = bool(self.audio.speaking)
             if speaking:
                 self._last_activity = now
@@ -2771,8 +2865,21 @@ class LiveCall:
             self._sent.append((time.monotonic(), "a note", len(text)))
 
     # ------------------------------------------------------------ cleanup
+    def _voice_game_on(self) -> bool:
+        """A voice game is waiting for an answer."""
+        hub = getattr(self.ctx, "skills", None)
+        try:
+            games = hub.get("voice_games") if hub is not None and hasattr(hub, "get") else None
+            return games is not None and games.active is not None
+        except Exception:  # noqa: BLE001
+            return False
+
     async def _cleanup(self) -> None:
         self._ended.set()
+        if self.one is not None:
+            how = self.one.over()
+            if how:
+                log.info("live voice: the one it talked with: %s", how)
         if self.audio is not None:
             self.audio.mute()
         self._warm_camera(False)  # the warm photo is dropped now

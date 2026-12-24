@@ -11,9 +11,12 @@
   ``tell`` ("By voice, the grown-up talking now is Ali (dad). Don't announce this; just know it."). The
   little one's voice is never a note.
 * "I'm Ali" (``littlebot.voices.naming``): their voiceprint is learned from that turn when it is one clear
-  voice (or from their next turn, when "I'm Ali" alone was too short); a name that isn't on Who's who: the
-  voice is told it can be added on the dashboard. When very sure who is talking, the voiceprint improves
-  (``VoiceRecognition.improve``).
+  voice (or from their next turn, when "I'm Ali" alone was too short). When very sure who is talking, the
+  voiceprint improves (``VoiceRecognition.improve``).
+* Somebody LittleBot has never heard before: the voice is told to ask for their name once it has answered them
+  (``ASK``), and when they say it, they go on Who's who, voice and all (littlebot/assistant/meeting.py). With that
+  switched off (``assistant.ask_names``), a name that isn't on Who's who can be added on the dashboard, and the
+  voice is told so.
 * "Do you know who I am?": ``answer_now(faces)`` puts the face and the voice evidence together, and says
   honestly when they disagree.
 
@@ -67,6 +70,17 @@ UNKNOWN_NAME = ("Nobody called {name} is on LittleBot's Who's who list yet, so L
                 "fits, say briefly that a grown-up can add them under Who's who on the Profile page of the dashboard.")
 
 
+ASK = ("You have never heard this person's voice before. When you have answered what they said, ask for their name in one "
+       "short, friendly question, and say why: you would like to remember their voice for next time. When they tell you, "
+       "delegate \"their name is: <name>\" to the client at once and wait for what it says. If they'd rather not say, tell "
+       "them that's fine. Ask only once.")
+MET = "They told you their name, and LittleBot knows their voice from now on. Say it like this, in your own words: \"{say}\""
+NOT_MET = "They'd rather not say their name. Say it like this, in your own words: \"{say}\" Don't ask again."
+NAME_IS = re.compile(r"\s*(?:their|the person's|his|her) (?:right |correct )?name is\s*:?\s*[\"“]?(?P<name>[^\n\"”.!?]{1,60})",
+                     re.IGNORECASE)
+WHOSE_WAIT_S = 1.0  # for the voiceprints of what they have just said
+
+
 def _hidden(text: str, hide: str | None) -> str:
     return re.sub(rf"\b{re.escape(hide)}\b", "the little one", text, flags=re.IGNORECASE) if hide else text
 
@@ -92,8 +106,12 @@ class CallVoices:
     ``publish(data)``: a ``Topics.VOICE_SPEAKER`` event; ``spawn(coro)``: a task of the call's own."""
 
     def __init__(self, voices: Any, *, tell: Callable[[str], bool], publish: Callable[[dict[str, Any]], None],
-                 spawn: Callable[[Any], Any], hide: str | None = None, now: Callable[[], float] = time.monotonic) -> None:
+                 spawn: Callable[[Any], Any], hide: str | None = None, now: Callable[[], float] = time.monotonic,
+                 one: Any = None, meeting: Any = None) -> None:
+        """``one``: whose conversation it is (littlebot/assistant/one_to_one.py); ``meeting``: somebody new is asked for
+        their name (littlebot/assistant/meeting.py). None: everybody is heard; nobody is asked."""
         self.voices = voices
+        self.one, self.meeting = one, meeting
         self.tell = tell
         self.publish = publish
         self.spawn = spawn
@@ -251,12 +269,71 @@ class CallVoices:
             self._pending = [p for p in self._pending if p[2] is None]  # only the newest speaker matters
             self._queue(SPEAKER_NOTE.format(who=self._label(m)), m.person_id)
         log.debug("live voice: turn %d by voice: %s (%.1f s of speech)", turn, heard.reason, heard.speech_s)
+        if await self._somebody_new(text, claim):
+            return
         if claim is not None:
             self._claimed(claim, heard, now)
         elif self._claim is not None:
             self._claim_follow_up(heard, now)
         elif m is not None:
             self.voices.improve(heard)
+
+    # ------------------------------------------------------------ somebody new (littlebot/assistant/meeting.py)
+    async def _somebody_new(self, text: str, claim: naming.Claim | None) -> bool:
+        """Nobody LittleBot knows is talking: the voice is told to ask who they are; or this turn says it, or that they'd
+        rather not (True: there is nothing more to it)."""
+        meeting, one = self.meeting, self.one
+        if meeting is None or one is None or not self.active:
+            return False
+        heard, voice = await one.whose(WHOSE_WAIT_S), one.partner.voice
+        if meeting.waiting:
+            if meeting.declines(text):
+                log.info("live voice: they'd rather not say their name: it won't be asked again")
+                self._queue(NOT_MET.format(say=meeting.said_no(voice)), None)
+                return True
+            name = meeting.name_in(text)
+            if name:
+                self._queue(MET.format(say=self._meet(name)), None)
+            return bool(name)
+        if claim is not None and claim.person is None:
+            meeting.told = claim.name
+        if meeting.told and meeting.is_new(heard, voice):
+            self._queue(MET.format(say=self._meet(meeting.told)), None)
+            return True
+        if meeting.question(heard, voice):
+            log.info("live voice: a voice it has never heard before (%.1f s of it): the voice asks for their name",
+                     voice.seconds)
+            self._queue(ASK, None)
+            meeting.was_asked(voice)
+        return claim is not None and claim.person is None
+
+    def _meet(self, name: str) -> str:
+        """The person talking is called ``name``. -> what to say."""
+        said = self.meeting.meet(self.voices, self.one.partner.voice, name, turn=self.turns)
+        self.one.met()
+        person = self.meeting.person
+        if person is not None:
+            self.told_id = int(person["id"])
+            self._pending = [p for p in self._pending if p[2] is None]
+        return _hidden(said, self.hide)
+
+    async def told_name(self, words: str) -> str | None:
+        """The voice hands over a name ("their name is: Tom"): what to answer it; None: that isn't one."""
+        m = NAME_IS.match(words)
+        if m is None or self.meeting is None or self.one is None or not self.active:
+            return None
+        name = " ".join(m.group("name").split()[:3])
+        await self.one.whose(WHOSE_WAIT_S)
+        if self.meeting.person is not None and str(self.meeting.person["name"]).lower() == name.lower():
+            return "Done already: LittleBot knows them now."  # (their own words said it as well)
+        return MET.format(say=self._meet(name))
+
+    def somebody_else(self) -> None:
+        """Somebody else has the conversation from now on."""
+        self.latest, self.told_id, self._claim = None, None, None
+        self._pending = [p for p in self._pending if p[2] is None]
+        if self.meeting is not None:
+            self.meeting.begin()
 
     @staticmethod
     def _sure(m: VoiceMatch | None) -> bool:

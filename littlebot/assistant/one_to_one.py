@@ -279,7 +279,7 @@ class OneToOne:
     def hear(self, y: np.ndarray, talking: bool | None) -> tuple[np.ndarray, bool | None]:
         """A piece of the microphone was read: ``y`` (16 kHz float32) is what of it is meant for speech-to-text, ``talking``
         whether somebody talks there (None: how loud it is has to tell). -> what speech-to-text gets now (nothing as long as
-        it isn't clear whose words they are, and then all of them at once), and whether they are talking."""
+        it isn't clear whose words they are, and then all of them at once), and whether they say something in it."""
         if self._everybody or not self.hears_one and self._voices() is None:  # nothing to tell anybody apart by
             return y, talking
         piece = getattr(self.audio, "piece", None)
@@ -290,8 +290,7 @@ class OneToOne:
             them, others = (piece.them, piece.others) if self.hears_one else (float(piece.talking), None)
             self._step(room, them, others, y if piece.sent else None)
             self._expect()
-        out, now = self.partner.take(), self.partner.now
-        return out, now.theirs is not False if now is not None else bool(talking and not self.hears_one)
+        return self.partner.take()
 
     def _steps(self, x: np.ndarray, talking: bool | None) -> None:
         n = len(x) // STEP * STEP
@@ -315,9 +314,9 @@ class OneToOne:
             self.audio.expect(likely)
 
     @property
-    def deciding(self) -> bool:
-        """Somebody is talking, and it isn't clear yet whether it is them."""
-        return self.following and self.partner.deciding
+    def undecided_s(self) -> float:
+        """Somebody began to talk so long ago, and it isn't clear yet whether it is them (0: nobody did)."""
+        return self.partner.undecided_s if self.following else 0.0
 
     # ------------------------------------------------------------ voiceprints
     def _check(self, coro: Coroutine[Any, Any, Any]) -> None:
@@ -343,14 +342,13 @@ class OneToOne:
                 self._tell_ears(part)
 
     def _tell_ears(self, part: Part) -> None:
-        """What the ears got wrong about whoever is talking now."""
-        partner, piece = self.partner, getattr(self.audio, "piece", None)
-        if piece is None or partner.now is None or part.voiceprint is None and part.sign is None:
+        """What the ears got wrong about whoever is talking, by the voiceprint of what they have just said."""
+        piece = getattr(self.audio, "piece", None)
+        if piece is None or part.sign is None or not self.partner.talks_on(part):
             return
-        odds = partner.now.odds
-        if odds >= TELL_EARS and piece.left_out:
+        if part.odds >= TELL_EARS and piece.left_out:
             self.audio.told(True)
-        elif odds <= -TELL_EARS and not piece.left_out:
+        elif part.odds <= -TELL_EARS and not piece.left_out:
             self.audio.told(False)
 
     def _learned(self, part: Part) -> None:
@@ -422,4 +420,13 @@ class OneToOne:
         self._tell()
 
 
-__all__ = ["OneToOne"]
+def wake_phrase(carry: Any) -> np.ndarray | None:
+    """"Hey LittleBot" as they said it (16 kHz float32), from what the wake word hands over (``audio.carry.SpeechCarry``);
+    None: nobody said it."""
+    moment = getattr(carry, "moment", None)
+    if not callable(moment):
+        return None
+    return dsp.resample(np.asarray(moment(), dtype=np.float32), int(getattr(carry, "sample_rate", RATE) or RATE), RATE)
+
+
+__all__ = ["OneToOne", "wake_phrase"]

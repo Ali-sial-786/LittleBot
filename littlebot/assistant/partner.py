@@ -54,12 +54,14 @@ VOICE, OTHERS, EVEN = 0.65, -1.0, 0.45  # how well its voiceprint fits them, and
 NEW = 0.4  # somebody else is nobody LittleBot knows
 EARS_ALONE, EVEN_ALONE = 0.55, 0.3  # without a voiceprint
 FOLLOWS, FOLLOWS_S = 0.5, 0.6  # whoever talked a moment ago talks on: so likely, and less the longer the pause
-AT_ONCE, AT_ONCE_S = 0.95, 2.5  # ... and whoever has just said "Hey LittleBot"
+JOINED, LEFT = 0.0, 0.0  # ... if somebody else joins in, or one of two stops: so much of that
+AT_ONCE, AT_ONCE_S = 0.8, 2.5  # ... and whoever has just said "Hey LittleBot"
 COMPANY, COMPANY_LEAST, COMPANY_MOST = 0.25, 0.1, 0.98  # somebody else is around: at the beginning, at least, at most
 OTHERS_TALK = 0.5  # ... and then so much of the talking is theirs
 SURE = 2.5  # odds from which on it is handed over while it is being said
 SURELY_NOT = -4.0  # ... and from which on it needn't be kept
 IN_DOUBT = -1.0  # all is known of it: from here on it is theirs
+DOUBT_S = 4.0  # as long as somebody talks on, it stays open for so long at most whose words those were
 MUFFLED = 0.0  # below this the ears took it for somebody else's, and have left hardly anything of it: all of it, then
 LEARN, LEARN_LEAST_S = 3.0, 0.8  # odds from which on a part tells more about their voice ...
 LEARN_EARS, LEARN_VOICE = 1.0, 1.0  # ... if the ears and the voiceprint agree about it
@@ -91,6 +93,7 @@ class Part:
         self.usual = usual  # how likely it was them before a word of it was heard ...
         self.before, self.follows = before, follows  # ... and how much the part before it says about that
         self.talk = self.quiet = 0  # steps of talking; steps since the last of them
+        self.alone = 0  # steps of one voice alone
         self.lead = 0.0  # the ears' odds, added up
         self.over = False
         self.asked = 0  # the last voiceprint was asked for after so many steps of talking
@@ -98,8 +101,9 @@ class Part:
         self.voiceprint: np.ndarray | None = None
         self.seconds = 0.0  # of talking behind it
         self.sign: float | None = None  # what the ears and the voiceprint say together (odds)
+        self.after = 0.0  # ... and what was said after it (odds)
         self.theirs: bool | None = None  # what became of it: speech-to-text has it, or silence; None: kept back
-        self.final: float | None = None  # its odds, once nothing more will be known
+        self.final: tuple[float, float] | None = None  # so_far and odds, once nothing more will be known
 
     @property
     def talk_s(self) -> float:
@@ -117,19 +121,33 @@ class Part:
         return EARS_ALONE * self.mean_lead + EVEN_ALONE
 
     @property
-    def odds(self) -> float:
-        """That it is them, all things considered."""
+    def so_far(self) -> float:
+        """The odds that it is them, by everything up to its end."""
         if self.final is not None:
-            return self.final
+            return self.final[0]
         p = self.usual
         if self.before is not None:
-            p += (chance(self.before.odds) - p) * self.follows
+            stays, comes = self._goes_on()
+            p = comes + (stays - comes) * chance(self.before.so_far)
         return _logit(p) + self.evidence
+
+    def _goes_on(self) -> tuple[float, float]:
+        """How likely it was them before a word of it was heard: if the part before it was them, and if it wasn't. (Two
+        voices at once: one more has joined in, which says little about whose the first one was.)"""
+        p, follows, mixed = self.usual, self.follows, self.mixed
+        joined = mixed and self.before is not None and not self.before.mixed
+        left = not mixed and self.before is not None and self.before.mixed
+        return p + (1.0 - p) * follows * (LEFT if left else 1.0), p * (1.0 - follows * (JOINED if joined else 1.0))
+
+    @property
+    def odds(self) -> float:
+        """That it is them, all things considered."""
+        return self.final[1] if self.final is not None else self.so_far + self.after
 
     @property
     def mixed(self) -> bool:
         """The ears heard two voices at once in most of it."""
-        return sum(s.alone for s in self.steps if s.lead is not None) * STEP_S < LEAST_S
+        return self.alone * STEP_S < min(LEAST_S, 0.6 * self.talk_s)
 
     def sound(self) -> np.ndarray:
         """What it takes for a voiceprint: where one voice talked, and nobody else as well, if there is enough of that (16
@@ -139,9 +157,9 @@ class Part:
         return np.concatenate(talk) if talk else np.zeros(0, dtype=np.float32)
 
     def looks_back(self) -> float:
-        """How much more likely it makes it that the part before it was them (odds)."""
-        stays, comes = self.usual + (1.0 - self.usual) * self.follows, self.usual * (1.0 - self.follows)
-        e = math.exp(max(-20.0, min(20.0, self.evidence)))
+        """How much more likely it, and what came after it, make it that the part before it was them (odds)."""
+        stays, comes = self._goes_on()
+        e = math.exp(max(-20.0, min(20.0, self.evidence + self.after)))
         return math.log((stays * e + 1.0 - stays) / (comes * e + 1.0 - comes))
 
     def add(self, step: Step) -> None:
@@ -151,13 +169,14 @@ class Part:
             self.quiet += 1
         else:
             self.talk, self.quiet, self.lead = self.talk + 1, 0, self.lead + step.lead
+            self.alone += step.alone
             if self.theirs is False:  # it goes on after all: whose it is has to be seen again
                 self.theirs = None
 
     def give_back(self, n: int) -> list[Step]:
         """The last ``n`` steps weren't part of it after all."""
         steps, self.steps = self.steps, []
-        self.talk = self.quiet = 0
+        self.talk = self.quiet = self.alone = 0
         self.lead = 0.0
         for step in steps[:-n]:
             self.add(step)
@@ -213,9 +232,14 @@ class Partner:
         return _logit(1.0 - self.company * OTHERS_TALK)
 
     @property
-    def deciding(self) -> bool:
-        """Something is kept back: it isn't clear yet whose it is."""
-        return self._next <= self._number
+    def undecided_s(self) -> float:
+        """How long ago the first of what is kept back was heard, because it isn't clear yet whose it is (0: nothing is)."""
+        return (self._number - self._next + 1) * STEP_S
+
+    def talks_on(self, part: Part) -> bool:
+        """Whoever said that is still talking, as far as the ears can tell."""
+        now = self.now or (self._last[0] if self._last is not None else None)
+        return now is not None and not now.quiet and (now is part or now.before is part and now.follows > 0)
 
     # ------------------------------------------------------------ every 20 ms
     def hear(self, room: np.ndarray, them: float, others: float | None, voice: np.ndarray | None = None) -> Part | None:
@@ -342,24 +366,26 @@ class Partner:
         return math.log(them), math.log(NEW + (1.0 - NEW) * like)
 
     def _settle(self) -> None:
-        """Decide what can be decided."""
+        """Decide what can be decided. As long as somebody talks on, what isn't clear can wait: more of it will tell."""
+        after = 0.0
+        for part in reversed(self._open):
+            part.after = after
+            after = part.looks_back()
+        now = self.now
+        pause = now is None or now.quiet * STEP_S >= ASK_PAUSE_S
+        known = pause and not any(p.waits or p.talk_s >= LEAST_S and p.talk != p.asked for p in self._open)
         for part in list(self._open):
             odds = part.odds
-            wanted = part.talk_s >= LEAST_S and part.talk != part.asked
-            known = not part.waits and not wanted and (part.over or part.quiet * STEP_S >= ASK_PAUSE_S)
-            if part.theirs is not True and (odds >= SURE or known and odds >= IN_DOUBT):
+            enough = known or (self._number - part.first) * STEP_S >= DOUBT_S and part.over and not part.waits
+            if part.theirs is not True and (odds >= SURE or enough and odds >= IN_DOUBT):
                 self._hand_over(part)
-            elif part.theirs is None and (odds <= SURELY_NOT or known):
+            elif part.theirs is None and (odds <= SURELY_NOT or enough):
                 part.theirs = False
-            if part.over and known and part is self._open[0]:
-                self._close(part)
+        while self._open and self._open[0].over and not self._open[0].waits and (
+                known and now is None or (self._number - self._open[0].first) * STEP_S >= DOUBT_S):
+            self._close(self._open[0])
 
     def _hand_over(self, part: Part) -> None:
-        before = part.before
-        if before is not None and before.theirs is False and before.final is not None:
-            before.final += part.looks_back()  # whoever is talking now was most likely talking just before as well
-            if before.final >= IN_DOUBT:
-                self._hand_over(before)
         if self._given < part.first:  # (there may have been silence in its place)
             self._next = min(self._next, part.first)
         part.theirs = True
@@ -369,7 +395,7 @@ class Partner:
         """Nothing more will be known of it. Was somebody else around? And what does it say about the voices?"""
         self._open.remove(part)
         sign = part.evidence
-        part.final, part.before = part.odds, None
+        part.final, part.before = (part.so_far, part.odds), None
         if part.theirs:
             self.theirs_s += part.talk_s
         else:
@@ -380,7 +406,7 @@ class Partner:
         v, part.voiceprint = part.voiceprint, None
         if v is None or part.seconds < LEARN_LEAST_S:
             return
-        if part.final >= LEARN and part.mean_lead >= LEARN_EARS and (self.voice.odds(v, part.seconds) or 0) >= LEARN_VOICE:
+        if part.odds >= LEARN and part.mean_lead >= LEARN_EARS and (self.voice.odds(v, part.seconds) or 0) >= LEARN_VOICE:
             self._learn(v, part.seconds)
             if self.on_learned is not None:
                 self.on_learned(part)
@@ -392,9 +418,11 @@ class Partner:
                 self._hand_over(part)
 
     # ------------------------------------------------------------ what speech-to-text gets
-    def take(self) -> np.ndarray:
-        """All that was decided since the last time (16 kHz float32): their words, and silence for everything else."""
+    def take(self) -> tuple[np.ndarray, bool]:
+        """All that was decided since the last time (16 kHz float32): their words, and silence for everything else. ->
+        (that, whether there are any words of theirs in it)."""
         out: list[np.ndarray] = []
+        given = self._given
         first = self._number - len(self._steps) + 1
         self._next = max(self._next, first)
         while self._next <= self._number:
@@ -406,10 +434,10 @@ class Partner:
                 out.append(_SILENCE)
             else:
                 out.append(step.room if part is not None and part.mean_lead < MUFFLED else step.voice)
-                if part is not None:
+                if step.lead is not None:
                     self._given = self._next
             self._next += 1
-        return np.concatenate(out) if out else _SILENCE[:0]
+        return np.concatenate(out) if out else _SILENCE[:0], self._given > given
 
     # ------------------------------------------------------------ turns
     def turn_ended(self) -> list[Part]:

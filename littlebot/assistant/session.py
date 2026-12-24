@@ -49,8 +49,8 @@ from littlebot.assistant.agent import QUIET_TOOLS, card_clearer
 from littlebot.assistant.floor import Floor
 from littlebot.assistant.floor import profile as voice_profile
 from littlebot.assistant.meeting import TOOL as REMEMBER_PERSON
-from littlebot.assistant.meeting import AGAIN, JUST_NICE, RENAMED, Meeting, Strangers
-from littlebot.assistant.one_to_one import OneToOne
+from littlebot.assistant.meeting import Meeting, Strangers
+from littlebot.assistant.one_to_one import OneToOne, wake_phrase
 from littlebot.assistant.stt.endpoint import pause_needed_ms
 from littlebot.assistant.sentences import Sentence
 from littlebot.assistant.speech import STT_RATE, STTEvent
@@ -76,6 +76,7 @@ HEARD_KEEP_S = 12.0  # the microphone kept (in memory only) to recognise whose v
 IDENTIFY_TIMEOUT_S = 3.0
 IDENTIFY_WAIT_S = 2.5  # something meant for one person waits this long for the voice check of the turn just heard
 ASK_WAIT_S = 0.5  # "What's your name?" so long after the answer was written (it is still being said then)
+NOTICED_S = 1.0  # they talk: speech-to-text notices within this
 NOT_US = 0.7  # (assistant.listen_to: family) so likely nobody LittleBot knows: it gets no answer
 FAMILY_TURN_WAIT_S = 0.25  # an answer waits this long at most for "is this one of the family's voices?"
 CUE_ECHO_S = 0.6  # after the "listening" sound: its echo, and the speaker's own delay
@@ -256,7 +257,8 @@ class VoiceSession:
         self._toolbox: Any = None
         self._hearing_since: float | None = None
         self._words_at: float | None = None  # the latest partial with words in the turn being heard
-        self._voice_at: float | None = None  # the microphone last heard more than a quiet room (for the log)
+        self._voice_at: float | None = None  # the microphone last heard more than a quiet room, or their voice
+        self._turn_ended_at = 0.0
         self._eager_at: float | None = None  # speech-to-text last said they were probably done (for the log)
         self._loud_at: float | None = None  # the microphone last heard surely someone talking (LOUD_RMS)
         self._said: collections.deque[tuple[float, str]] = collections.deque(maxlen=12)  # its own recent sentences
@@ -645,7 +647,17 @@ class VoiceSession:
 
     def _busy(self) -> bool:
         return (self._answer is not None and not self._answer.done()) or self._hearing_since is not None or \
-            bool(self._unsaid) or self._saying or (self.one is not None and self.one.deciding)
+            bool(self._unsaid) or self._saying
+
+    def _begins_to_talk(self, now: float) -> bool:
+        """The one it is talking with has just begun to say something, and speech-to-text hasn't noticed yet; or somebody
+        began before it was time to end, and it isn't clear yet whether it is them. (Whoever talks on and on, the
+        television, doesn't keep the conversation open.)"""
+        one = self.one
+        if one is None or not one.following:
+            return False
+        return one.undecided_s > now - self._deadline or \
+            (self._voice_at is not None and now - self._voice_at < NOTICED_S and self._voice_at > self._turn_ended_at)
 
     def _check_time(self) -> None:
         now = self._now()
@@ -673,7 +685,7 @@ class VoiceSession:
         if self._busy() or getattr(self.audio, "speaking", False) or getattr(self.audio, "interrupted", False):
             self._deadline = max(self._deadline, now + 0.5)
             return
-        if now >= self._deadline:
+        if now >= self._deadline and not self._begins_to_talk(now):
             self.end("no follow-up" if self.heard_user else "no words after the wake word")
 
     async def _on_event(self, event: STTEvent) -> None:
@@ -722,6 +734,7 @@ class VoiceSession:
                 self._set_phase("hearing")
         elif event.kind == "end_of_turn":
             self._unsure = event.unsure
+            self._turn_ended_at = self._now()
             began = self._hearing_since
             spoke_ms = int((self._now() - began) * 1000) if began is not None else 0
             self._hearing_since = self._words_at = None
@@ -836,14 +849,7 @@ class VoiceSession:
         one = self.one
         if one is None:
             return
-        moment = None
-        phrase = getattr(self.carry, "moment", None)
-        if callable(phrase):
-            from littlebot.audio import dsp  # noqa: PLC0415
-
-            rate = int(getattr(self.carry, "sample_rate", STT_RATE) or STT_RATE)
-            moment = dsp.resample(np.asarray(phrase(), dtype=np.float32), rate, STT_RATE)
-        one.begin(moment)
+        one.begin(wake_phrase(self.carry))
         one.attach(self.audio)
 
     def _voice_told(self, heard: Any) -> None:
@@ -1388,29 +1394,15 @@ class VoiceSession:
 
     async def _meet(self, name: str, *, role: str = "", child: bool = False) -> str:
         """The person talking is called ``name``: they go on Who's who, and their voice with it. -> what to say."""
-        meeting, one, voices = self.meeting, self.one, self._voices()
+        meeting, one = self.meeting, self.one
         assert meeting is not None and one is not None
         await one.whose(IDENTIFY_TIMEOUT_S)  # (with what they have just said)
-        voice, before = one.partner.voice, meeting.person
-        if before is not None:
-            try:
-                person = voices.store.people.update_person(int(before["id"]), name=name)
-            except (AttributeError, KeyError, ValueError):
-                return AGAIN
-            meeting.person = person
-            self._tracker().said(int(person["id"]), str(person["name"]), str(person.get("role") or ""))
-            return RENAMED.format(name=person["name"])
-        if voices is None or voice.voiceprint is None:
-            meeting.waiting = False
-            return JUST_NICE.format(name=name)
-        result = voices.meet(name, voice.voiceprint, voice.seconds, role=role, child=child)
-        person = result.get("person")
+        said = meeting.meet(self._voices(), one.partner.voice, name, role=role, child=child, turn=self.turns)
         one.met()
-        if result.get("ok") and person:
+        person = meeting.person
+        if person is not None:
             self._tracker().said(int(person["id"]), str(person["name"]), str(person.get("role") or ""))
-        else:
-            log.info("assistant: they told their name; not remembered (%s)", result.get("reason"))
-        return meeting.met(name, result, self.turns)
+        return said
 
     async def _remember_person(self, args: dict[str, Any]) -> str:
         """remember_person: the brain understood who they are."""

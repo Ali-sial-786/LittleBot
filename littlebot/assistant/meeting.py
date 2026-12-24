@@ -169,6 +169,24 @@ class Meeting:
         return ""
 
     # ------------------------------------------------------------ and what comes of it
+    def meet(self, voices: Any, voice: Sketch, name: str, *, role: str = "", child: bool = False, turn: int = 0) -> str:
+        """The person talking is called ``name``: they go on Who's who, and their ``voice`` with it (``voices``: the voice
+        recognition, None while it is off); or the name they gave a moment ago is put right. -> what to say."""
+        before = self.person
+        if before is not None:
+            try:
+                self.person = voices.store.people.update_person(int(before["id"]), name=name)
+            except (AttributeError, KeyError, ValueError):
+                return AGAIN
+            return RENAMED.format(name=self.person["name"])
+        if voices is None or voice.voiceprint is None:
+            self.waiting = False
+            return JUST_NICE.format(name=name)
+        result = voices.meet(name, voice.voiceprint, voice.seconds, role=role, child=child)
+        if not result.get("ok"):
+            log.info("they told their name; not remembered (%s)", result.get("reason"))
+        return self.met(name, result, turn)
+
     def met(self, name: str, result: dict[str, Any], turn: int = 0) -> str:
         """What to say about the name they gave: ``result`` as from ``voices.service.meet``."""
         reason, person = str(result.get("reason") or ""), result.get("person")

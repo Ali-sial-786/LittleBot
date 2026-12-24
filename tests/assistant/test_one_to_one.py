@@ -1,0 +1,208 @@
+"""Several people in the room, whole conversations: LittleBot listens to whoever started it (littlebot/assistant/one_to_one.py
+and partner.py). ``talkers.Room`` says who talks."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+from talkers import Room, begin, until_over  # tests/assistant is on the path, as for test_lipsync
+from test_session import Scripted, _wait
+
+SAM, KIM, TV = 0, 1, 2
+
+
+async def _talk(svc: Any, room: Room, who: int | None = SAM) -> None:
+    """The conversation, begun by ``who``, until everything was said and answered."""
+    await svc.start()
+    await begin(svc, room, who)
+    await until_over(svc, room)
+
+
+async def test_only_the_one_who_started_it_is_answered() -> None:
+    room, brain = Room(), Scripted(["Sunny."], ["Rain."])
+    svc, _tts = room.robot(brain)
+    room.says(SAM, "what is the weather today", then=1.5)
+    room.says(KIM, "did you feed the cat this morning", then=1.5)
+    room.says(SAM, "and what about tomorrow", then=1.0)
+    await _talk(svc, room)
+    assert brain.questions == ["what is the weather today", "and what about tomorrow"]
+    assert room.heard == brain.questions  # speech-to-text never got a word of the cat
+    assert room.audio.followed[0] == (SAM, False) and room.audio.leave_out is False
+
+
+async def test_their_turn_ends_when_they_stop_though_somebody_talks_on() -> None:
+    room, brain = Room(), Scripted(["Sunny."])
+    svc, _tts = room.robot(brain)
+    room.says(SAM, "what is the weather today")
+    room.says(TV, "and now the news from around the world with all that happened since this morning", then=1.0)
+    await _talk(svc, room)
+    assert brain.questions == ["what is the weather today"]
+
+
+async def test_they_are_understood_while_somebody_else_talks() -> None:
+    room, brain = Room(), Scripted(["Sunny."])
+    svc, _tts = room.robot(brain)
+    room.says(TV, "and now the news from around the world")
+    room.both((SAM, "what is the weather today"), (TV, "in the north it was cold all night long and windy"), then=1.0)
+    await _talk(svc, room)
+    assert len(brain.questions) == 1 and "what is the weather today" in brain.questions[0]
+    assert "the news" not in brain.questions[0]
+
+
+async def test_when_the_ears_dont_recognise_them_their_voiceprint_does() -> None:
+    """... and the ears are told, so that they can talk over LittleBot's voice."""
+    room, brain = Room(), Scripted(["Sunny."], ["Rain."])
+    svc, _tts = room.robot(brain)
+    room.says(SAM, "what is the weather today", then=1.5)
+    room.says(SAM, "and what about tomorrow or the day after", ears="others", then=1.0)
+    await _talk(svc, room)
+    assert brain.questions == ["what is the weather today", "and what about tomorrow or the day after"]
+    assert room.audio.told_ears and all(room.audio.told_ears)
+
+
+@pytest.mark.parametrize("ears", ["them", "?"])
+async def test_when_the_ears_take_somebody_else_for_them_a_voiceprint_tells(ears: str) -> None:
+    """(Kim is on Who's who.)"""
+    room, brain = Room(), Scripted(["Sunny."], ["Rain."])
+    svc, _tts = room.robot(brain)
+    room.knows(svc, KIM, "Kim")
+    room.says(SAM, "what is the weather today", then=1.5)
+    room.says(KIM, "did you feed the cat this morning or not", ears=ears, then=1.5)
+    room.says(SAM, "and what about tomorrow or the day after", then=1.0)
+    await _talk(svc, room)
+    assert brain.questions == ["what is the weather today", "and what about tomorrow or the day after"]
+    if ears == "them":
+        assert room.audio.told_ears and not any(room.audio.told_ears)
+
+
+async def test_without_voice_recognition_the_ears_tell() -> None:
+    room, brain = Room(), Scripted(["Sunny."], ["Rain."])
+    svc, _tts = room.robot(brain, voices=False)
+    room.says(SAM, "what is the weather today", then=1.5)
+    room.says(KIM, "did you feed the cat this morning", then=1.5)
+    room.says(SAM, "and what about tomorrow", then=1.0)
+    await _talk(svc, room)
+    assert brain.questions == ["what is the weather today", "and what about tomorrow"]
+    assert svc.ctx.voices._engine.calls == 0  # noqa: SLF001 - no voiceprint of anybody
+
+
+async def test_listening_to_anyone_is_a_setting() -> None:
+    room, brain = Room(), Scripted(["Sunny."], ["Yes."])
+    svc, _tts = room.robot(brain, listen_to="anyone", first_speaker=False)
+    room.says(SAM, "what is the weather today", then=1.5)
+    room.says(KIM, "did you feed the cat this morning", then=1.0)
+    await _talk(svc, room)
+    assert brain.questions == ["what is the weather today", "did you feed the cat this morning"]
+    assert room.audio.followed == []
+
+
+async def test_somebody_elses_hey_littlebot_makes_it_theirs() -> None:
+    room, brain = Room(), Scripted(["Sunny."], ["A tiger."], ["Stripes."])
+    svc, _tts = room.robot(brain)
+    await svc.start()
+    room.says(SAM, "what is the weather today", then=1.0)
+    await begin(svc, room, SAM)
+    await _wait(lambda: room.over and len(svc.history) == 1, timeout=10)
+    room.audio.named(KIM)
+    room.says(KIM, "what is a big cat with stripes", then=1.2)
+    room.says(SAM, "no I was talking to it", then=1.2)
+    room.says(KIM, "how do they get them", then=1.0)
+    await until_over(svc, room)
+    assert brain.questions == ["what is the weather today", "what is a big cat with stripes", "how do they get them"]
+    assert "somebody else has taken over the conversation" in brain.asked[1]
+    assert "taken over" not in brain.asked[2]
+
+
+async def test_their_own_hey_littlebot_changes_nothing() -> None:
+    """... also when the ears take them for somebody else: the voiceprint says that it is them."""
+    room, brain = Room(), Scripted(["Sunny."], ["Rain."])
+    svc, _tts = room.robot(brain)
+    await svc.start()
+    room.says(SAM, "what is the weather today", then=1.0)
+    await begin(svc, room, SAM)
+    await _wait(lambda: room.over and len(svc.history) == 1, timeout=10)
+    room.audio.whom = KIM
+    room.audio.named(SAM)
+    room.says(SAM, "and what about tomorrow", then=1.0)
+    await until_over(svc, room)
+    assert brain.questions == ["what is the weather today", "and what about tomorrow"]
+    assert "taken over" not in brain.asked[1]
+
+
+async def test_started_with_a_button_whoever_talks_first_has_it() -> None:
+    room, brain = Room(), Scripted(["Sunny."], ["Rain."])
+    svc, _tts = room.robot(brain)
+    room.says(KIM, "what is the weather today", then=1.5)
+    room.says(SAM, "did you feed the cat this morning", then=1.5)
+    room.says(KIM, "and what about tomorrow", then=1.0)
+    await _talk(svc, room, None)
+    assert brain.questions == ["what is the weather today", "and what about tomorrow"]
+    assert room.audio.followed[0] == (KIM, False)
+
+
+async def test_somebody_is_handed_the_conversation() -> None:
+    room = Room()
+    brain = Scripted([("talking_with", '{"name": "Kim", "next": true}'), "Hi Kim!"], ["Seven."])
+    svc, _tts = room.robot(brain)
+    room.says(SAM, "Kim wants to talk to you", then=1.5)
+    room.says(KIM, "how many days has a week", then=1.0)
+    await _talk(svc, room)
+    assert brain.questions == ["Kim wants to talk to you", "how many days has a week"]
+
+
+async def test_a_voice_game_is_for_everybody(monkeypatch: Any) -> None:
+    room, brain = Room(), Scripted(["Sunny."], ["Right."])
+    svc, _tts = room.robot(brain)
+    await svc.start()
+    await begin(svc, room, SAM)
+    session = svc._session  # noqa: SLF001
+    playing = [True]
+    monkeypatch.setattr(session, "_game_waiting", lambda: playing[0])
+    await asyncio.sleep(0.3)
+    room.says(KIM, "I think it is a strawberry", then=1.0)
+    await _wait(lambda: room.over and len(svc.history) == 1, timeout=10)
+    assert brain.questions == ["I think it is a strawberry"] and room.audio.whom is None
+    playing[0] = False
+    await _wait(lambda: room.audio.whom == SAM)  # only the one who started it again
+    await svc.stop_session("test")
+
+
+async def test_somebody_else_talking_on_doesnt_keep_the_conversation_open() -> None:
+    room, brain = Room(), Scripted(["Sunny."])
+    svc, _tts = room.robot(brain, follow_up_seconds=0.6)
+    room.says(SAM, "what is the weather today", then=1.0)
+    await svc.start()
+    await begin(svc, room, SAM)
+    await _wait(lambda: len(svc.history) == 1, timeout=10)
+    for _ in range(40):
+        room.says(TV, "and now the news from around the world")
+    await _wait(lambda: not svc.status()["active"], timeout=5)
+    assert not room.over  # (they still talk)
+    assert brain.questions == ["what is the weather today"]
+
+
+async def test_what_was_said_in_one_breath_with_the_name_is_theirs() -> None:
+    """"Hey LittleBot, what's the weather" with somebody else talking: the carried sound is theirs alone too."""
+    import numpy as np
+    from littlebot.assistant.one_to_one import OneToOne
+    from littlebot.testing import speaker_tone
+
+    room = Room()
+    svc, _tts = room.robot(Scripted())
+    tasks: list[Any] = []
+
+    def spawn(coro: Any) -> Any:
+        tasks.append(asyncio.ensure_future(coro))
+        return tasks[-1]
+
+    one = OneToOne(voices=lambda: svc.ctx.voices, spawn=spawn)
+    phrase = speaker_tone(SAM, 0.8)
+    one.begin(phrase)
+    await asyncio.gather(*tasks)
+    known = one.partner.voice.seconds
+    said = np.concatenate([phrase, speaker_tone(SAM, 1.5)])
+    assert len(await one.said_at_once(said, 16000)) == len(said)  # (this call audio has no ears of its own)
+    await asyncio.gather(*tasks)
+    assert one.partner.voice.seconds > known + 1.0  # ... and there is more of their voice to go by now
