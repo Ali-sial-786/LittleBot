@@ -71,7 +71,7 @@ littlebot = "littlebot.app.main:main"
 include = ["littlebot*"]
 
 [tool.setuptools.package-data]
-littlebot = ["dashboard/static/**/*", "media/static/**/*", "audio/ears/*.npz"]
+littlebot = ["dashboard/static/**/*", "media/static/**/*", "audio/ears/*.npz", "voices/*.npz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -170,7 +170,7 @@ async def test_a_chat_with_a_child_who_says_their_name_is_remembered(monkeypatch
     await asyncio.sleep(0.9)
     assert svc.status()["active"]  # it asked a child something: it waits longer than follow_up_seconds
     await _wait(lambda: not svc.status()["active"], timeout=10)
-    await _wait(lambda: len(brain.asked) == 3 and not svc._bg)
+    await _wait(lambda: len(brain.asked) == 3 and len(mem.about("Sam")) == 2)
     diary = brain.asked[2]
     assert "Sam: We went to the zoo and I saw a tiger" in diary and "Robot: Hi Sam! How was your day?" in diary
     assert "- Sam goes to Maple daycare (today)" in diary
@@ -197,7 +197,7 @@ async def test_the_brain_can_say_who_is_talking_and_nothing_is_kept_when_switche
     await _wait(lambda: len(brain.asked) >= 2)
     assert "the person talking is Sam" in brain.asked[1] and "kept for you" not in brain.asked[1]
     await _wait(lambda: not svc.status()["active"], timeout=10)
-    await _wait(lambda: not svc._bg)
+    await _wait(lambda: not svc._bg - {svc._preloading})  # (which has nothing to do with it, and takes its time)
     assert len(brain.asked) == 2  # no request for memories
     assert people.last_talked(ctx, sam["id"]) is not None  # (when they last talked is still kept)
     await svc.stop()

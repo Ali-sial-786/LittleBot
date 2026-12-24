@@ -60,11 +60,12 @@ _AT_ONCE = RATE // 4  # samples of the voice per message, at most (0.25 s: well 
 _WAITING_MAX = 1 << 23  # bytes of voice waiting for a process that takes none (87 s of it): something is very wrong
 CALL, LISTENING = "call", "listening"
 # heard at, mic block at, speaker block at, voice heard at, mic level, turned down to, voice level, voice waiting (s),
-# samples of the voice taken, since the how-many-th drop, flags, mouths, samples to send
-_PIECE = struct.Struct("<ddddffffIBBBH")
+# how likely the one voice that counts was talking, and others; samples of the voice taken, since the how-many-th drop,
+# flags, mouths, samples to send
+_PIECE = struct.Struct("<ddddffffffIBBBH")
 _MOUTH = struct.Struct("<df8s")
 _WORDS = struct.Struct(f"<{len(KINDS)}f")
-_SENT, _VOICE_ON, _TALKING, _HAS_WORDS, _PLAYING = 1, 2, 4, 8, 16
+_SENT, _VOICE_ON, _TALKING, _HAS_WORDS, _PLAYING, _LEFT_OUT, _HELD_BACK = 1, 2, 4, 8, 16, 32, 64
 
 
 # ---------------------------------------------------------------------------------------------- messages
@@ -87,9 +88,9 @@ class Report:
 def pack_report(r: Report) -> bytes:
     p, mouths = r.piece, r.mouths
     flags = (_SENT * p.sent | _VOICE_ON * p.voice_on | _TALKING * p.talking | _HAS_WORDS * (p.words is not None)
-             | _PLAYING * r.playing)
-    head = _PIECE.pack(p.at, r.mic_at, r.speaker_at, r.voice_at, p.level, p.turned, r.level, r.waiting,
-                       r.taken & 0xFFFFFFFF, r.drops & 0xFF, flags, len(mouths), len(p.send))
+             | _PLAYING * r.playing | _LEFT_OUT * p.left_out | _HELD_BACK * p.held_back)
+    head = _PIECE.pack(p.at, r.mic_at, r.speaker_at, r.voice_at, p.level, p.turned, r.level, r.waiting, p.them,
+                       p.others, r.taken & 0xFFFFFFFF, r.drops & 0xFF, flags, len(mouths), len(p.send))
     lips = b"".join(_MOUTH.pack(at, lvl, shape.encode()[:8]) for at, lvl, shape in mouths)
     words = _WORDS.pack(*map(float, p.words)) if p.words is not None else b""
     send = p.send.astype("<i2").tobytes() if p.sent else b""  # silence is not worth copying
@@ -97,7 +98,7 @@ def pack_report(r: Report) -> bytes:
 
 
 def unpack_report(data: bytes, start: int = 0, room: int = HOPS * HOP) -> Report:
-    (at, mic_at, speaker_at, voice_at, mic, turned, level, waiting, taken, drops, flags, n,
+    (at, mic_at, speaker_at, voice_at, mic, turned, level, waiting, them, others, taken, drops, flags, n,
      count) = _PIECE.unpack_from(data, start)
     pos = start + _PIECE.size
     mouths = []
@@ -115,13 +116,23 @@ def unpack_report(data: bytes, start: int = 0, room: int = HOPS * HOP) -> Report
     send = np.frombuffer(data, dtype="<i2", count=count, offset=pos).astype(np.int16) if sent \
         else np.zeros(count, np.int16)
     piece = Piece(send=send, room=heard, at=at, sent=sent, voice_on=bool(flags & _VOICE_ON),
-                  talking=bool(flags & _TALKING), level=mic, words=words, turned=turned)
+                  talking=bool(flags & _TALKING), level=mic, words=words, turned=turned, them=them, others=others,
+                  left_out=bool(flags & _LEFT_OUT), held_back=bool(flags & _HELD_BACK))
     return Report(piece, mic_at, speaker_at, level=level, voice_at=voice_at, waiting=waiting,
                   playing=bool(flags & _PLAYING), taken=taken, drops=drops, mouths=mouths)
 
 
 def _order(do: str, **args: Any) -> bytes:
     return b"J" + json.dumps({"do": do, **args}).encode()
+
+
+def _whom(moment: np.ndarray | None, voiceprint: np.ndarray | None, more: bool) -> list[bytes]:
+    """The messages for :meth:`Duplex.follow`: the moment in parts, then the order itself."""
+    if moment is None:
+        return [_order("follow", voiceprint=None, more=False)]
+    numbers = None if voiceprint is None else [round(float(x), 5) for x in voiceprint]
+    return [*(b"M" + _pcm(moment[i:i + _AT_ONCE]) for i in range(0, len(moment), _AT_ONCE)),
+            _order("follow", voiceprint=numbers, more=more)]
 
 
 def _pcm(pcm: np.ndarray) -> bytes:
@@ -148,6 +159,8 @@ class Host:
         self._listening_names = ""
         self._pieces = {CALL: 0, LISTENING: 0}
         self._taken = self._drops = 0  # (Report)
+        self._moment: list[np.ndarray] = []  # of a voice, arriving in parts
+        self._whom: dict[str, Any] | None = None  # whom the next conversation is with (Duplex.follow)
 
     def handle(self, data: bytes) -> bool:
         """One message; False: the process should end."""
@@ -162,6 +175,9 @@ class Host:
         if kind == b"C":
             if d is not None:
                 d.chime(_floats(data[1:]))
+            return True
+        if kind == b"M":
+            self._moment.append(_floats(data[1:]))
             return True
         if kind != b"J":
             return True
@@ -180,6 +196,8 @@ class Host:
         elif do == "turn_up":
             if self._listening is not None:
                 self._listening.mic_gain = float(msg["mic_gain"])
+        elif do == "follow":
+            self._follow(**msg)
         elif do == "look":
             self._tell("looked", astray=self._listening is not None and self._devices.astray(**msg))
         elif d is None:
@@ -192,9 +210,18 @@ class Host:
             drops = int(msg.pop("drops", 0))
             getattr(d, do)(**msg)
             self._taken, self._drops = 0, drops  # (after it: _piece() reads them in the other order)
-        elif do in ("carry_on", "unmute", "stop_now", "judge", "understood"):
+        elif do in ("carry_on", "unmute", "stop_now", "judge", "understood", "told", "expect"):
             getattr(d, do)(**msg)
         return True
+
+    def _follow(self, voiceprint: list[float] | None, more: bool) -> None:
+        moment, self._moment = np.concatenate(self._moment) if self._moment else None, []
+        whom = {"moment": moment, "more": more,
+                "voiceprint": None if voiceprint is None else np.array(voiceprint, dtype=np.float32)}
+        if self._duplex is not None:
+            self._duplex.follow(**whom)
+        else:
+            self._whom = whom
 
     def _open(self, **asked: Any) -> None:
         """A conversation."""
@@ -213,8 +240,10 @@ class Host:
                 self._devices.forget()
                 labels, d = self._open_call(**asked)
         except Exception as e:  # noqa: BLE001 - told to LittleBot, which decides
+            self._whom = None
             self._failed(e)
             return
+        self._whom = None
         self._opened(labels, d.mic_rate, d.out_rate, d.latencies)
 
     def _open_call(self, mic: Any, speaker: Any, settings: dict[str, Any], delay: int | None, drift: float,
@@ -237,6 +266,8 @@ class Host:
         self._duplex = self._kept = d
         self._names = found
         try:
+            if self._whom is not None:
+                d.follow(**self._whom)
             d.open(mic_dev, speaker_dev)
         except Exception:
             self._duplex = None
@@ -443,6 +474,7 @@ class DuplexProcess:
         self._outgoing: collections.deque[tuple[str, bytes]] = collections.deque()  # ("voice", "chime" or "word", it)
         self._out_lock = threading.RLock()
         self._reported, self._reported_at = _NOTHING, 0.0  # the latest report
+        self._whom: list[bytes] = []  # messages: whom the next conversation is with (follow())
 
     # ------------------------------------------------------------ the process
     @property
@@ -531,7 +563,8 @@ class DuplexProcess:
                 self._pushed = self._drops = 0
                 self._reported = _NOTHING
             asked = {"volume": self._volume, "mic_gain": self._mic_gain}
-            self._begin(self._call, user, "open", self.on_piece, self.on_event, mic=mic, speaker=speaker,
+            first, self._whom = self._whom, []
+            self._begin(self._call, user, "open", self.on_piece, self.on_event, first, mic=mic, speaker=speaker,
                         settings=asdict(self.settings), delay=self.delay, drift=self.drift,
                         usual_level=self.usual_level, loud=self.loud, names=self.names, **asked)
             self.names = str(self._call.info.get("names") or "")
@@ -564,13 +597,13 @@ class DuplexProcess:
             return bool((self._answer or {}).get("astray"))
 
     def _begin(self, use: _Use, user: Any, how: str, on_piece: Callable[[Piece], None],
-               on_event: Callable[[str, dict[str, Any]], None], **args: Any) -> None:
+               on_event: Callable[[str, dict[str, Any]], None], first: list[bytes] | None = None, **args: Any) -> None:
         if use.is_open and user is not use.user:
             use.on_event("taken", {})
         use.is_open = False
         self.start()
         use.user, use.counts = user, {}
-        self._ask(how, ("opened", "failed"), OPEN_TIMEOUT_S, **args)
+        self._ask(how, ("opened", "failed"), OPEN_TIMEOUT_S, first, **args)
         if self._answer is None:  # it hangs in a driver, or would open them when nobody wants it any more
             self._end_stuck()
         answer = self._answer or {}
@@ -691,6 +724,22 @@ class DuplexProcess:
     def understood(self, level: float | None = None) -> None:
         self._say("understood", level=level)
 
+    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False) -> None:
+        """:meth:`Duplex.follow` (before :meth:`open`: for the conversation it opens)."""
+        whom = _whom(moment, voiceprint, more)
+        with self._out_lock:
+            if not self._call.is_open:
+                self._whom = whom
+                return
+            self._outgoing.extend(("word", m) for m in whom)
+            self._send_on()
+
+    def told(self, theirs: bool) -> None:
+        self._say("told", theirs=theirs)
+
+    def expect(self, likely: float) -> None:
+        self._say("expect", likely=round(float(likely), 3))
+
     # ------------------------------------------------------------ what the conversation says, in order
     def _hand_over(self, what: str, kind: bytes, pcm: np.ndarray) -> None:
         if not self._call.is_open:
@@ -739,16 +788,18 @@ class DuplexProcess:
         except OSError:  # full (it is stuck) or gone
             return False
 
-    def _ask(self, what: str, answers: tuple[str, ...], timeout: float, **args: Any) -> None:
+    def _ask(self, what: str, answers: tuple[str, ...], timeout: float, first: list[bytes] | None = None,
+             **args: Any) -> None:
         with self._answered:
             self._answer = None
             self._waiting_for = answers
             deadline = time.monotonic() + timeout
-            while not self._post(_order(what, **args)):  # it still has a lot to read
-                if not self.running or time.monotonic() >= deadline:
-                    self._answer = {"what": "failed", "error": "the sound process is gone"}
-                    return
-                time.sleep(0.01)
+            for message in (*(first or ()), _order(what, **args)):
+                while not self._post(message):  # it still has a lot to read
+                    if not self.running or time.monotonic() >= deadline:
+                        self._answer = {"what": "failed", "error": "the sound process is gone"}
+                        return
+                    time.sleep(0.01)
             while self._answer is None and self.running:
                 left = deadline - time.monotonic()
                 if left <= 0:

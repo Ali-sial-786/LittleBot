@@ -55,6 +55,31 @@ class Gru:
         return self.state
 
 
+class Lstm:
+    """One LSTM layer (PyTorch's equations), one step at a time."""
+
+    def __init__(self, w: Weights, name: str) -> None:
+        into, back = w[f"{name}.weight_ih_l0"], w[f"{name}.weight_hh_l0"]
+        self.size = n = back.shape[1]
+        order = np.r_[0:2 * n, 3 * n:4 * n, 2 * n:3 * n]  # the three gates (in, forget, out) first, then what is new
+        self._w = np.ascontiguousarray(np.hstack([into, back])[order])
+        self._b = (w[f"{name}.bias_ih_l0"] + w[f"{name}.bias_hh_l0"])[order]
+        self.reset()
+
+    def reset(self) -> None:
+        self.state = (np.zeros(self.size, dtype=np.float32), np.zeros(self.size, dtype=np.float32))  # (out, cell)
+
+    def step(self, x: np.ndarray) -> np.ndarray:
+        n = self.size
+        out, cell = self.state
+        z = self._w @ np.concatenate([x, out]) + self._b
+        gates = sigmoid(z[:3 * n])
+        cell = gates[n:2 * n] * cell + gates[:n] * np.tanh(z[3 * n:])
+        out = gates[2 * n:] * np.tanh(cell)
+        self.state = (out, cell)
+        return out
+
+
 class ListeningNet:
     """``step(features) -> (gain per band 0..1, how likely a person is talking 0..1)``."""
 

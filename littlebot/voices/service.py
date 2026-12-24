@@ -5,18 +5,21 @@ Nothing is recognised until the parent switches on "Recognise family voices"
 be on too. Then:
 
 * ``identify(samples, rate)``: whose voice this is (``VoiceMatch``), or None when LittleBot isn't sure,
-  never a guess. A voice is someone's only when its voiceprint is close to the average of theirs (cosine
-  similarity of at least ``voices.match_threshold``, 0.5) AND clearly closer to them than to anyone else
-  (``MATCH_MARGIN``), from at least ``MIN_SPEECH_S`` of speech, pauses left out (shorter, down to
-  ``SHORT_MIN_SPEECH_S``, only when the caller asks, with a stricter threshold);
+  never a guess. How alike its voiceprint and somebody's are is weighed against how much talking there is
+  behind each (``littlebot.voices.likeness``): it is them once that is ``voices.sure`` (0.9) likely, from at
+  least ``MIN_SPEECH_S`` of speech, pauses left out (down to ``SHORT_MIN_SPEECH_S`` when the caller asks).
+  (A voice model other than the usual one has no such measured odds: then the likeness itself, the cosine
+  similarity, has to be at least ``voices.match_threshold``, 0.5, and clearly closer than to anyone else);
+* ``voiceprint(samples, rate)`` and ``tell(voiceprint, seconds)``: the two halves of that, for a conversation
+  that adds up what it hears of a voice (littlebot/assistant/partner.py), and to see that somebody is new;
 * ``enrol(person_id, samples, rate)``: the dashboard's "Record voice" (three sentences, ~20 s);
 * ``learn(person_id, samples, rate)``: in a chat, a grown-up said who they are ("I'm Ali");
   ``improve(heard)``: LittleBot was very sure it was them (``LEARN_SCORE``). Both are capped
   (``littlebot.voices.store``: at most 8 learned voiceprints a person, the oldest goes first);
 * ``forget(person_id)``, ``status()``.
 
-How: sherpa-onnx (``pip install -e '.[voices]'``) with 3D-Speaker's ERes2Net model
-(``scripts/download_models.py voices``, 26 MB) turns up to ``MAX_EMBED_S`` of speech into 192 numbers.
+How: sherpa-onnx (``pip install -e '.[voices]'``) with WeSpeaker's CAM++ model
+(``scripts/download_models.py voices``, 28 MB) turns up to ``MAX_EMBED_S`` of speech into 512 numbers.
 The model is loaded on first use, in a worker thread, and kept while switched on where there is room (a 4 GB
 Pi); on a 2 GB one it is dropped after ``UNLOAD_IDLE_S`` without use. Switched off, it is always dropped. "Hey LittleBot" loads it straight away (the wake word's ``audio.wake_word`` event), so
 it is ready when the call wants to know who woke it.
@@ -45,6 +48,7 @@ import numpy as np
 from littlebot.core import memory
 from littlebot.core.events import Event, Topics
 from littlebot.core.service import Service, ServiceStatus
+from littlebot.voices import likeness
 from littlebot.voices import store as vstore
 from littlebot.voices.engine import (
     MAX_EMBED_S,
@@ -81,6 +85,9 @@ CLAIM_MIN_SPEECH_S = 1.0  # "I'm Ali": at least this much of their speech in tha
 CLAIM_MIN_SCORE = 0.30  # ...and, if Ali has voiceprints already, not clearly a different voice
 LEARN_SCORE = 0.62  # improve(): LittleBot is very sure (well above MATCH_THRESHOLD) ...
 LEARN_MARGIN = 0.20  # ...and nobody else comes close
+LEARN_SURE = 0.99  # ... or this sure, with the usual model
+CLAIM_ODDS = -2.0  # keep_claimed(): odds (voices/likeness.py) below this say it is clearly a different voice
+OTHER_ODDS = 3.0  # enrol(): from here up a recording is somebody else's voice
 LEARN_MIN_SPEECH_S = 2.0
 LEARN_GAP_S = 120.0  # at most one learned voiceprint per person this often
 ENROL_MIN_SPEECH_S = 4.0  # the dashboard's recording: at least this much speech (reading all three: ~8-12 s)
@@ -143,7 +150,8 @@ class Heard:
 
     ``reason``: ok (``match`` is set) | unsure | too_short | nobody (nobody has a voiceprint) | a blocked
     reason (``ERRORS``). ``best_id`` / ``best``: the closest person and score even when unsure.
-    ``one_voice``: the two halves sound alike (None: too short to tell)."""
+    ``one_voice``: the two halves sound alike (None: too short to tell). ``sure``: how likely it is the closest
+    person, ``new``: ... and nobody LittleBot knows (0..1; None: the voice model has no measured odds)."""
 
     reason: str
     speech_s: float = 0.0
@@ -153,6 +161,8 @@ class Heard:
     second: float = -1.0
     one_voice: bool | None = None
     voiceprint: np.ndarray | None = dataclasses.field(default=None, repr=False, compare=False)
+    sure: float | None = None
+    new: float | None = None
 
     def score_for(self, voice: vstore.Voice | None) -> float | None:
         if voice is None or self.voiceprint is None or voice.centre.size != self.voiceprint.size:
@@ -225,6 +235,20 @@ class VoiceRecognition(Service):
             return min(0.9, max(0.3, float(value)))
         except (TypeError, ValueError):
             return MATCH_THRESHOLD
+
+    @property
+    def sure(self) -> float:
+        """How likely it has to be that a voice is somebody's (``voices.sure``)."""
+        value = getattr(getattr(self.ctx.config, "voices", None), "sure", likeness.SURE)
+        try:
+            return min(0.99, max(0.6, float(value)))
+        except (TypeError, ValueError):
+            return likeness.SURE
+
+    @property
+    def weighs(self) -> bool:
+        """The voice model is the one littlebot.voices.likeness was measured with."""
+        return self.store.model == Path(MODEL).name
 
     def blocked_reason(self) -> str | None:
         """Why recognising isn't possible now (a key of ``ERRORS``), or None. Checked before any sound is looked at."""
@@ -409,7 +433,6 @@ class VoiceRecognition(Service):
         reason = self.blocked_reason()
         if reason is not None:
             return Heard(reason)  # switched off: the sound isn't even looked at
-        known = self.store.known()
         x = speech_only(to_model_rate(samples, rate))
         speech_s = len(x) / RATE
         min_speech_s = max(SHORT_MIN_SPEECH_S, float(min_speech_s))
@@ -424,13 +447,46 @@ class VoiceRecognition(Service):
             half = len(clip) // 2
             same = float(np.dot(engine.embed(clip[:half]), engine.embed(clip[half:]))) >= ONE_VOICE_MIN
         del x, clip
+        return self.tell(voiceprint, speech_s, behind_s=min(speech_s, MAX_EMBED_S), one_voice=same)
+
+    def tell(self, voiceprint: np.ndarray, speech_s: float, *, behind_s: float | None = None,
+             one_voice: bool | None = None) -> Heard:
+        """Whose voice a ``voiceprint`` is (quick: no sound, no model). ``behind_s``: how much talking it was made of, if
+        that was less than all of ``speech_s``."""
+        known = self.store.known()
         if not known:
-            return Heard("nobody", speech_s, one_voice=same, voiceprint=voiceprint)
+            return Heard("nobody", speech_s, one_voice=one_voice, voiceprint=voiceprint,
+                         new=1.0 if self.weighs else None)
         threshold = self.threshold + (SHORT_EXTRA if speech_s < MIN_SPEECH_S else 0.0)
         who, best, second, closest = best_match(voiceprint, known, threshold=threshold, margin=MATCH_MARGIN)
+        sure = new = None
+        if self.weighs:
+            guess = likeness.tell(voiceprint, speech_s if behind_s is None else behind_s,
+                                  [(k.id, k.centre, k.seconds) for k in known])
+            closest = next((k for k in known if k.id == guess.best), closest)
+            sure, new = guess.sure, guess.new
+            who = closest if sure >= self.sure else None
+            if closest is not None and closest.centre.size == voiceprint.size:
+                best = float(np.dot(voiceprint, closest.centre))
         match = self._match(who, best, best - second) if who is not None else None
         return Heard("ok" if match else "unsure", speech_s, match, closest.id if closest else None, best, second,
-                     same, voiceprint)
+                     one_voice, voiceprint, sure, new)
+
+    def saved(self) -> likeness.Saved:
+        """The voices of everyone on Who's who, to compare what is heard with (quick: no sound, no model)."""
+        return likeness.Saved([(k.id, k.centre, k.seconds) for k in self.store.known()])
+
+    def voiceprint_now(self, samples: np.ndarray, rate: int,
+                       least_s: float = SHORT_MIN_SPEECH_S) -> tuple[np.ndarray | None, float]:
+        """(the voiceprint of ``samples``, the seconds of talking behind it); None: switched off, or less of it than
+        ``least_s``. Blocking: any thread."""
+        if self.blocked_reason() is not None:
+            return None, 0.0
+        x = speech_only(to_model_rate(samples, rate))
+        if len(x) < least_s * RATE:
+            return None, len(x) / RATE
+        clip = x[-int(MAX_EMBED_S * RATE):]
+        return self.engine().embed(clip), len(clip) / RATE
 
     def identify_now(self, samples: np.ndarray, rate: int, *, min_speech_s: float = MIN_SPEECH_S) -> VoiceMatch | None:
         try:
@@ -452,6 +508,20 @@ class VoiceRecognition(Service):
         if heard.reason in ("ok", "unsure", "nobody"):
             self._used()
         return heard
+
+    async def voiceprint(self, samples: np.ndarray, rate: int,
+                         least_s: float = SHORT_MIN_SPEECH_S) -> tuple[np.ndarray | None, float]:
+        """``voiceprint_now`` in a worker thread (never raises for a missing or broken model)."""
+        if self.blocked_reason() is not None:
+            return None, 0.0
+        self._remember_loop()
+        try:
+            made = await asyncio.to_thread(self.voiceprint_now, samples, rate, least_s)
+        except EngineUnavailable:
+            return None, 0.0
+        if made[0] is not None:
+            self._used()
+        return made
 
     async def identify(self, samples: np.ndarray, rate: int, *, min_speech_s: float = MIN_SPEECH_S) -> VoiceMatch | None:
         """Whose voice this is, or None (switched off, nobody has a voiceprint, too little speech, or unsure).
@@ -496,14 +566,16 @@ class VoiceRecognition(Service):
                 rivals = [(float(np.dot(centre, k.centre)), k) for k in known
                           if k.id != person["id"] and k.centre.size == centre.size]
                 close = max(rivals, key=lambda r: r[0], default=None)
-                if close is not None and close[0] >= self.threshold and close[0] > mine:
-                    error, other = "looks_like_other", close[1].name
+                if close is not None and close[0] > mine:
+                    odds = self._odds(centre, ENROL_WINDOW_S * len(vs), close[1])
+                    if close[0] >= self.threshold if odds is None else odds >= OTHER_ODDS:
+                        error, other = "looks_like_other", close[1].name
         if error is not None:
             log.info("voice recognition: recording not kept (%s; %.1f s of speech)", error, speech_s)
             return {"ok": False, "error": error, "person": person, "speech_s": round(speech_s, 1),
                     "detail": ENROL_ERRORS[error].format(name=person["name"], other=other, secs=speech_s)}
         for v in vs[:ENROL_MAX_SAMPLES]:
-            count = self.store.add(person["id"], v, vstore.RECORDED)
+            count = self.store.add(person["id"], v, vstore.RECORDED, ENROL_WINDOW_S)
         log.info("voice recognition: recording kept (%d voiceprint(s) from %.1f s of speech; %d for that person)",
                  min(len(vs), ENROL_MAX_SAMPLES), speech_s, count)
         return {"ok": True, "samples": count, "speech_s": round(speech_s, 1), "person": person}
@@ -542,29 +614,78 @@ class VoiceRecognition(Service):
         if heard.match is not None and heard.match.person_id != person["id"]:
             return {"ok": False, "reason": "someone_else"}
         own = next((k for k in self.store.known() if k.id == person["id"]), None)
-        score = heard.score_for(own)
-        if score is not None and score < CLAIM_MIN_SCORE:
+        if self._someone_else(heard.voiceprint, heard.speech_s, own):
             return {"ok": False, "reason": "different_voice"}
-        count = self.store.add(person["id"], heard.voiceprint, vstore.LEARNED)
+        count = self.store.add(person["id"], heard.voiceprint, vstore.LEARNED, min(heard.speech_s, MAX_EMBED_S))
         self._learned_at[person["id"]] = time.monotonic()
         log.info("voice recognition: learned a voiceprint in a chat (they said who they are; %d for that person)",
                  count)
         return {"ok": True, "reason": "claimed", "first": own is None, "samples": count}
 
+    def _odds(self, voiceprint: np.ndarray, seconds: float, voice: vstore.Voice | None) -> float | None:
+        """How much speaks for ``voiceprint`` being theirs (``likeness.cosine_odds``); None: nothing to compare it with, or
+        the voice model has no measured odds."""
+        if voice is None or not self.weighs or voice.centre.size != voiceprint.size:
+            return None
+        return likeness.cosine_odds(float(np.dot(voice.centre, voiceprint)), min(seconds, MAX_EMBED_S), voice.seconds)
+
+    def _someone_else(self, voiceprint: np.ndarray, seconds: float, voice: vstore.Voice | None) -> bool:
+        """It is clearly not the voice LittleBot knows as theirs."""
+        odds = self._odds(voiceprint, seconds, voice)
+        if odds is not None:
+            return odds < CLAIM_ODDS
+        if voice is None or voice.centre.size != voiceprint.size:
+            return False
+        return float(np.dot(voiceprint, voice.centre)) < CLAIM_MIN_SCORE
+
+    def meet(self, name: str, voiceprint: np.ndarray, seconds: float, *, role: str = "",
+             child: bool = False) -> dict[str, Any]:
+        """Somebody LittleBot didn't know has told it their name: they go on Who's who, and their voice with it. ``{ok,
+        reason, person, new}``. Somebody of that name is on the list already: it is them, unless their voice is another
+        one (``same_name``). ``full``: the list has no room; ``child``: that is the little one's name; ``name``: that
+        isn't one."""
+        from littlebot.vision.faces import MAX_PEOPLE, clean_label, is_child  # noqa: PLC0415
+
+        reason = self.blocked_reason()
+        if reason is not None:
+            return {"ok": False, "reason": reason}
+        try:
+            name, role = clean_label(name, field="name"), clean_label(role, field="role", required=False)
+        except ValueError:
+            return {"ok": False, "reason": "name"}
+        if is_child(name, role, self._child()):
+            return {"ok": False, "reason": "child"}
+        people = self.store.people.people()
+        known = {k.id: k for k in self.store.known()}
+        same = [p for p in people if p["name"].lower() == name.lower()]
+        theirs = [p for p in same if not self._someone_else(voiceprint, seconds, known.get(p["id"]))]
+        if len(theirs) != 1 and same:
+            return {"ok": False, "reason": "same_name", "person": same[0]}
+        if not theirs and len(people) >= MAX_PEOPLE:
+            return {"ok": False, "reason": "full"}
+        new = not theirs
+        person = self.store.people.add_person(name, role, child=child) if new else theirs[0]
+        count = self.store.add(person["id"], voiceprint, vstore.LEARNED, seconds)
+        self._learned_at[person["id"]] = time.monotonic()
+        log.info("voice recognition: %s told LittleBot their name; their voice is remembered (%.1f s of it, %d "
+                 "voiceprint(s))", "somebody new" if new else "somebody on the list", seconds, count)
+        return {"ok": True, "reason": "met", "person": person, "new": new}
+
     def improve(self, heard: Heard) -> bool:
-        """LittleBot was very sure who was talking (LEARN_SCORE, LEARN_MARGIN, one voice, enough speech):
-        keep that voiceprint too (at most one per person every LEARN_GAP_S; the oldest learned one goes)."""
+        """LittleBot was very sure who was talking (LEARN_SURE, or LEARN_SCORE and LEARN_MARGIN; one voice, enough
+        speech): keep that voiceprint too (at most one per person every LEARN_GAP_S; the oldest learned one goes)."""
         m = heard.match
         if m is None or heard.voiceprint is None or m.is_child or heard.one_voice is not True \
-                or heard.speech_s < LEARN_MIN_SPEECH_S or m.score < LEARN_SCORE or m.margin < LEARN_MARGIN \
-                or self.blocked_reason() is not None:
+                or heard.speech_s < LEARN_MIN_SPEECH_S or self.blocked_reason() is not None:
+            return False
+        if heard.sure < LEARN_SURE if heard.sure is not None else m.score < LEARN_SCORE or m.margin < LEARN_MARGIN:
             return False
         now = time.monotonic()
         last = self._learned_at.get(m.person_id)
         if last is not None and now - last < LEARN_GAP_S:
             return False
         try:
-            count = self.store.add(m.person_id, heard.voiceprint, vstore.LEARNED)
+            count = self.store.add(m.person_id, heard.voiceprint, vstore.LEARNED, min(heard.speech_s, MAX_EMBED_S))
         except KeyError:  # deleted meanwhile
             return False
         self._learned_at[m.person_id] = now

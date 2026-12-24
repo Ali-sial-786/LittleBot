@@ -13,7 +13,8 @@ in two steps instead, from how likely a person is talking (littlebot/audio/ears/
 So the first step can be quick to react because a mistake costs nearly nothing, and the second can be sure
 without being late. A small child's babble doesn't stop the voice (its pitch), nor do voices far quieter than the
 people LittleBot talks with (a television in the next room), nor somebody voice recognition knows to be talking to
-someone else. A stop word stops it all the same, also a child's or one from across the room: :meth:`TalkOver.stop_now`.
+someone else, nor, while LittleBot listens to one voice only (littlebot/audio/ears/one_voice.py), anybody else. A stop
+word stops it all the same, also a child's or one from across the room: :meth:`TalkOver.stop_now`.
 
 Whoever owns the voice may want more than a person: *words* (:attr:`TalkOverSettings.through`). Then the second step
 only tells it, and the voice talks on, softer, until the owner has decided (:meth:`TalkOver.release`).
@@ -72,6 +73,7 @@ class Talk:
         default_factory=lambda: collections.deque(maxlen=PITCHES))  # (Hz, how loud it was there)
     level: float = 0.0  # RMS, near the loudest
     vetoed: str | None = None  # why this one doesn't stop the voice (voice recognition)
+    theirs: bool | None = True  # it is the one LittleBot is talking with (None: can't tell yet)
     in_vain: bool = False  # the voice was stopped for this one, and nothing came of it
     grown_up: bool = False  # voice recognition: a grown-up LittleBot talks with
     name: str | None = None
@@ -142,6 +144,7 @@ class TalkOver:
     WEARY = 1.5  # after a false first sign the next one needs this much more ...
     WEARIEST = 6.0  # ... at most this
     WEARY_S = 45.0  # and it wears off in about this time
+    WHO_S = 0.6  # after this much speech it stops for somebody it still can't tell from the one it is talking with
     BEGINS_S = 0.35  # silent for longer than this, the voice begins anew; shorter: a pause in what it says
     HARDER = 2.0  # stopped by mistake: the next one needs this many times more (speech and evidence) ...
     MISTAKES = 3  # ... and again after the next mistake, at most this often
@@ -171,10 +174,11 @@ class TalkOver:
 
     # ---------------------------------------------------------------- every 10 ms
     def step(self, likely: float | None, level: float, at: float, *, voice_on: bool, turned_down: bool,
-             pitch: float = 0.0) -> str | None:
+             pitch: float = 0.0, theirs: bool | None = True, since_s: float = 0.0) -> str | None:
         """``likely``: 0..1, a person is talking (None: can't tell at the moment); ``level``: how loud (RMS); ``at``:
         when (seconds); ``voice_on``: LittleBot's voice can be heard; ``turned_down``: and what is heard of it is the
-        turned-down voice already; ``pitch``: of what is left without LittleBot's voice, in Hz (0: none)."""
+        turned-down voice already; ``pitch``: of what is left without LittleBot's voice, in Hz (0: none). ``theirs``: it is
+        the one LittleBot talks with, and has been for ``since_s`` (False: somebody else; None: can't tell yet)."""
         self._at = at
         if voice_on and self._silent * HOP_S > self.BEGINS_S:
             self._afresh()  # whoever was talking until now didn't talk over it
@@ -189,8 +193,12 @@ class TalkOver:
             return None
         if level < self.LEAST_LEVEL:
             likely = min(likely, 0.02)
+        if theirs and self.talk is not None and self.talk.theirs is False:
+            self._joins_in(at, since_s)
         worth = self._worth(likely)
         talk = self._follow(likely, worth, level, at, voice_on, turned_down, pitch)
+        if talk is not None:
+            talk.theirs = theirs
         if level < self.usual.least(self.s.quieter_db):
             worth = min(worth, self._worth(0.0))  # far away: known, and heard if they say "stop", but no first sign
         self.evidence = min(self.MOST, max(0.0, self.evidence + worth))
@@ -198,7 +206,7 @@ class TalkOver:
             return self._back()
         if self.state == HELD:
             return None
-        if talk is not None and talk.vetoed:
+        if talk is not None and (talk.vetoed or theirs is False):
             return self._back()
         if self.stopped_by is not None:  # (`through`) the owner is waiting for their words
             self.state, self.softer = DUCKED, 1.0
@@ -216,6 +224,20 @@ class TalkOver:
         if self.talk is not None:
             self.talk.before, self.talk.over = self.talk.speech, self._at
             self.talk.evidence, self.talk.clear = 0.0, 0
+
+    def _joins_in(self, at: float, since_s: float) -> None:
+        """Somebody else was talking until now; the one who counts has begun to, ``since_s`` ago."""
+        self._over(self.talk)
+        self._count += 1
+        onset = at - since_s
+        self.talk = Talk(self._count, onset=onset, last=at, over=onset, speech=round(since_s / HOP_S),
+                         max_pitch_hz=self.s.max_pitch_hz)
+        self.evidence = 0.0
+
+    def _over(self, talk: Talk | None) -> None:
+        self.talk = None
+        if talk is not None:
+            self.recent.append(talk)
 
     def _worth(self, likely: float) -> float:
         p = min(0.999, max(0.001, likely))
@@ -272,8 +294,7 @@ class TalkOver:
             if pitch > 0:
                 talk.pitches.append((pitch, level))
         elif talk is not None and at - talk.last > self.s.over_s:
-            self.talk = None
-            self.recent.append(talk)
+            self._over(talk)
             return None
         if talk is not None:
             talk.evidence = max(0.0, talk.evidence + max(worth, -1.0))
@@ -281,6 +302,8 @@ class TalkOver:
 
     def _is_sure(self, talk: Talk) -> bool:
         if talk.sounds_young or talk.in_vain or self.is_far(talk):
+            return False
+        if talk.theirs is None and talk.speech_s < self.WHO_S:
             return False
         harder = self.HARDER ** math.ceil(self._mistakes)
         need = self.s.speech_s * (0.7 if talk.grown_up else 1.0) * harder

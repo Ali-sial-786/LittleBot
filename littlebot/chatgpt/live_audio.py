@@ -692,6 +692,8 @@ class LiveAudio:
     """Real devices through sounddevice (PortAudio). ``sd`` is injectable for tests."""
 
     stall_s = STALL_S
+    follows = False  # it can listen to one voice only (follow()): LittleBot's own ears can (full_duplex.py)
+    piece: Any = None  # ... and tell more about what read_frame() gave last (audio.duplex.Piece)
     frame_rate = RATE  # of what read_frame() returns
     stop_words_rate = RATE  # ... and of what the stop words' recogniser is given
 
@@ -889,6 +891,15 @@ class LiveAudio:
         why = "live_barge_in: off" if self.barge.mode == "off" else "needs echo cancelling"
         return f"{ec}: one at a time (half-duplex; barge-in off, {why})"
 
+    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False) -> None:
+        """Listen to the voice heard in ``moment`` only, if this one can (:attr:`follows`)."""
+
+    def told(self, theirs: bool) -> None:
+        """Whoever is talking now is the one it follows, or isn't."""
+
+    def expect(self, likely: float) -> None:
+        """How likely it is that whoever talks next is the one it follows (the logarithm of the odds)."""
+
     def setup_barge_in(self, *, identify: Callable[..., Any] | None = None,
                        on_change: Callable[[str, dict[str, Any]], None] | None = None,
                        talking_with: Callable[[], Any] | None = None, stop_words: Any = None,
@@ -898,8 +909,9 @@ class LiveAudio:
                        turn_open: Callable[[], bool] | None = None,
                        family_voice: Callable[..., Any] | None = None) -> None:
         """The call's hooks: ``identify(samples, rate)`` (ctx.voices, optional) and ``on_change(what, info)``
-        with what = "interrupted" (the voice stopped for them), "heard" (ChatGPT has their words) or
-        "carried_on" (a false alarm: the voice plays on). ``talking_with()``: the person_id of the grown-up
+        with what = "interrupted" (the voice stopped for them), "heard" (ChatGPT has their words),
+        "carried_on" (a false alarm: the voice plays on) or "named" (somebody said "Hey LittleBot": the one voice
+        it listens to, or, not "them", from now on it listens to that one). ``talking_with()``: the person_id of the grown-up
         the voice is talking with, or None: someone else recognised cutting in doesn't stop the voice (they
         were talking to each other). ``stop_words``: a ``StopWords`` (closed with the audio). ``voice_said()``:
         the voice's words lately (a stop word it said itself is its own echo). ``floor_band()``: the pitch band of

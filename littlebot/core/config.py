@@ -230,7 +230,10 @@ class VoicesConfig(_Section):
     # downloaded (voices/service.py). The most accurate, about ten times slower:
     # models/wespeaker_en_voxceleb_resnet293_LM.onnx (download_models.py speaker_best).
     model: str = "models/wespeaker_en_voxceleb_CAM++.onnx"  # relative to the project root
-    match_threshold: float = 0.5  # cosine similarity to a person's average voiceprint (plus a margin over the next)
+    sure: float = 0.9  # how likely (0.6-0.99) it has to be that a voice is somebody's before LittleBot says so
+    # With another model than the one above, whose odds weren't measured (voices/likeness.py): the cosine similarity to
+    # a person's average voiceprint (plus a margin over the next).
+    match_threshold: float = 0.5
     threads: int = 2  # CPU threads for one voiceprint (3 s of speech took 0.04 s with 2 threads on a desktop CPU)
 
 
@@ -620,20 +623,27 @@ class AssistantConfig(_Section):
     # next room, quieter than this at the microphone, never pauses it. The owner talking to it from the same
     # room measured 0.17 to 0.45; raise it if far sounds still pause it, lower it if you have to speak up. 0: off.
     interrupt_near_level: float = Field(default=0.1, ge=0.0, le=0.9)
-    # Whose voice can talk over LittleBot. anyone: as above. family: only the voices on Who's who (needs "Recognise
-    # family voices" switched on and a voice recording for each person): when the voice pauses for someone, what
-    # they say in the next second or two is compared with the family's voiceprints, and for anyone else it plays
-    # on and their words are passed over. Too little speech to tell ("hm"), or in a game: as with anyone. The stop
-    # words still work for everyone.
-    # family since 2026-12-13 (the owner: in a loud room with several people it should only ever listen to the
-    # voices it knows).
-    interrupt_voices: Literal["anyone", "family"] = "family"
-    # Whose words LittleBot answers at all. family: before a turn is answered its voice is compared with the
-    # voiceprints on Who's who, and anyone else's words are passed over without an answer (a guest, the TV, people
-    # talking to each other). The same rules as interrupt_voices: needs "Recognise family voices" and a voice
-    # recording per person, else it listens to anyone and says so in the log; too little speech to tell is taken
-    # when someone of the family is being talked with; a game takes anyone's answer; "stop" works for everyone.
-    listen_to: Literal["anyone", "family"] = "family"
+    # Whose voice can talk over LittleBot. starter: the one it is talking with (listen_to). anyone: as above. family:
+    # only the voices on Who's who (needs "Recognise family voices" switched on and a voice recording for each
+    # person): when the voice pauses for someone, what they say in the next second or two is compared with the
+    # family's voiceprints, and for anyone else it plays on and their words are passed over. Too little speech to tell
+    # ("hm"), or in a game: as with anyone. The stop words still work for everyone.
+    interrupt_voices: Literal["starter", "anyone", "family"] = "starter"
+    # Whose words LittleBot listens to at all (assistant/one_to_one.py). starter: whoever said "Hey LittleBot", known or
+    # not, until the conversation is over: with several people talking, one after the other or at once, only that voice
+    # is heard and answered. Its own ears follow the voice from the wake phrase on; with "Recognise family voices"
+    # on, voiceprints check them. Somebody else says "Hey LittleBot": now it is theirs. A game takes anyone's answer;
+    # "stop" works for everyone. (The owner, 2026-12-23: with several people speaking it should only pick up the one
+    # who started the conversation, and ask somebody completely new for their name.)
+    # family: the same, but nobody else than the people on Who's who gets an answer at all (a guest, the TV). Needs
+    # "Recognise family voices" and a voice recording per person, else it is as starter and says so in the log; too
+    # little speech to tell is taken. (The default from 2026-12-13 to 2026-12-24.)
+    # anyone: everybody's words, whoever started it (first_speaker still holds).
+    listen_to: Literal["starter", "anyone", "family"] = "starter"
+    # Somebody whose voice LittleBot has never heard before gets their answer, and is then asked for their name, to put
+    # them on Who's who together with their voiceprint (assistant/meeting.py; only with "Recognise family voices" on,
+    # never the little one, and not again if they'd rather not). false: it never asks.
+    ask_names: bool = True
     # ... how alike (0..1) the voice must be to someone's voiceprint to count as family when it isn't sure who
     # (a sure match always counts). The log's "barge-in family voice" lines show the scores to set it from.
     interrupt_voice_score: float = Field(default=0.4, ge=0.1, le=0.9)

@@ -11,6 +11,7 @@ and hears people *through* the voice. For the assistant (littlebot/assistant) an
 * with ``assistant.interrupt: words`` it doesn't even wait: it talks on, softer, and stops when their words come;
 * stop words (stop_words.py) hear the microphone without LittleBot's voice, all the time it talks or waits;
 * voice recognition may say that it was a child, or somebody who isn't talking with LittleBot, or none of the family;
+* the conversation is with one person (:meth:`FullDuplexAudio.follow`): the ears hand over only what that voice says;
 * what is learned about the devices (how long sound takes from the speaker to the microphone, how loud people
   here talk) is kept for the next conversation (:class:`EarsMemory`).
 
@@ -44,6 +45,7 @@ VOLUME_EVERY_S = 0.25
 WAITING_PIECES = 100  # 2 s of microphone waiting for the call: it is stuck, the oldest goes
 SPEAKING_S = 0.3  # the voice counts as speaking until this long after its last sound: a breath between two words
 KEEP_PIECES = 60  # 1.2 s: what was heard until the voice stopped, for voice recognition
+MOMENT_S = 6.0  # of the voice it follows, kept in memory for when the devices have to be opened again
 # Nobody talks any more and speech-to-text has heard nobody begin a turn (it takes it well under a second): there was
 # nobody. (GPT-Live doesn't say when a turn begins: there it is live_barge_in_false_alarm_ms.)
 NO_TURN_S = 1.2
@@ -86,6 +88,7 @@ class FullDuplexAudio(la.LiveAudio):
     ``burst_preroll`` have to be set before :meth:`open`."""
 
     stop_words_rate = EARS_RATE
+    named_takes_over = leave_out = True  # DuplexSettings (set before open())
     fallback: Callable[[], Any] | None = None  # the sound to use when this one can't be opened
 
     def __init__(self, engine: Any, *, memory: EarsMemory | None = None,
@@ -100,7 +103,10 @@ class FullDuplexAudio(la.LiveAudio):
         self._volume_at = float("-inf")
         self._chimes_until = float("-inf")
         self._gone = self._deaf = False
-        self.frame_talking: bool | None = None  # somebody was talking in what read_frame() gave last (None: not known)
+        # What read_frame() gave last: somebody (while one voice is followed: it) was talking there (None: not known) ...
+        self.frame_talking: bool | None = None
+        self.piece: Piece | None = None  # ... and all there is to know about it
+        self._whom: tuple[np.ndarray, np.ndarray | None] | None = None  # the voice it follows: a moment, a voiceprint
         self.ducks = 0
 
     # ------------------------------------------------------------ lifecycle
@@ -120,6 +126,8 @@ class FullDuplexAudio(la.LiveAudio):
         e.on_piece, e.on_event = self._from_engine(self._piece), self._from_engine(self._event)
         e.volume, e.mic_gain = self._now_volume(), self._now_gain()
         self.frame_rate, self.heard_since = e.settings.send_rate, None
+        if self._whom is not None:
+            e.follow(*self._whom)
         deadline = time.monotonic() + max(0.0, self.open_retry_s if retry_s is None else retry_s)
         tries = 0
         while True:
@@ -154,7 +162,39 @@ class FullDuplexAudio(la.LiveAudio):
         rate = EARS_RATE if self.burst_preroll else RATE
         return DuplexSettings(over, can_stop=on and not self.stop_words_only, words_stop=on,
                               always_open=not self.half_duplex, paced=self.paced, burst=self.burst_preroll,
-                              send_rate=rate)
+                              send_rate=rate, named_takes_over=self.named_takes_over, leave_out=self.leave_out)
+
+    # ------------------------------------------------------------ one voice of several
+    @property
+    def follows(self) -> bool:  # type: ignore[override]
+        return not self._deaf
+
+    @property
+    def following(self) -> bool:
+        """Only one voice is handed over now."""
+        return self._whom is not None and not self._deaf
+
+    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False) -> None:
+        """The conversation is with the voice heard in ``moment`` (16 kHz float32, they alone): only what it says is
+        handed over from now on, and only it interrupts the voice (a stop word works for everybody all the same).
+        ``voiceprint``: theirs, if known; ``more``: another moment of the voice it follows already; None: everybody
+        again. Also before :meth:`open`, and kept when the devices are opened again."""
+        if moment is None:
+            self._whom = None
+        elif more and self._whom is not None:
+            known = np.concatenate([self._whom[0], moment])[-int(MOMENT_S * EARS_RATE):]
+            self._whom = known, voiceprint if voiceprint is not None else self._whom[1]
+        else:
+            self._whom = np.array(moment, dtype=np.float32), voiceprint
+        self.engine.follow(moment, voiceprint, more=more)
+
+    def told(self, theirs: bool) -> None:
+        """Whoever is talking now is the one it follows, or isn't (their voiceprint says so): the ears were wrong."""
+        self.engine.told(theirs)
+
+    def expect(self, likely: float) -> None:
+        """How likely it is that whoever talks next is the one it follows (the logarithm of the odds)."""
+        self.engine.expect(likely)
 
     def _mode_note(self) -> str:
         if self.barge.mode == "off":
@@ -266,6 +306,12 @@ class FullDuplexAudio(la.LiveAudio):
             run = self._barge_run
             if run is not None and run.number == info.get("number"):  # (the voice stopped before the answer came)
                 self._carry_on(str(info.get("why") or "voice recognition"))
+        elif what == "named":
+            samples, them = info["samples"], bool(info.get("them"))
+            self._whom = samples, None
+            log.info("live voice: %s said LittleBot's name: %s", "they" if them else "somebody else",
+                     "it goes on listening to them" if them else "it listens to that voice from now on")
+            self._notify("named", {"samples": samples, "them": them})
         elif what == "deaf":
             self._deaf = True
             log.warning("live voice: LittleBot's ears stopped working; one at a time from here on")
@@ -390,7 +436,7 @@ class FullDuplexAudio(la.LiveAudio):
             assert self._in_event is not None
             self._in_event.clear()
             await self._in_event.wait()
-        p = self._pieces.popleft()
+        p = self.piece = self._pieces.popleft()
         self.frames_in += 1  # counted here, where the call takes them: live.py sees by it that nothing is sent any more
         self.frames_gated += not p.sent
         long = len(p.send) > self.frame_rate * la.FRAME_S  # what somebody said until the voice stopped, in one go

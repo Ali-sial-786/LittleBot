@@ -60,7 +60,8 @@ LOOKUP_WORDS = "One sec."
 ACTION_WORDS = "Sure."
 DEEP_WORDS = "Let me think."
 QUIET_TOOLS = frozenset({"stop_everything", "stop_video", "pause_video", "resume_video", "stop_activity", "stop_game",
-                         "stop_alarm", "snooze", "go_to_sleep", "wake_up", "music_control", "stop_translator"})
+                         "stop_alarm", "snooze", "go_to_sleep", "wake_up", "music_control", "stop_translator",
+                         "remember_person"})
 _LOOKUP_PREFIXES = ("get_", "search", "read_", "list_", "look", "recall", "whats_", "describe", "who_", "home_devices",
                     "battery", "browser")
 # Look-ups whose names don't say so (calendar_events got "Sure." before it, like an action; the robot, 2026-11-06)

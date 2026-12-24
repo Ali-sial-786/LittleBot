@@ -166,8 +166,10 @@ class AssistantService(Service):
         self.brain = brain
         self.history = History(turns=self.cfg.history_turns, minutes=self.cfg.history_minutes, now=now)
         from littlebot.assistant.jokes import JokesTold  # noqa: PLC0415
+        from littlebot.assistant.meeting import Strangers  # noqa: PLC0415
 
         self.jokes = JokesTold.for_context(ctx)
+        self.strangers = Strangers(now)  # who was asked for their name and didn't tell it (RAM only)
         self._session: Any = None
         self._task: asyncio.Task[Any] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None

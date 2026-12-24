@@ -13,6 +13,7 @@ from littlebot.assistant.service import AssistantService
 from littlebot.brain.providers.base import ProviderReply
 from littlebot.core.state import RobotState
 from littlebot.testing import FakeCallAudio, FakeSTT, FakeTTS, make_test_context
+from littlebot.voices.likeness import Saved
 
 
 class Scripted:
@@ -449,7 +450,8 @@ def test_the_brain_hears_which_words_may_be_misheard() -> None:
 
     from littlebot.assistant import session as S
 
-    me = SimpleNamespace(turns=3, _cut_in_at=None, _now=lambda: 0.0, _unsure=("eighty",))
+    me = SimpleNamespace(turns=3, _cut_in_at=None, _now=lambda: 0.0, _unsure=("eighty",), meeting=None,
+                         _changed_hands=False, one=None)
     notes = S.VoiceSession._turn_notes(me, None)  # type: ignore[arg-type]
     assert len(notes) == 1 and '"eighty"' in notes[0] and "most likely said" in notes[0]
     me._unsure = ()
@@ -1118,6 +1120,9 @@ async def test_the_brain_is_told_who_is_talking_by_voice() -> None:
         def blocked_reason(self) -> str | None:
             return None
 
+        def saved(self) -> Saved:
+            return Saved()
+
         async def analyse(self, samples: Any, rate: int, **kw: Any) -> Heard:
             assert rate == 16000 and len(samples) > 0
             m = VoiceMatch(person_id=1, name="Ali", role="dad", score=0.8, is_child=False, margin=0.3)
@@ -1173,6 +1178,9 @@ async def test_saying_who_you_are_teaches_littlebot_your_voice() -> None:
         def blocked_reason(self) -> str | None:
             return None
 
+        def saved(self) -> Saved:
+            return Saved()
+
         async def analyse(self, samples: Any, rate: int, **kw: Any) -> Heard:
             return Heard("nobody", 2.2, one_voice=True)
 
@@ -1210,6 +1218,9 @@ async def test_for_one_person_the_voice_first_then_a_look_with_the_camera(monkey
 
         def blocked_reason(self) -> str | None:
             return None
+
+        def saved(self) -> Saved:
+            return Saved()
 
         async def analyse(self, samples: Any, rate: int, **kw: Any) -> Heard:
             await asyncio.sleep(0.3)  # slower than the answer
@@ -1814,6 +1825,7 @@ async def test_family_voice_check_reads_voice_recognitions_answer(caplog) -> Non
         heard = types.SimpleNamespace(reason=reason, match=match, best=best, second=0.1, speech_s=1.2)
         me = types.SimpleNamespace(_voices=lambda: Voices(heard) if on else None, _game_waiting=lambda: game,
                                    cfg=types.SimpleNamespace(interrupt_voice_score=0.4))
+        me._one_of_us = lambda heard: VoiceSession._one_of_us(me, heard)
         return VoiceSession._family_voice(me, np.zeros(16000, dtype=np.float32), 16000)
 
     assert await ask("ok", match=object(), best=0.7) is True
@@ -1840,7 +1852,7 @@ async def test_only_a_family_voices_turn_gets_an_answer() -> None:
         return types.SimpleNamespace(
             cfg=types.SimpleNamespace(listen_to=listen_to, log_words=False), _voices=lambda: object() if voices else None,
             _heard_audio=collections.deque([np.zeros(16000 * 5, dtype=np.float32)]), _says_stop=lambda text: stop,
-            _family_voice=family_voice, _now=lambda: 0.0)
+            _family_voice=family_voice, _now=lambda: 0.0, one=None)
 
     me.asked = []
     turn = VoiceSession._not_the_familys

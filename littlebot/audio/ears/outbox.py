@@ -5,6 +5,10 @@ second is always kept (in memory only), so the word that made LittleBot stop isn
 moment behind; :class:`Outbox` catches up while they talk, by shortening their pauses and leaving out a pitch
 period here and there (they seem to speak a tenth faster), so the far end notices soon after them that they are
 done. A far end that takes sound faster than it is said (speech-to-text) gets all of it at once instead.
+
+Somebody may have to be listened to for a moment before it is clear whether they are the one the conversation is with
+(littlebot/audio/ears/attention.py). Meanwhile nothing is sent at all (:meth:`Outbox.wait`), also no silence where the
+far end can do without: it would hear a pause that wasn't there.
 """
 
 from __future__ import annotations
@@ -46,17 +50,23 @@ class Outbox:
             return
         first = max(self._sent + 1, self._number + 1 - max(0, round(last_s * RATE / HOP)))
         self._adding = self.is_open = True
+        self._holding = False
         self._pause = self._since_skip = 0
         self._queue([b for b in self._ring if b[0] >= first])
 
+    def wait(self) -> None:
+        """Whether what is heard now is to be sent isn't known yet: :meth:`open` or :meth:`finish` will tell."""
+        self.finish()
+        self._holding = True
+
     def finish(self) -> None:
         """Nothing new is sent; what waits still is."""
-        self._adding = False
+        self._adding = self._holding = False
         if not len(self._wait):
             self.is_open = False
 
     def shut(self) -> None:
-        self.is_open = self._adding = False
+        self.is_open = self._adding = self._holding = False
         self._wait = np.zeros(0, dtype=np.float32)
         self._speech = np.zeros(0, dtype=bool)  # per sample waiting: somebody was talking
         self._sent = self._number  # everything up to this block was sent (or is too late)
@@ -77,7 +87,7 @@ class Outbox:
     def take(self, everything: bool = False) -> np.ndarray:
         """10 ms to send now, or ``everything`` that waits (for a far end that takes sound faster than it is said)."""
         if not self.is_open:
-            return np.zeros(HOP, dtype=np.float32)
+            return np.zeros(0 if everything and self._holding else HOP, dtype=np.float32)
         if everything:
             out = self._wait if len(self._wait) else np.zeros(HOP, dtype=np.float32)
             self._leave_out(len(self._wait))

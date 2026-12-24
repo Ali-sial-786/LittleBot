@@ -166,6 +166,7 @@ EARCON_QUIET_SECONDS = 0.6
 EARCON_QUIET_NO_EC_SECONDS = 0.8
 EARCON_OVER_SPEECH_VOLUME = 0.6  # x the volume: the earcon when they may still go on (it is cancelled out better)
 TALK_WAIT_SECONDS = 1.5  # never longer (a noisy room is neither): then as if they went on
+PHRASE_MARGIN_S = 0.15  # the recogniser's word times aren't exact: the wake phrase may have begun this much earlier
 WAKE_CUT_MARGIN = 0.03  # start the carried words this much before the wake phrase's end (the recogniser's step)
 CARRY_WAIT_SECONDS = 5.0  # after the wake phrase: keep what they say this long at most until live voice takes over
 # Live voice opens its own stream once this one is closed; what is said in between (~0.1-0.3 s) is lost. So
@@ -357,6 +358,26 @@ def wake_phrase_end(result: dict[str, Any], words: Sequence[str],
             except (IndexError, KeyError, TypeError, ValueError):
                 return None, after
     return None, 0
+
+
+def wake_phrase_seconds(result: dict[str, Any], words: Sequence[str]) -> float | None:
+    """How long it took to say the wake phrase ``words`` in a recogniser result, or None. The recogniser counts the
+    silence before the first word of a sentence into it: such a first word is taken to be as long as the others."""
+    items = [w for w in result.get("result") or [] if isinstance(w, dict)]
+    toks = [str(w.get("word", "")).lower() for w in items]
+    ph, n = tuple(words), len(words)
+    for i in range(len(toks) - n + 1):
+        if n and tuple(toks[i:i + n]) == ph:
+            try:
+                times = [(float(w["start"]), float(w["end"])) for w in items[i:i + n]]
+            except (KeyError, TypeError, ValueError):
+                return None
+            took = times[-1][1] - times[0][0]
+            if n > 1:
+                rest = times[-1][1] - times[1][0]
+                took = min(took, rest * n / (n - 1))
+            return took if took > 0 else None
+    return None
 
 
 _ENDPOINT_RULE = re.compile(r"^--endpoint\.rule([234])\.min-trailing-silence=.*$", re.M)
@@ -1562,16 +1583,18 @@ class WakeWordService(Service):
         words = dict(self._phrases).get(phrase) or tuple(phrase.split())
         end, after = wake_phrase_end(result, words, self.cfg.min_confidence)
         cut = None if end is None else max(0, int((end - WAKE_CUT_MARGIN) * rate))
-        return self._carry_at(heard, cut, rate, phrase, kept_talking=after > 0 or talking or phrase == FOLLOW_UP)
+        return self._carry_at(heard, cut, rate, phrase, kept_talking=after > 0 or talking or phrase == FOLLOW_UP,
+                              seconds=wake_phrase_seconds(result, words))
 
     def _carry_at(self, heard: PreRoll, cut: int | None, rate: int, phrase: str, *,
-                  kept_talking: bool = False) -> SpeechCarry:
+                  kept_talking: bool = False, seconds: float | None = None) -> SpeechCarry:
         """The carry: what was heard before sample ``cut`` is the wake phrase, the rest is what they said after."""
         carry = SpeechCarry(rate, phrase=phrase, quiet_level=self._quiet_level(),
                             kept_talking=kept_talking, keep_voice=self._voices_on())
         before = heard.before(cut)
         carry.keep_wake_phrase(before)  # who said it (littlebot/voices/call.py); only with keep_voice
-        carry.keep_phrase(before)  # the assistant's speech-to-text hears it whole, then takes it off the words
+        # the assistant's speech-to-text hears it whole, then takes it off the words; and it tells whose voice counts
+        carry.keep_phrase(before, None if seconds is None else seconds + PHRASE_MARGIN_S)
         for block in heard.since(cut):
             carry.add(block)
         heard.clear()

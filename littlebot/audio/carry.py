@@ -9,6 +9,10 @@ Privacy: the audio lives in memory only, in this object, and is never written an
 (``drop``) when the call can't start, doesn't connect or ends, and handed over once (``take``). LittleBot's own
 sounds are never added: the wake word leaves out what the microphone hears while LittleBot makes a sound.
 
+Whose conversation it is: the wake phrase is also the moment of their voice by which LittleBot's ears tell them from
+everybody else in the room (``moment``; littlebot/audio/ears/follow.py). That works without knowing who it is, and like
+the rest it stays in memory, for this conversation only.
+
 Who said it: only while "Recognise family voices" is on (``keep_voice``), the carry also holds the wake phrase
 itself and the first ``VOICE_KEEP_SECONDS`` of what followed, for the call to recognise the voice
 (littlebot/voices/call.py, ``voice_audio``); that copy is dropped as soon as the call has looked at it
@@ -36,6 +40,7 @@ VOICE_KEEP_SECONDS = 5.0  # keep_voice: the wake phrase plus at most this much o
 # keep_phrase: the end of what was heard before the carry ("...bot"). Speech-to-text works through what it is sent
 # at about real time: 2.5 s of it delayed the end of their turn by ~2 s (the robot, 2026-10-31).
 PHRASE_KEEP_SECONDS = 0.6
+MOMENT_SECONDS = 1.2  # keep_phrase: "Hey LittleBot" takes about 0.8 s, said slowly more
 # The carry starts where the recogniser says the wake phrase ended, often inside "bot": on the robot (2026-10-31)
 # the echo-cancelled microphone stayed louder than a pause for ~0.3 s more (the rest of the word and its tail), and
 # a bare "hey little bot" was taken for going on talking (no earcon). Speech in that stretch isn't ``talk_seconds``.
@@ -139,6 +144,7 @@ class SpeechCarry:
         self._voice_n = 0
         self._voice_max = int(VOICE_KEEP_SECONDS * self.sample_rate)
         self._phrase: np.ndarray | None = None  # the wake phrase, for speech-to-text (keep_phrase)
+        self._moment = np.zeros(0, dtype=np.float32)  # ... and all of it, for their voice (moment)
 
     # ------------------------------------------------------------ filling (the wake word's thread)
     def add(self, chunk: np.ndarray, talking: bool | None = None) -> bool:
@@ -195,13 +201,22 @@ class SpeechCarry:
             self._chunks = []
             self._voice, self._voice_n, self.keep_voice = [], 0, False
             self._phrase = None
+            self._moment = np.zeros(0, dtype=np.float32)
 
-    def keep_phrase(self, blocks: list[np.ndarray]) -> None:
-        """What was heard just before the carry (the wake phrase: its last PHRASE_KEEP_SECONDS), for speech-to-text."""
+    def keep_phrase(self, blocks: list[np.ndarray], seconds: float | None = None) -> None:
+        """What was heard just before the carry, the wake phrase: its last PHRASE_KEEP_SECONDS for speech-to-text, all
+        of it for :meth:`moment` (it took ``seconds``, if the wake word can tell)."""
         with self._lock:
             if self.state != "dropped" and blocks:
                 x = np.concatenate([np.asarray(b, dtype=np.float32).reshape(-1) for b in blocks])
                 self._phrase = x[-int(PHRASE_KEEP_SECONDS * self.sample_rate):].copy()
+                least = MOMENT_SECONDS if seconds is None else min(MOMENT_SECONDS, max(PHRASE_KEEP_SECONDS, seconds))
+                self._moment = x[-int(least * self.sample_rate):].copy()
+
+    def moment(self) -> np.ndarray:
+        """The wake phrase as they said it (a copy; empty without one, or once dropped)."""
+        with self._lock:
+            return self._moment.copy()
 
     def take_phrase(self) -> np.ndarray:
         """The wake phrase, once (empty afterwards, or without one)."""
