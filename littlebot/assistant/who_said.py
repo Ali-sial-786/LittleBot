@@ -104,7 +104,7 @@ class Story:
         self.voices = voices  # everybody who said anything in it; the first is theirs, whose conversation it is
         self.last = last  # who talked last (two, if they talked at once; NOBODY: somebody of whom nothing is kept)
         self.said = said  # which of the parts that are still open were theirs
-        self.theirs, self.others = theirs, others  # so many parts were, in all, and so many weren't
+        self.theirs, self.others = theirs, others  # so many parts were, in all, and so many were said by one of the others
 
 
 NOBODY = -1
@@ -236,7 +236,7 @@ class WhoSaid:
                 else:
                     voices, last = s.voices, (NOBODY,)
                 _add(ways, s.weight + math.log(p) + fits, voices, last, (*s.said, k == 0), s.theirs + (k == 0),
-                     s.others + (k > 0))
+                     s.others + (0 < k < n or k == n and not mixed))
         return _likeliest(ways)
 
     def _fits(self, s: Story, k: int, part: Part) -> tuple[float, Voice]:

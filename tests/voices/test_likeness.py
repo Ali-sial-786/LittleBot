@@ -91,6 +91,31 @@ def test_a_sketch_gets_better_with_every_stretch() -> None:
     assert s.odds(some(8, 256), 1.0) is None  # another model's
 
 
+@pytest.mark.parametrize("size", [512, 704, 256])
+def test_a_look_compared_with_many_says_what_the_sketch_says(size: int) -> None:
+    v = some(7, size)
+    look = K.Look(like(v, 0.6), 1.0)
+    assert look.odds(K.Sketch()) is None  # nothing is known of them
+    for known in (K.Sketch(v, 1.0), K.Sketch(v, 9.0), K.Sketch(some(8, size), 3.0)):
+        assert look.odds(known) == pytest.approx(known.odds(look.voiceprint, look.seconds), abs=1e-3)
+    sketch = K.Sketch(some(8, size), 1.0)
+    before = look.odds(sketch)
+    for i in range(3):
+        sketch.add(like(v, 0.6, seed=20 + i), 1.0)
+    assert look.odds(sketch) > before + 1  # (what was worked out for the old one isn't used any more)
+
+
+def test_a_sketch_and_a_stretch_more_is_another_sketch() -> None:
+    a, b = some(1), like(some(1), 0.5)
+    one = K.Sketch(a, 2.0)
+    more = one.plus(b, 1.0)
+    assert one.seconds == 2.0 and np.allclose(one.voiceprint, a, atol=1e-5)
+    both = K.Sketch(a, 2.0)
+    both.add(b, 1.0)
+    assert more.seconds == 3.0 and np.allclose(more.voiceprint, both.voiceprint, atol=1e-5)
+    assert one.plus(b, 0.0).seconds == 2.0
+
+
 def test_whose_voice_it_is_among_the_saved_ones() -> None:
     a, b = some(1, 704), some(2, 704)
     old = K.halves(some(3, 704))[0]  # saved before there was a second model

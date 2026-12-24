@@ -28,6 +28,9 @@ STEP = 320  # 20 ms
 PER_WORD_S = 0.4
 TURN_ENDS_S = 0.7  # speech-to-text: silence that ends a turn
 FIRST_LEVEL, PER_SENTENCE = 0.05, 0.002  # how loud a sentence is says which one it is
+# How sure the ears are that the one they follow is talking, and somebody else, when they get it wrong (they are seldom
+# quite sure then) or can't tell
+WRONG = {"them": (0.8, 0.2), "others": (0.2, 0.8), "?": (0.8, 0.8), "others?": (0.4, 0.6)}
 
 
 def one_hot_engine() -> FakeSpeakerEngine:
@@ -66,8 +69,8 @@ class Room:
         return (level * np.sin(2 * np.pi * SPEAKER_HZ[who] * t)).astype(np.float32)
 
     def says(self, who: int, words: str, *, seconds: float | None = None, ears: str = "", then: float = 0.0) -> None:
-        """``ears``: what LittleBot's ears take it for ("them": the one it is talking with, "others", "?": they can't tell);
-        "": what is true. ``then``: quiet for so long afterwards."""
+        """``ears``: what LittleBot's ears take it for ("them": the one it is talking with, "others", "others?": rather
+        somebody else, "?": they can't tell); "": what is true. ``then``: quiet for so long afterwards."""
         for block in self._sound(who, words, seconds).reshape(-1, STEP):
             self.steps.append((block, [who], ears))
         self.quiet(then)
@@ -171,13 +174,11 @@ class EarsAudio(FakeCallAudio):
         while one is not None and any(not t.done() for t in one._checks):  # noqa: SLF001 - voiceprints come in time
             await asyncio.sleep(0.001)
         block, who, ears = self.room.steps.popleft() if self.room.steps else (np.zeros(STEP, np.float32), [], "")
-        them = self.whom in who if not ears else ears != "others"
-        others = any(w != self.whom for w in who) if not ears else ears != "them"
+        them, others = WRONG[ears] if ears else (0.97 if self.whom in who else 0.03,
+                                                 0.97 if any(w != self.whom for w in who) else 0.03)
         pcm = np.round(block * 32767).astype(np.int16)
-        sure = 0.97 if not ears else 0.8  # (they are seldom quite sure when they are wrong)
-        self.piece = SimpleNamespace(room=pcm, them=sure if them else 1 - sure, others=sure if others else 1 - sure,
-                                     talking=bool(who), sent=True, voice_on=False, left_out=others and not them,
-                                     held_back=False)
+        self.piece = SimpleNamespace(room=pcm, them=them, others=others, talking=bool(who), sent=True, voice_on=False,
+                                     left_out=others >= 0.5 > them, held_back=False)
         self.frame_talking = bool(who)
         return pcm
 

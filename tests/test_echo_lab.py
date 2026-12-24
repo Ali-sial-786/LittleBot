@@ -91,6 +91,15 @@ def test_a_measurement_says_how_much_is_left_and_whether_it_gets_worse(tmp_path)
     assert r == rate and len(back) == len(voice) and np.abs(back - voice).max() < 1e-3
 
 
+def test_whose_voice_interrupts_is_a_switch(capsys):
+    from littlebot.core.config import AssistantConfig
+
+    for who in ("starter", "family", "anyone"):
+        assert lab.parse_pairs([f"voices={who}"]) == {"voices": who}
+        assert AssistantConfig(interrupt_voices=who).interrupt_voices == who
+    assert lab.main(["set", "voices=nobody"]) == 2 and "starter" in capsys.readouterr().out
+
+
 def test_the_help_and_bad_switches(capsys):
     assert lab.main(["set", "copy=maybe"]) == 2 and "on or off" in capsys.readouterr().out
     with pytest.raises(SystemExit):

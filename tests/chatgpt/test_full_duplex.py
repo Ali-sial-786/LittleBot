@@ -464,6 +464,49 @@ async def test_ears_that_break_leave_a_conversation_one_at_a_time(make, caplog):
     t.audio.close()
 
 
+async def test_the_voice_it_follows_is_kept_when_the_devices_are_opened_again(make, monkeypatch):
+    t = make()
+    t.hooks()
+    a, got = t.audio, []
+    monkeypatch.setattr(a.engine, "follow", lambda moment, voiceprint=None, *, more=False: got.append(
+        (None if moment is None else len(moment), voiceprint is not None, more)))
+    moment, voiceprint = np.full(12000, 0.1, dtype=np.float32), np.ones(512, dtype=np.float32) / np.sqrt(512)
+    assert a.follows and not a.following
+    a.follow(moment)
+    a.follow(moment, voiceprint, more=True)  # they said more, and there is a voiceprint now
+    assert a.following and got == [(12000, False, False), (12000, True, True)]
+    a.reopen()
+    assert got[2:] == [(24000, True, False)]  # all that is known of them, from the start
+    for _ in range(9):
+        a.follow(moment, more=True)
+    del got[:]
+    a.reopen()
+    assert got == [(6 * 16000, True, False)]  # (never more than six seconds are kept)
+    a.follow(None)
+    del got[:]
+    a.reopen()
+    assert not a.following and got == []
+    a.close()
+
+
+async def test_somebody_who_says_its_name_is_the_one_it_follows_then(make, caplog):
+    t = make()
+    t.hooks()
+    a = t.audio
+    a.follow(np.full(12000, 0.1, dtype=np.float32), np.ones(512, dtype=np.float32) / np.sqrt(512))
+    said = np.full(9600, 0.2, dtype=np.float32)
+    with caplog.at_level(logging.INFO):
+        a._event("named", {"samples": said, "them": False})  # noqa: SLF001 - (what the sound process says)
+        await t.tick()
+    assert t.what == ["named"] and t.events[0][1]["them"] is False and t.events[0][1]["samples"] is said
+    assert "somebody else said LittleBot's name" in caplog.text
+    got = []
+    a.engine.follow = lambda moment, voiceprint=None, *, more=False: got.append((moment, voiceprint, more))
+    a.reopen()
+    assert len(got) == 1 and np.allclose(got[0][0], said) and got[0][1] is None  # (not the other one's voiceprint)
+    a.close()
+
+
 # ------------------------------------------------------------------ as the assistant uses it (littlebot/assistant)
 def assistant(**switches: Any) -> Any:
     """What AssistantService sets before it is opened."""
