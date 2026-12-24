@@ -47,9 +47,9 @@ KEEP_S = 12.0  # of the microphone
 EARS_MOST = 6.0  # the ears are never surer than this of a moment (odds, natural logarithm)
 TURNS, TURNS_S, LOOKS_BACK_S = 1.5, 0.16, 0.24  # another voice: the ears lead the other way by so much for so long
 AGAIN = 5  # it is looked at again after so many more steps of talking
-SURE = 2.5  # odds (natural logarithm: twelve to one) from which on it is handed over while it is being said
+SURE = 0.55  # odds (natural logarithm: a little likelier than not) from which on it is handed over while it is being said
 SURELY_NOT = -4.0  # ... and from which on it needn't be kept
-IN_DOUBT = -1.0  # all is known of it: from here on it is theirs
+IN_DOUBT = -2.8  # all is known of it, and it was somebody else unless it is this likely (one to sixteen) that it was them
 DOUBT_S = 4.0  # as long as somebody talks on, it stays open for so long at most whose words those were
 MUFFLED = 0.0  # below this the ears took it for somebody else's, and have left hardly anything of it: all of it, then
 COMPANY = 0.25, 0.6  # somebody talked for less of the time before "Hey LittleBot" than that: there is no company; for more:
@@ -350,8 +350,8 @@ class Partner:
             enough = known or (self._number - part.first) * STEP_S >= DOUBT_S and part.over and not part.waits
             if part.theirs is not True and (part.odds >= SURE and not part.blip or enough and part.odds >= IN_DOUBT):
                 self._hand_over(part)
-            elif part.theirs is None and (part.odds <= SURELY_NOT or enough):
-                part.theirs = False
+            elif part.theirs is None and (enough or part.odds <= SURELY_NOT and (part.over or not part.blip)):
+                part.theirs = False  # (the first moment of somebody's talking says nothing yet about who it is)
         while self._open and self._open[0].over and not self._open[0].waits and (
                 known and now is None or (self._number - self._open[0].first) * STEP_S >= DOUBT_S):
             self._close(self._open[0])

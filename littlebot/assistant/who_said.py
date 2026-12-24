@@ -18,9 +18,9 @@ is a part of their voice here: ears that keep saying "somebody else" about the v
 believed for long. The people on Who's who (:class:`~littlebot.voices.likeness.Saved`) count as well: a voice of this
 conversation that is most likely Ali's is compared with Ali's saved voice too, and then nobody else's here is Ali's.
 
-The numbers were tuned on 192 made-up conversations of 40 people in simulated rooms, with the television on, somebody
-talking over them, and nobody else at all (docs/VOICES.md). Nothing here is kept: numbers, in memory, for as long as the
-conversation lasts.
+The numbers were tuned on 455 made-up conversations of 40 people in simulated rooms: nobody else there, somebody talking
+after them, over them or all the time, the television on (docs/VOICES.md). Nothing here is kept: numbers, in memory, for as
+long as the conversation lasts.
 """
 
 from __future__ import annotations
@@ -39,25 +39,28 @@ UNLIKELY = 12.0  # ... and none that is less likely than the best one by so much
 VOICES = 6  # they, and so many others less one; whoever comes after that is just somebody else
 
 # Before a word of it was heard: whose is what is said next?
-GOES_ON, GOES_ON_S = 0.3, 0.5  # whoever talked last goes on: so likely, and less the longer the pause ...
-BOTH_GO_ON = 0.3  # ... if two talk at once now
-AT_ONCE, AT_ONCE_S = (0.98, 0.7), 3.0  # ... and whoever has just said "Hey LittleBot": (nobody talked before, somebody did)
-JOINS, JOINS_PARTS = (0.1, 0.5), 20.0  # if not: somebody else joins them (the same), less likely the longer nobody has
+GOES_ON, GOES_ON_S = 0.37, 0.74  # whoever talked last goes on: so likely, and less the longer the pause ...
+BOTH_GO_ON = 0.18  # ... if two talk at once now
+AT_ONCE, AT_ONCE_S = (0.98, 0.94), 5.0  # ... and whoever has just said "Hey LittleBot": (nobody talked before, somebody did)
+JOINS, JOINS_PARTS = (0.07, 0.8), 27.0  # if not: somebody else joins them (the same), less likely the longer nobody has
 COMPANY = 0.5  # it isn't known whether anybody talked before
-OTHERS = 0.55, 0.55  # others are there: it is one of them (the same) ...
-SOMEBODY_NEW, MORE_NEW = (0.1, 0.1), 0.2  # ... and nobody who has said anything before (the same): the likelier the more of
+OTHERS = 0.68, 0.69  # others are there: it is one of them (the same) ...
+SOMEBODY_NEW, MORE_NEW = (0.04, 0.1), 0.26  # ... and nobody who has said anything before (the same): the likelier the more of
 # them there are already (the television), and the less the more they have said without anybody new among them (a family)
 
-# What it sounds like. How well it fits a voice, by its voiceprint (likeness.odds, times VOICE), and by the ears: they
-# lead by so much for the one they follow, and for somebody else: (on average, how much that differs from one person to
-# the next, and from one second of a person to the next).
-VOICE, EVEN = 0.56, 0.35
-EARS, EARS_SHORT = 0.32, 0.54  # what that is worth; ... of less talking than a voiceprint takes
-THEM = (0.71, 4.6, 0.5), (0.29, -0.4, 2.75), 1.9
-OTHER = (0.73, -5.0, 0.5), (0.27, -2.1, 2.2), 1.25
-BOTH_VOICE, BOTH_EARS, BOTH_EVEN = 0.63, 0.3, 3.3  # two at once: one of them is ... (the ears: how sure they hear them)
-ALONE, ALONE_SHORT, ALONE_BOTH, ALONE_EVEN = 0.84, 0.6, 0.2, -0.5  # the ears, when there are no voiceprints at all
-FAMILY, FAMILY_HERE = 0.5, 0.5  # a voice on Who's who: what the saved voice is worth, and theirs of this conversation
+# What it sounds like. How well it fits a voice, by its voiceprint (likeness.odds, times VOICE), and by the ears. How the
+# ears lead for a voice is of one of two kinds: most of those they follow they know well, and some hardly at all; and most of
+# the others are nothing like it, and some are. For each kind: (how many voices are of it, how much the ears lead for them on
+# average, and how much that differs from one voice to the next). Last: how much it differs from one second of a voice to
+# the next.
+VOICE, EVEN = 1.13, 0.18
+EARS, EARS_FIRST = 0.42, 1.29  # what that is worth beside a voiceprint; ... as long as there is none of what was said
+THEM = (0.81, 4.2, 2.5), (0.19, 0.15, 1.5), 2.7
+OTHER = (0.57, -6.4, 1.7), (0.43, -3.0, 0.6), 1.5
+BOTH_VOICE, BOTH_EARS, BOTH_EVEN = 0.47, 0.16, 2.5  # two at once: one of them is ... (the ears: how sure they hear them)
+ALONE, ALONE_BOTH, ALONE_EVEN = 0.9, 0.2, 0.0  # the ears, when there are no voiceprints at all
+FAMILY, FAMILY_HERE, FAMILY_NEW = 1.0, 0.8, 1.2  # a voice on Who's who: what the saved voice is worth, and theirs of this
+# conversation; ... the saved one, when nothing was heard of them here yet
 MOST = 12.0  # nothing is surer than this
 
 
@@ -265,7 +268,7 @@ class WhoSaid:
         if part.mixed:
             worth, even = (BOTH_EARS, BOTH_EVEN) if self.voiceprints else (ALONE_BOTH, ALONE_EVEN)
             return x + (worth * (part.mean_them - even) if them is None else 0.0)
-        worth = (EARS_SHORT if part.short else EARS) if self.voiceprints else ALONE_SHORT if part.short else ALONE
+        worth = ALONE if not self.voiceprints else EARS if part.look is not None else EARS_FIRST
         return x + worth * _leads(voice, them is None, part.mean_lead)
 
     def _with_family(self, voice: Voice, them: Voice | None, part: Part, here: float) -> float:
@@ -274,8 +277,8 @@ class WhoSaid:
         saved = part.of_family(self.family)
         free = [1.0] * len(saved) if them is None else [1.0 - p for p in them.who(self.family, [1.0] * len(saved))[0]]
         who, new = voice.who(self.family, free)
-        if voice.sketch.seconds > 0:
-            saved = [FAMILY * x + FAMILY_HERE * here for x in saved]
+        saved = [FAMILY * x + FAMILY_HERE * here for x in saved] if voice.sketch.seconds > 0 else \
+            [FAMILY_NEW * x for x in saved]
         return math.log(sum(p * math.exp(min(MOST, x)) for p, x in zip(who, saved)) + new * math.exp(min(MOST, here)))
 
 

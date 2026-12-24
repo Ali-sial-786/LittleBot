@@ -19,9 +19,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+from made_up_voices import usual_engine, voiceprint  # tests/ is on the path
 
 from littlebot.audio.carry import SpeechCarry
-from littlebot.testing import SPEAKER_HZ, FakeCallAudio, FakeSpeakerEngine, FakeSTT, FakeSTTStream, FakeTTS
+from littlebot.testing import SPEAKER_HZ, FakeCallAudio, FakeSTT, FakeSTTStream, FakeTTS
 
 RATE = 16000
 STEP = 320  # 20 ms
@@ -31,13 +32,6 @@ FIRST_LEVEL, PER_SENTENCE = 0.05, 0.002  # how loud a sentence is says which one
 # How sure the ears are that the one they follow is talking, and somebody else, when they get it wrong (they are seldom
 # quite sure then) or can't tell
 WRONG = {"them": (0.8, 0.2), "others": (0.2, 0.8), "?": (0.8, 0.8), "others?": (0.4, 0.6)}
-
-
-def one_hot_engine() -> FakeSpeakerEngine:
-    """The usual voice model, as far as LittleBot can tell, for people who sound nothing alike."""
-    engine = FakeSpeakerEngine(table={k: np.eye(192)[k] for k in range(len(SPEAKER_HZ))})
-    engine.name = "wespeaker_en_voxceleb_CAM++.onnx"
-    return engine
 
 
 def tones(block: np.ndarray) -> dict[int, float]:
@@ -110,10 +104,10 @@ class Room:
         from littlebot.testing import make_test_context
         from littlebot.voices.service import VoiceRecognition
 
-        ctx = make_test_context(assistant={"pipeline": "cascade", "follow_up_seconds": 1.0, "first_words_seconds": 3.0,
+        ctx = make_test_context(assistant={"pipeline": "cascade", "follow_up_seconds": 15.0, "first_words_seconds": 15.0,
                                            "card_backup": False, "ask_names": False, **cfg})
         ctx.privacy.set(cloud_enabled=True, voice_recognition_enabled=voices)
-        ctx.voices = VoiceRecognition(ctx, engine=one_hot_engine())
+        ctx.voices = VoiceRecognition(ctx, engine=usual_engine())
         tts = FakeTTS()
         ctx.assistant = AssistantService(ctx, audio_factory=lambda: self.audio, stt_factory=lambda: self.stt,
                                          tts_factory=lambda: tts, brain=Brain(ctx, provider=brain))
@@ -124,7 +118,7 @@ class Room:
         """``name`` is on Who's who, and has recorded their voice."""
         store = svc.ctx.voices.store
         person = int(store.people.add_person(name, role)["id"])
-        store.add(person, np.eye(192)[who], "dashboard", 9.0)
+        store.add(person, voiceprint(who, 1, 9.0, day=1), "dashboard", 9.0)
         return person
 
 
@@ -251,4 +245,4 @@ async def until_over(svc: Any, room: Room, timeout: float = 20.0) -> None:
     raise AssertionError("the conversation went on and on")
 
 
-__all__ = ["EarsAudio", "HearingSTT", "Room", "begin", "one_hot_engine", "tones", "until_over"]
+__all__ = ["EarsAudio", "HearingSTT", "Room", "begin", "tones", "until_over"]

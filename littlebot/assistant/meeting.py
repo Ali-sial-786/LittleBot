@@ -36,7 +36,7 @@ from littlebot.voices.likeness import NEW, Saved, Sketch
 
 log = logging.getLogger("littlebot.assistant")
 
-ENOUGH_S = 1.5  # of their voice, before it says it is new
+ENOUGH_S = 2.0  # of their voice ("Hey LittleBot" and a short question), before it says it is new
 SAME = 1.0  # odds (littlebot/voices/likeness.py): it is a stranger who has been asked before
 NOT_SOON_S = 3600.0  # ... and didn't answer: not again for so long
 MOST_STRANGERS = 20

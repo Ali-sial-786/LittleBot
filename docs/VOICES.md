@@ -39,11 +39,12 @@ many mistakes.
 
 **Somebody new.** "Hey LittleBot, what's the weather tomorrow?" in a voice it has never heard: it answers. Then: "By the way,
 I don't think we've met, and I'd like to remember your voice for next time. What's your name?" "I'm Tom." "Nice to meet you,
-Tom! I'll know your voice next time." Tom is on Who's who from then on, together with one voiceprint of what he said in this
+Tom! I'll know your voice next time." Tom is on Who's who from then on, together with one voiceprint of what was said in this
 conversation. In detail:
 
-* It asks once, after an answer, when it is at least 90 % sure that it is nobody it knows, and has heard at least 1.5 s of
-  their voice. Not while a game, a video or music is about to start, nor after an answer that ends in a question.
+* It asks once, after an answer, when it is at least 80 % sure that it is nobody it knows, and has heard at least 2 s of
+  their voice ("Hey LittleBot" and a short question). Not while a game, a video or music is about to start, nor after an
+  answer that ends in a question.
 * "I'm Tom" is understood on the robot. "Tom, and that's my sister over there", "guess!" or "why?" goes to the brain, which
   knows that LittleBot has asked.
 * Speech recognition writes names down wrong now and then. LittleBot says the name, so it can be put right at once ("no, it's
@@ -243,5 +244,5 @@ or nobody recorded it is as `starter`, and the log says so. An answer never wait
 check: the brain starts anyway, and the answer is dropped before it is heard if it turns out to be somebody else's.
 
 Tests use `littlebot.testing.FakeSpeakerEngine` (fake speaker k is a steady tone) and `speaker_tone`, whole conversations of
-made-up people (`tests/assistant/talkers.py`, `made_up_voices.py`) and recorded voices in a made-up room
+made-up people (`tests/assistant/talkers.py`, `tests/made_up_voices.py`) and recorded voices in a made-up room
 (`tests/audio/room.py`); `tests/voices/test_voices_real_model.py` runs the real models when they are installed.

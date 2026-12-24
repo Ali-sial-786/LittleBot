@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from made_up_voices import voiceprint  # tests/ is on the path
 from talkers import Room, begin, until_over  # tests/assistant is on the path, as for test_lipsync
 from test_session import Scripted
 
@@ -155,7 +156,7 @@ async def test_the_voice_that_is_saved_is_theirs_alone() -> None:
     room.says(TOM, "I'm Tom", then=1.0)
     await _conversation(svc, room, TOM)
     tom = svc.ctx.voices.store.known()[0]
-    assert tom.name == "Tom" and tom.centre[TOM] > 0.99 and abs(tom.centre[KIM]) < 0.01
+    assert tom.name == "Tom" and np.dot(tom.centre, voiceprint(TOM)) > 0.999
 
 
 # ------------------------------------------------------------ what they say

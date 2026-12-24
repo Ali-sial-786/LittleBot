@@ -87,7 +87,22 @@ async def test_without_voice_recognition_the_ears_tell() -> None:
     room.says(SAM, "and what about tomorrow", then=1.0)
     await _talk(svc, room)
     assert brain.questions == ["what is the weather today", "and what about tomorrow"]
-    assert svc.ctx.voices._engine.calls == 0  # noqa: SLF001 - no voiceprint of anybody
+    assert svc.ctx.voices._engine.first.calls == 0  # noqa: SLF001 - no voiceprint of anybody
+
+
+async def test_when_nobody_can_tell_whose_words_those_were_the_brain_is_told_so() -> None:
+    """In doubt they are heard: better a word too many than being deaf. (People were talking before "Hey LittleBot", the
+    ears can't tell who this is, and there are no voiceprints.)"""
+    room, brain = Room(), Scripted(["Sunny."], ["[silent]"], ["Rain."])
+    svc, tts = room.robot(brain, voices=False)
+    room.says(SAM, "what is the weather today", then=1.5)
+    room.says(KIM, "did you feed the cat", ears="others?", then=1.5)
+    room.says(SAM, "and what about tomorrow", then=1.0)
+    await _talk(svc, room, company=1.0)
+    assert brain.questions == ["what is the weather today", "did you feed the cat", "and what about tomorrow"]
+    doubt = ["didn't quite sound like the one you are talking with" in asked for asked in brain.asked]
+    assert doubt == [False, True, False]
+    assert "silent" not in " ".join(tts.said)
 
 
 async def test_listening_to_anyone_is_a_setting() -> None:

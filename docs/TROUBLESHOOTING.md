@@ -158,6 +158,24 @@ YouTube in Chromium, `aplay` / `speaker-test` without `-D`, and LittleBot withou
    `.venv/bin/python scripts/check_hearing.py`). It takes a minute and says what would help.
 3. [EARS.md](EARS.md#if-it-doesnt-hear-you): where to put the microphone, the volume, the settings, the journal's lines.
 
+## Several people in the room
+
+LittleBot listens to whoever said "Hey LittleBot" ([ASSISTANT.md](ASSISTANT.md#one-person-at-a-time)).
+
+- **It doesn't answer me** (any more): say "Hey LittleBot" yourself. That always works, also in the middle of somebody else's
+  conversation, and from then on it is yours.
+- **It answers what others say:** switch on **Recognise family voices** (dashboard, Privacy). Who's who says whether the voice
+  models are there; without them LittleBot goes by the sound of "Hey LittleBot" alone. It gets better still with the
+  family's voices recorded.
+- **It never asks a visitor for their name:** the same switch, and **Ask new people for their name** (Who's who).
+- **Everybody is to be heard** (a quiz with the whole family): Who's who → **Who LittleBot listens to in a conversation** →
+  **Everybody who talks**.
+
+What it decided, in numbers: `grep -a "the one it talked with" data/logs/littlebot.log | tail`. More:
+[VOICES.md](VOICES.md#6-troubleshooting).
+
+## "Hey LittleBot" and "stop" during a song or a video
+
 "Hey LittleBot" and "stop" work in the quiet but not during a song or a video: LittleBot's sound has to go through PipeWire
 for that ([PI_SETUP.md](PI_SETUP.md#echo-cancelling)). `.venv/bin/python scripts/diagnose.py --section audio` says whether it
 does (`ears_between`), and `scripts/setup_echo_cancel.sh --check` what to install or run (each FAIL line).

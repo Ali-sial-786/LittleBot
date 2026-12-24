@@ -79,7 +79,8 @@ The dashboard and the log can show which service would be used now and which was
 **Comparing listening services.** `assistant.stt_shadow: cartesia` sends every chat's sound to Cartesia
 Ink 2 as well as to the one that listens (Deepgram); `assistant.stt_shadow: [cartesia, assemblyai]` sends it
 to both. They only listen: what each hears is written to the log next to what Deepgram heard (only with
-`assistant.log_words: true`), and changes nothing. After a day,
+`assistant.log_words: true`), and changes nothing. All of them get the same sound: what the one LittleBot is talking with
+says, and silence where others talk ([ASSISTANT.md](ASSISTANT.md#one-person-at-a-time)). After a day,
 
 ```bash
 cd ~/LittleBot && .venv/bin/python scripts/stt_compare.py

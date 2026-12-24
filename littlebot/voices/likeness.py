@@ -49,7 +49,7 @@ HEARD_S, KNOWN_S = (0.5, 5.0), (1.0, 10.0)  # what was measured; more than that 
 HEARD_MOST_S, KNOWN_MOST_S = 3.0, 9.0  # ... within one conversation
 KNOWN = 0.7  # before anything is heard: it is one of the people LittleBot knows (they live here) ...
 SURE = 0.9  # it is them
-NEW = 0.9  # ... it is nobody LittleBot knows
+NEW = 0.8  # ... it is nobody LittleBot knows (less than one in a hundred who is on Who's who is taken for new then)
 
 
 def side_by_side(first: np.ndarray, second: np.ndarray) -> np.ndarray:

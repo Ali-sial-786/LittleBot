@@ -9,7 +9,7 @@ import math
 
 import numpy as np
 import pytest
-from made_up_voices import voiceprint  # tests/assistant is on the path, as for test_lipsync
+from made_up_voices import voiceprint  # tests/ is on the path
 
 from littlebot.assistant.partner import DOUBT_S, STEP, STEP_S, WAIT_S, Part, Partner, was_theirs
 
@@ -265,8 +265,11 @@ def test_what_a_turn_was_made_of() -> None:
 
 def test_everything_kept_back_can_be_let_go() -> None:
     """A voice game begins: everybody may talk."""
-    room = Room(late_s=1e6)
-    room.says(KIM, 0.9)
+    room = Room()
+    room.says(THEM, 1.5)
+    room.says(QUIET, 1.0)
+    room.late = 10 ** 6
+    room.says(KIM, 0.9, lead=-2.0)
     assert room.heard(KIM) == 0.0 and room.p.undecided_s > 0.5
     room.p.believe()
     room.says(QUIET, 0.02)
