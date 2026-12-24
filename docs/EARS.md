@@ -268,6 +268,7 @@ being played. Its noise suppression and automatic gain stay on; the ears are tra
 On the development computer the ears' calculations take 4.7 % of one core while something plays and 3 % in silence. The
 whole sound process, which wakes up for every 20 ms of sound, takes about 10 %. One core of a Raspberry Pi 5 is two to
 three times slower, so expect a fifth to a third of one of its four cores. The process needs about 50 MB of memory.
+`.venv/bin/python scripts/diagnose.py --section audio` measures it on the robot itself (`own_ears`).
 
 ### How the networks were made
 
@@ -306,4 +307,5 @@ through a real PipeWire with virtual devices. **Not yet on the robot.** What to 
 2. in a conversation, "stop" in the middle of a long answer stops it, and it doesn't stop by itself;
 3. "Hey LittleBot" works during a song and during a video;
 4. a song or story plays without crackling while a card is on the screen;
-5. `top` shows the sound process below about a third of one core.
+5. `scripts/diagnose.py --section audio` says how much of a processor core the ears need there: `own_ears` and
+   `ears_between` should both say PASS.

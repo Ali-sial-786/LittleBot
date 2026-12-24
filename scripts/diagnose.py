@@ -1089,6 +1089,42 @@ print(json.dumps({"version": sd.__version__, "portaudio": sd.get_portaudio_versi
 """
 
 
+# LittleBot's own ears (docs/EARS.md): do they run here, how much of one processor core do they need in the rhythm of a
+# conversation (20 ms of sound every 20 ms, 3 s long, no device needed), and does LittleBot's sound go through PipeWire?
+EARS_SNIPPET = r"""
+import json, os, sys, time
+os.environ["OPENBLAS_NUM_THREADS"] = os.environ["OMP_NUM_THREADS"] = "1"
+out = {}
+try:
+    import numpy as np
+    from littlebot.audio.ears.front import Ears
+    ears, rng = Ears(400), np.random.default_rng(0)
+    played, heard = ((v * rng.standard_normal((200, 160))).astype(np.float32) for v in (0.1, 0.02))
+    for i in range(50):
+        ears.step(played[i], heard[i])
+    cpu, start, n, longest = time.process_time(), time.monotonic(), 0, 0.0
+    while time.monotonic() - start < 3.0:
+        began = time.monotonic()
+        for i in (n, n + 1):
+            ears.step(played[i % 200], heard[i % 200])
+        n, took = n + 2, time.monotonic() - began
+        longest = max(longest, took)
+        time.sleep(max(0.0, 0.02 - took))
+    out.update(core=round((time.process_time() - cpu) / (time.monotonic() - start), 3), longest_ms=round(longest * 1000, 1))
+except Exception as e:
+    out["error"] = "%s: %s" % (type(e).__name__, e)
+try:
+    from littlebot.audio import devices as dev
+    dev.set_echo_cancel(sys.argv[1])
+    speaker = dev.SoundDeviceOutput(json.loads(sys.argv[2]))
+    speaker.open()
+    out.update(speaker=speaker.device_name, through=dev.plays_through_pipewire(speaker))
+except Exception as e:
+    out["speaker_error"] = str(e)
+print(json.dumps(out))
+"""
+
+
 def _alsa_list(cmd: str) -> list[dict[str, str]] | None:
     rc, out, _ = run_cmd([cmd, "-l"], timeout=6)
     if rc is None:
@@ -1106,6 +1142,41 @@ def _match_device(want: Any, devices: list[dict[str, Any]], key: str) -> bool | 
     if isinstance(want, int):
         return any(d["index"] == want for d in usable)
     return any(str(want).lower() in d["name"].lower() for d in usable)
+
+
+def _check_ears(r: Report, ctx: Ctx, real: bool) -> None:
+    """LittleBot's own ears (docs/EARS.md). ``real``: a real microphone and speaker are set."""
+    S = "audio"
+    mode = ctx.cfg("audio", "ears", default="auto")
+    if mode == "off":
+        r.add(S, "own_ears", "INFO", "switched off (audio.ears: off): LittleBot hears you less well while it talks",
+              hint="scripts/set_config.py audio.ears auto")
+        return
+    res = probe_json(ctx, EARS_SNIPPET, str(ctx.cfg("audio", "echo_cancel", default="auto")),
+                     json.dumps(ctx.cfg("audio", "speaker", "device")))
+    core = res.get("core")
+    if core is None:
+        r.add(S, "own_ears", ctx.sev("FAIL"), f"LittleBot's own ears can't start: {res.get('error')}",
+              hint="Install LittleBot again: scripts/install_pi.sh --yes")
+    else:
+        need = f"{core:.0%} of one processor core while it talks (at most {res['longest_ms']:.0f} ms for 20 ms of sound)"
+        slow = core >= 0.5
+        r.add(S, "own_ears", ("FAIL" if core >= 0.85 else "WARN") if slow else "PASS",
+              f"LittleBot's own ears need {need}" + (": this computer is too slow or too busy" if slow else ""),
+              {k: res[k] for k in ("core", "longest_ms")},
+              hint="Close other programs; is the Pi hot or its power supply weak (section power)?" if slow else None)
+    if not real or mode != "auto":
+        return
+    if "through" not in res:
+        r.add(S, "ears_between", "SKIP", f"no speaker to try: {res.get('speaker_error')}")
+    elif res["through"]:
+        r.add(S, "ears_between", "PASS", 'hears its name and "stop" also while it plays something (its sound goes '
+                                         f"through PipeWire: {res['speaker']})")
+    else:
+        r.add(S, "ears_between", "WARN", "can't hear its name while it plays something: its sound doesn't go through "
+                                         f"PipeWire but straight to {res['speaker']}",
+              hint="Run scripts/setup_echo_cancel.sh and leave audio.speaker.device unset (docs/PI_SETUP.md, "
+                   '"Echo cancelling").')
 
 
 def check_audio(r: Report, ctx: Ctx) -> None:
@@ -1174,6 +1245,7 @@ def check_audio(r: Report, ctx: Ctx) -> None:
             else:
                 r.add(S, f"{label}_device", "PASS" if found else ctx.sev("FAIL", "WARN"),
                       f"configured {label} device {want!r} {'found' if found else 'NOT found'}")
+    _check_ears(r, ctx, real=not {mic_backend, spk_backend} & {"mock", "none"})
     if shutil.which("espeak-ng"):
         r.add(S, "tts_espeak", "PASS", "espeak-ng installed (offline voice)")
     else:

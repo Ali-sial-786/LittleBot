@@ -579,6 +579,31 @@ def test_diagnose_json_structure() -> None:
     assert ("config", "motion_safety") in names
     assert ("secrets", "ANTHROPIC_API_KEY") in names
     assert ("network", "hostname") in names
+    ears = next(c for c in data["sections"]["audio"] if c["name"] == "own_ears")  # really started, without any device
+    assert "of one processor core" in ears["message"] and 0 < ears["details"]["core"] < 2
+
+
+@pytest.mark.parametrize("audio, found, expected", [
+    ({"ears": "off"}, None, {"own_ears": ("INFO", "switched off")}),
+    ({}, {"core": 0.2, "longest_ms": 6.0, "speaker": "littlebot_ec_speaker", "through": True},
+     {"own_ears": ("PASS", "20% of one processor core"), "ears_between": ("PASS", "littlebot_ec_speaker")}),
+    ({}, {"core": 0.6, "longest_ms": 30.0, "speaker": "UACDemoV1.0", "through": False},
+     {"own_ears": ("WARN", "too slow"), "ears_between": ("WARN", "straight to UACDemoV1.0")}),
+    ({"ears": "calls"}, {"core": 0.2, "longest_ms": 6.0, "speaker_error": "no output devices found"},
+     {"own_ears": ("PASS", "20%")}),
+    ({}, {"error": "ModuleNotFoundError: No module named 'numpy'", "speaker_error": "no output devices found"},
+     {"own_ears": ("FAIL", "numpy"), "ears_between": ("SKIP", "no output devices found")}),
+])
+def test_diagnose_says_whether_littlebots_own_ears_work(monkeypatch, audio, found, expected) -> None:
+    diagnose = _load_script_module("diagnose")
+    monkeypatch.setattr(diagnose, "probe_json", lambda *a, **kw: found)
+    report = diagnose.Report()
+    ctx = diagnose.Ctx(None, True, "Raspberry Pi 5", sys.executable, "hardware", {"audio": audio})
+    diagnose._check_ears(report, ctx, real=True)
+    got = {c.name: (c.status, c.message) for c in report.sections["audio"]}
+    assert set(got) == set(expected)
+    for name, (status, words) in expected.items():
+        assert got[name][0] == status and words in got[name][1]
 
 
 def test_diagnose_text_mode_and_sections() -> None:

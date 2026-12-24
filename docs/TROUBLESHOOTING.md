@@ -148,8 +148,8 @@ YouTube in Chromium, `aplay` / `speaker-test` without `-D`, and LittleBot withou
 3. [EARS.md](EARS.md#if-it-doesnt-hear-you): where to put the microphone, the volume, the settings, the journal's lines.
 
 "Hey LittleBot" and "stop" work in the quiet but not during a song or a video: LittleBot's sound has to go through PipeWire
-for that ([PI_SETUP.md](PI_SETUP.md#echo-cancelling)). Start with `scripts/setup_echo_cancel.sh --check`: each FAIL line
-says what to install or run.
+for that ([PI_SETUP.md](PI_SETUP.md#echo-cancelling)). `.venv/bin/python scripts/diagnose.py --section audio` says whether it
+does (`ears_between`), and `scripts/setup_echo_cancel.sh --check` what to install or run (each FAIL line).
 
 - The journal says "audio: echo cancelling off (not set up on this robot ...)": run
   `scripts/setup_echo_cancel.sh`. "... exist, but another device was chosen": `audio.speaker.device`

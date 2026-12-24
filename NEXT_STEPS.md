@@ -28,7 +28,8 @@ A robot built from parts starts with [HARDWARE_ARRIVAL_CHECKLIST.md](HARDWARE_AR
 ## P1 – measure on the robot
 
 * `scripts/perf_monitor.py` for 30 minutes with the face idle, in a conversation and during a video; fill in the rows that
-  still say TO MEASURE in `docs/PERFORMANCE.md`, the sound process among them (`top`: below about a third of one core).
+  still say TO MEASURE in `docs/PERFORMANCE.md`, the sound process among them. `scripts/diagnose.py --section audio`
+  measures the ears by themselves in a few seconds.
 * `scripts/benchmark_face.py` once on the robot's own screen.
 * The text model's speed: `scripts/compare_text_models.py` (`docs/CLAUDE.md` section 6).
 * The power bank under load (`docs/POWER.md`).
