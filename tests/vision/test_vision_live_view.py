@@ -63,7 +63,8 @@ async def next_frame(svc: VisionService, clock: ManualClock, viewer: str = V1, a
         if task.done():
             break
         tick(svc, clock, dt)
-        await asyncio.sleep(0)
+        for _ in range(5):  # an answered request ends within a few turns of the loop (Python 3.11 needs one more)
+            await asyncio.sleep(0)
         if task.done():
             break
     return await task
