@@ -415,6 +415,34 @@ async def test_microphone_disabled_listen_returns_none_immediately(actx, make_se
     assert await svc.listen(timeout=0.2) is None  # the earlier injection was dropped, not queued
 
 
+@pytest.mark.parametrize("measure", ["test", "record"])
+@pytest.mark.parametrize("when", ["waiting", "recording"])
+async def test_a_conversation_that_starts_takes_the_microphone_from_a_test(actx, make_service, monkeypatch, measure,
+                                                                            when):
+    """The dashboard's microphone test waits until LittleBot is silent: a conversation that began meanwhile has the
+    microphone, and would lose what is said to it."""
+    mic = MockInput()
+    mic.real = True
+    svc = make_service(actx, input=mic)
+
+    async def idle(*_a: object, **_kw: object) -> None:
+        if when == "waiting":
+            await svc.suspend("live voice")
+
+    monkeypatch.setattr(svc, "_wait_output_idle", idle)
+    task = asyncio.create_task(svc.test_microphone(3.0) if measure == "test" else svc.record_clip(3.0))
+    if when == "recording":
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if mic.is_open:
+                break
+        await svc.suspend("live voice")
+    res = await asyncio.wait_for(task, 2.0)
+    assert res["ok"] is False and "in use by live voice" in res["detail"], res
+    assert mic.opens == (when == "recording") and not mic.is_open
+    svc.resume("live voice")
+
+
 async def test_disabling_microphone_mid_listen_closes_stream(actx, make_service):
     mic = MockInput()
     svc = make_service(actx, input=mic)

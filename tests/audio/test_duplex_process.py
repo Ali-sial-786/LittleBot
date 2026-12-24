@@ -287,6 +287,16 @@ def test_between_conversations_it_listens_without_what_another_program_plays(pro
 
 
 @needs_unix
+def test_the_process_is_asked_whether_it_listens_to_the_right_devices(process):
+    wake = Listener()
+    assert not process.astray("the USB microphone", None)  # nothing is open
+    wake.listen(process)
+    assert process.astray("the USB microphone", None) and not process.astray("another one", None)
+    process.close(wake)
+    assert not process.astray("the USB microphone", None)
+
+
+@needs_unix
 def test_a_conversation_has_its_microphone_before_the_wake_word_lets_go_of_its_own(process):
     """So nothing is lost of a question asked in the same breath as "Hey LittleBot"."""
     wake, call = Listener(), object()

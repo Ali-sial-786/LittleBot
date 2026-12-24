@@ -52,6 +52,7 @@ log = logging.getLogger("littlebot.audio.duplex")
 
 OPEN_TIMEOUT_S = 20.0  # looking for the devices again and waiting for one that is still busy included
 CLOSE_TIMEOUT_S = 3.0
+LOOK_TIMEOUT_S = 6.0  # a little longer than PipeWire may take to answer
 QUIT_TIMEOUT_S = 2.0
 COUNTS_EVERY = 50  # pieces (1 s)
 _MAX = 1 << 16
@@ -179,6 +180,8 @@ class Host:
         elif do == "turn_up":
             if self._listening is not None:
                 self._listening.mic_gain = float(msg["mic_gain"])
+        elif do == "look":
+            self._tell("looked", astray=self._listening is not None and self._devices.astray(**msg))
         elif d is None:
             pass
         elif do == "set":
@@ -551,6 +554,14 @@ class DuplexProcess:
         """The microphone's level (``audio.input_gain``) while it listens."""
         if self._ears.is_open:
             self._post(_order("turn_up", mic_gain=mic_gain))
+
+    def astray(self, mic: Any, speaker: Any) -> bool:
+        """Whether it listens to other devices than it should, though both are there (after one was unplugged)."""
+        with self._asking:
+            if not (self._ears.is_open and self.running):
+                return False
+            self._ask("look", ("looked",), LOOK_TIMEOUT_S, mic=mic, speaker=speaker)
+            return bool((self._answer or {}).get("astray"))
 
     def _begin(self, use: _Use, user: Any, how: str, on_piece: Callable[[Piece], None],
                on_event: Callable[[str, dict[str, Any]], None], **args: Any) -> None:

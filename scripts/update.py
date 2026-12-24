@@ -22,6 +22,7 @@ middle of it, run it again: it first puts everything back as it was before.
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import json
 import os
@@ -46,6 +47,7 @@ NOT_ALL_PARTS, PARTS = 3, "parts that didn't start: "  # littlebot/app/main.py: 
 ROOM = 500_000_000  # bytes that must be free before anything is changed: the new version, its packages, a backup
 MARK = Path("data") / "updating.json"  # there while an update is under way (littlebot/core/health.py looks too)
 LOG, LOG_MAX = Path("data") / "logs" / "update.log", 1_000_000
+STEPS = ("==>", "WARNING", "ERROR")  # how scripts/install_pi.sh begins the lines worth showing
 # The installer runs only when one of these changed.
 INSTALL_WHEN = ("pyproject.toml", "scripts/install_pi.sh", "scripts/download_models.py", "scripts/systemd/",
                 "scripts/autostart/", "scripts/littlebot.service", "scripts/set_default_speaker.sh")
@@ -55,10 +57,11 @@ class Stop(Exception):
     """Something is in the way; the text says what, for people."""
 
 
-def say(text: str, *, wrong: bool = False) -> None:
-    """To the terminal, while there is one, and to the log."""
+def say(text: str, *, wrong: bool = False, show: bool = True) -> None:
+    """To the terminal, while there is one, and to the log. ``show`` False: only to the log."""
     try:
-        print(text, file=sys.stderr if wrong else sys.stdout, flush=True)
+        if show:
+            print(text, file=sys.stderr if wrong else sys.stdout, flush=True)
     except (OSError, ValueError):  # ssh broke off
         sys.stdout = sys.stderr = open(os.devnull, "w")  # noqa: SIM115
     with contextlib.suppress(OSError):
@@ -76,15 +79,26 @@ def git(*args: str, check: bool = True) -> str:
     return r.stdout.strip()
 
 
-def run(cmd: list[str]) -> int:
-    """A command whose words pass through here: it must not end because the terminal is gone."""
+def run(cmd: list[str], *, steps: bool = False) -> int:
+    """A command whose words pass through here: it must not end because the terminal is gone. ``steps``: it has a lot
+    to say, so only its steps and warnings are shown (and its last words when it fails); the rest is in the log."""
+    hidden: collections.deque[str] = collections.deque(maxlen=15)
     p = subprocess.Popen(cmd, cwd=REPO, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, errors="replace")
     try:
         assert p.stdout is not None
         for line in p.stdout:
-            say(line.rstrip("\n"))
-        return p.wait()
+            line = line.rstrip("\n")
+            shown = not steps or line.startswith(STEPS)
+            say(line, show=shown)
+            if shown:
+                hidden.clear()
+            else:
+                hidden.append(line)
+        if (code := p.wait()) != 0 and hidden:
+            with contextlib.suppress(OSError, ValueError):
+                print("\n".join(hidden), flush=True)
+        return code
     except BaseException:
         p.terminate()
         p.wait()
@@ -301,8 +315,8 @@ class Service:
 def install(service: Service | None) -> None:
     cmd = ["bash", str(REPO / "scripts" / "install_pi.sh"), "--yes"] + ([service.install] if service else [])
     say(f"Installing what changed ({' '.join(cmd[1:])}) ...")
-    if run(cmd) != 0:
-        raise Stop("the installer failed")
+    if run(cmd, steps=True) != 0:
+        raise Stop(f"the installer failed (all it said: {REPO / LOG})")
 
 
 def trial(where: Path | None = None) -> set[str]:

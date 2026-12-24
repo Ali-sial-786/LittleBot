@@ -99,6 +99,9 @@ class Devices:
     def forget(self) -> None:
         pass
 
+    def astray(self, mic: Any, speaker: Any) -> bool:
+        return (mic, speaker) == ("the USB microphone", None)
+
 
 if __name__ == "__main__":
     CARD = Card()

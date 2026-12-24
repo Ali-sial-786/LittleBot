@@ -32,6 +32,7 @@ from littlebot.audio.duplex import FRAME, RATE, DuplexSettings, Piece
 from littlebot.audio.ears.talk_over import TalkOverSettings
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.core.arbiter import Priority, Resource
+from littlebot.core.events import Topics
 
 log = logging.getLogger("littlebot.audio.hearing_test")
 
@@ -252,6 +253,9 @@ class HearingTest:
             r.error = f"The microphone and speaker couldn't be opened: {e}"
             self._say("done", r.error)
             return r
+        except asyncio.CancelledError:  # stopped while they are still being opened: closing them waits for that
+            await asyncio.to_thread(s.close, self)
+            raise
         try:
             r.devices = str(s.info.get("names") or "")
             await self._measure()
@@ -397,6 +401,9 @@ class HearingTests:
 
     async def _run(self, lease: Any) -> None:
         audio, settings, cfg = self.ctx.audio, self.ctx.settings, self.ctx.config.audio
+        loop = asyncio.get_running_loop()
+        privacy = self.ctx.bus.subscribe(Topics.PRIVACY_CHANGED, lambda _event: loop.call_soon_threadsafe(
+            lambda: None if self.ctx.privacy.microphone_enabled else self.stop()))
         log.info("hearing test: started")
         try:
             between = getattr(audio, "ears_between", None)
@@ -421,6 +428,7 @@ class HearingTests:
             self._result = Result(error=f"The hearing test failed ({type(e).__name__}).").as_dict()
             self._say("done", "")
         finally:
+            privacy.cancel()
             audio.resume(self.OWNER)
             lease.release()
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -463,3 +464,29 @@ async def test_stop_commands_can_be_switched_off(erig):
     await _stays(lambda: r.audio.making_sound)
     assert r.wake.status()["stop_commands"] is False
     r.audio.stop_output()
+
+
+async def test_a_better_microphone_is_taken_when_nobody_is_talking_and_nothing_plays(erig):
+    """EarsInput.better(): its own ears can listen again, or the USB microphone is plugged in again."""
+    r = await erig()
+    asked: list[str] = []
+    r.mic.better = lambda: bool(asked.append(threading.current_thread().name)) or len(asked) == 3
+    r.rec.partial_text = "hey little"  # they are just saying something
+    await _listening(r)
+    opened = len(r.mic.openers)
+    await asyncio.sleep(1.2)
+    assert not asked
+    r.rec.partial_text = ""
+    await _singing(r)
+    await asyncio.sleep(0.7)
+    asked.clear()  # (asked before the song began, perhaps)
+    await asyncio.sleep(0.7)
+    assert not asked and len(r.mic.openers) == opened
+    r.audio.stop_output()
+    r.mic.playing = False
+    await until(lambda: len(r.mic.openers) > opened, what="opened again")
+    assert asked == ["littlebot-wake"] * 3
+    await _listening(r)
+    r.rec.say("hey little bot")
+    await until(lambda: r.live.calls, what="live voice started")
+    assert r.mic.conflicts == 0

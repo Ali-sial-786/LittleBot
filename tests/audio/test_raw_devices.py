@@ -107,6 +107,43 @@ def test_with_pipewire_they_are_opened_by_name_and_looked_for_only_when_somethin
     assert not path.exists()
 
 
+def numbered(*nodes: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{**n, "id": i} for i, n in enumerate(nodes, 100)]
+
+
+def links(*pairs: tuple[int, int]) -> list[dict[str, Any]]:
+    return [{"id": 300 + i, "type": "PipeWire:Interface:Link", "info": {"output-node-id": a, "input-node-id": b}}
+            for i, (a, b) in enumerate(pairs)]
+
+
+@pytest.mark.parametrize(("mic_from", "speaker_from", "astray"), [
+    (100, 101, False),  # the USB microphone, and what the USB speaker plays
+    (102, 101, True),  # moved to the echo-cancelled microphone while the USB one was unplugged
+    (100, 103, True),  # moved to the screen's speaker
+], ids=["right", "microphone", "speaker"])
+def test_it_notices_when_pipewire_has_moved_it_to_other_devices(sound, mic_from, speaker_from, astray):
+    devices = numbered(RESPEAKER_MIC, UAC_OUT, EC[0], HDMI)
+    ours = [{"id": 200, "type": "PipeWire:Interface:Client", "info": {"props": {"pipewire.sec.pid": os.getpid()}}},
+            {"id": 201, "type": "PipeWire:Interface:Client", "info": {"props": {"application.process.id": 1}}}]
+    streams = [{"id": i, "type": "PipeWire:Interface:Node", "info": {"props": {
+        "node.name": "alsa_capture.python", "media.class": "Stream/Input/Audio", "client.id": client}}}
+        for i, client in ((210, 200), (211, 200), (212, 201))]
+    everything = [*devices, *ours, *streams, *links((mic_from, 210), (speaker_from, 211), (102, 212))]
+    sound["dump"] = json.dumps(everything)
+    finder = raw.RawDevices()
+    assert not finder.astray("ReSpeaker", "UACDemo")  # nothing was opened yet
+    finder.find("ReSpeaker", "UACDemo")
+    assert finder.astray("ReSpeaker", "UACDemo") is astray
+    assert raw.recorded_by(sound["dump"], 1) == {"102"}  # (another program's)
+    sound["dump"] = json.dumps(everything[1:])
+    assert not finder.astray("ReSpeaker", "UACDemo")  # it isn't back yet: nothing better to be had
+    sound["dump"] = json.dumps([*devices, *ours, *streams])
+    assert not finder.astray("ReSpeaker", "UACDemo")  # not connected to anything right now: no reason to move
+    sound["dump"] = None
+    assert not finder.astray("ReSpeaker", "UACDemo")
+    finder.close()
+
+
 def test_without_pipewire_portaudios_own_list_is_used(sound, monkeypatch):
     monkeypatch.setattr(raw, "_plugin_present", lambda: False)
     mic, speaker = raw.RawDevices().find("ReSpeaker Lite", "UACDemo")

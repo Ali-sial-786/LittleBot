@@ -44,16 +44,9 @@ _AUTO = ("", "auto", "default", "none", dev.EC_MIC, dev.EC_SPEAKER)
 
 # ---------------------------------------------------------------------------------------------- PipeWire's devices
 def pipewire_nodes(dump: str) -> list[dict[str, str]]:
-    """The microphones and speakers in ``pw-dump``'s JSON: ``{name, kind ("input"/"output"), card, text, label}``."""
-    try:
-        data = json.loads(dump)
-    except ValueError:
-        return []
+    """The microphones and speakers in ``pw-dump``'s JSON: ``{id, name, kind ("input"/"output"), card, text, label}``."""
     out = []
-    for obj in data if isinstance(data, list) else []:
-        if not isinstance(obj, dict) or obj.get("type") != "PipeWire:Interface:Node":
-            continue
-        props = (obj.get("info") or {}).get("props") or {}
+    for obj, props in _objects(dump, "Node"):
         name, cls = str(props.get("node.name", "")), str(props.get("media.class", ""))
         kind = {"Audio/Source": "input", "Audio/Sink": "output"}.get(cls)
         if kind is None or name.startswith("littlebot_ec"):
@@ -61,10 +54,31 @@ def pipewire_nodes(dump: str) -> list[dict[str, str]]:
         card = props.get("device.id")
         text = " ".join(str(props.get(k, "")) for k in ("node.name", "node.description", "node.nick",
                                                         "alsa.card_name", "api.alsa.card.name"))
-        out.append({"name": name, "kind": kind, "text": text.lower(),
+        out.append({"id": str(obj.get("id")), "name": name, "kind": kind, "text": text.lower(),
                     "label": str(props.get("node.description") or props.get("node.nick") or name),
                     "card": str(card) if card is not None else re.sub(r"^alsa_(in|out)put\.|\.[^.]*$", "", name)})
     return out
+
+
+def _objects(dump: str, what: str) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """The objects of this kind in ``pw-dump``'s JSON, each with its properties."""
+    try:
+        data = json.loads(dump)
+    except ValueError:
+        return []
+    these = [o for o in data if isinstance(o, dict) and o.get("type") == f"PipeWire:Interface:{what}"] \
+        if isinstance(data, list) else []
+    return [(o, (o.get("info") or {}).get("props") or {}) for o in these]
+
+
+def recorded_by(dump: str, pid: int) -> set[str]:
+    """The ids of the devices a process is recording from right now (of a speaker: what it plays)."""
+    clients = {str(o.get("id")) for o, props in _objects(dump, "Client")
+               if str(pid) in (str(props.get("pipewire.sec.pid")), str(props.get("application.process.id")))}
+    streams = {o.get("id") for o, props in _objects(dump, "Node")
+               if props.get("media.class") == "Stream/Input/Audio" and str(props.get("client.id")) in clients}
+    links = [o.get("info") or {} for o, _ in _objects(dump, "Link")]
+    return {str(link.get("output-node-id")) for link in links if link.get("input-node-id") in streams}
 
 
 def _wanted(spec: Any) -> str | None:
@@ -185,6 +199,14 @@ class RawDevices:
     def forget(self) -> None:
         """Opening them failed: look again from the start next time."""
         self._pair = self.monitor = None
+
+    def astray(self, mic: Any, speaker: Any) -> bool:
+        """Whether this process records from other devices than it should, though both are there. When one is unplugged
+        PipeWire moves whoever used it to the default device, and doesn't move them back when it is there again."""
+        dump = _dump() or "" if self._path is not None else ""
+        now = recorded_by(dump, os.getpid())
+        should = choose_nodes(pipewire_nodes(dump), mic, speaker)
+        return bool(now) and None not in should and not {n["id"] for n in should if n} <= now
 
     def close(self) -> None:
         """Remove the private ALSA file."""

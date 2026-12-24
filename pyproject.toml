@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "LittleBot - a gentle, expressive AI companion robot for young children (supervised prototype)"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "Proprietary - personal project" }
+license = "LicenseRef-Proprietary"  # a personal project
 dependencies = [
     "pygame-ce>=2.4",
     "numpy>=1.24",

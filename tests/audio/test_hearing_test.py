@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -117,6 +118,38 @@ def test_cancelled_it_gives_the_devices_back():
 
     asyncio.run(main())
     assert sound.closed == 1
+
+
+def test_stopped_while_the_devices_are_still_being_opened_it_gives_them_back_too():
+    """Opening can take seconds the first time; it goes on in its thread, and nobody would close them afterwards."""
+    sound = Sound(Room(VOICES["reader"]))
+    opening, go, happened = threading.Event(), threading.Event(), []
+    really_open, really_close, busy = sound.open, sound.close, threading.Lock()  # (as DuplexProcess: one at a time)
+
+    def slowly(*a: Any) -> None:
+        with busy:
+            opening.set()
+            go.wait(5)
+            really_open(*a)
+            happened.append("open")
+
+    def close(user: Any = None) -> None:
+        with busy:
+            really_close(user)
+            happened.append("closed")
+
+    sound.open, sound.close = slowly, close  # type: ignore[method-assign]
+
+    async def main() -> None:
+        task = asyncio.create_task(HearingTest(sound, mic=None, speaker=None, voice=VOICE).run())
+        await asyncio.to_thread(opening.wait, 5)
+        task.cancel()
+        asyncio.get_running_loop().call_later(0.1, go.set)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(main())
+    assert happened == ["open", "closed"]
 
 
 @pytest.mark.parametrize(("result", "verdict", "words"), [

@@ -4,7 +4,7 @@
 sound process (littlebot/audio/duplex_process.py) in front of it: whatever the speaker plays is taken out, so
 LittleBot can be called while it sings or shows a video. It needs PipeWire (Raspberry Pi OS has it), and LittleBot's
 own sound must go through PipeWire too (it does with scripts/setup_echo_cancel.sh). Where that doesn't work the plain
-microphone is used exactly as before, and the ears are tried again now and then.
+microphone is used exactly as before, and the ears are tried again now and then (:meth:`EarsInput.better`).
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from littlebot.audio.errors import AudioDeviceError
 
 log = logging.getLogger("littlebot.audio")
 
-AGAIN_S = 600.0  # the ears could not listen: not tried again this soon
+AGAIN_S = (30.0, 60.0, 120.0, 300.0, 600.0)  # something isn't as it should be: tried again after so long, then longer
 RATE = 16000
 PIECE_S = 0.02
 GRACE_S = 1.5  # a sound LittleBot plays reaches the ears within this time, or they don't hear that speaker
@@ -48,7 +48,10 @@ class EarsInput(SoundDeviceInput):
         self._told_gain = 1.0
         self._memory, self._remember, self._now = memory, remember, now
         self._sound: Any = None  # while the ears are listening (else the plain microphone, when open)
-        self._again_at = float("-inf")
+        self._opening = threading.RLock()  # the wake word and whoever takes the microphone from it may want it at once
+        self._opener: int | None = None  # the thread that wanted it last
+        self._deaf = False  # the ears could not listen when they were asked last
+        self._look_at, self._tries = float("-inf"), 0  # when to try again, or to look (see better)
         self._noted = False
         self._ready = threading.Condition()
         self._pieces: collections.deque[Piece] = collections.deque(maxlen=250)  # 5 s
@@ -113,15 +116,41 @@ class EarsInput(SoundDeviceInput):
         return self._sound is not None or super().is_open
 
     def open(self) -> None:
-        if self.is_open:
-            return
-        if self._now() >= self._again_at and self._usable() and self._open_ears():
-            return
-        super().open()
+        with self._opening:
+            self._opener = threading.get_ident()
+            if self.is_open:
+                return
+            if (not self._deaf or self._now() >= self._look_at) and self._usable() and self._open_ears():
+                return
+            super().open()
+
+    def give_back(self) -> None:
+        """``close()``, unless another thread has wanted it since: then it is that one's to close."""
+        with self._opening:
+            if self._opener == threading.get_ident():
+                self.close()
+
+    def better(self) -> bool:
+        """Whether it is worth closing it and opening it again now: for the ears, where the plain microphone had to do
+        because they couldn't listen; or for the right devices, after one of them was unplugged for a while. (Asked
+        often; looks now and then.)"""
+        if not self.is_open or self._now() < self._look_at:
+            return False
+        sound = self._sound
+        if sound is None:
+            return self._usable()
+        astray = bool(sound.astray(self.device_spec, self._speaker))
+        self._tries = self._tries + 1 if astray else 0
+        self._look_again()
+        return astray
+
+    def _look_again(self) -> None:
+        self._look_at = self._now() + AGAIN_S[min(self._tries, len(AGAIN_S) - 1)]
 
     def _open_ears(self) -> bool:
         sound = self._get_sound()
         if sound is None:
+            self._no_ears()
             return False
         known = self._memory() if self._memory is not None else None
         known = known if isinstance(known, dict) else {}
@@ -136,7 +165,7 @@ class EarsInput(SoundDeviceInput):
                                  names=str(known.get("names") or ""), mic_gain=self._told_gain,
                                  on_piece=self._piece, on_event=self._event)
         except Exception as e:  # noqa: BLE001 - the plain microphone still works
-            self._again_at = self._now() + AGAIN_S
+            self._no_ears()
             (log.debug if self._noted else log.info)(
                 "audio: LittleBot can't hear the wake word while it plays something (%s)", e)
             self._noted = True
@@ -145,6 +174,9 @@ class EarsInput(SoundDeviceInput):
             return False
         self._piece_at, self._played_at = self._now(), float("-inf")
         self._sound = sound
+        if self._deaf:
+            self._deaf, self._tries = False, 0
+        self._look_at = max(self._look_at, self._piece_at + AGAIN_S[0])
         name = str(found.get("mic") or self.device_name or "microphone")
         self.device_name = name
         self._set_status(dev.STATUS_OK, f"{name} (listening, through whatever {found.get('speaker')} plays)")
@@ -152,6 +184,11 @@ class EarsInput(SoundDeviceInput):
             self._noted = False
             log.info("audio: LittleBot hears the wake word also while it plays something, again")
         return True
+
+    def _no_ears(self) -> None:
+        self._deaf = True
+        self._look_again()
+        self._tries += 1
 
     # ------------------------------------------------------------ from the sound process (its thread)
     def _piece(self, p: Piece) -> None:

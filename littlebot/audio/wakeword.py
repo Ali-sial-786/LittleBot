@@ -979,7 +979,7 @@ class WakeWordService(Service):
             while not self._stop.is_set() and not self._audio_busy:
                 now = time.monotonic()
                 if now >= next_gate:
-                    if self._pause_reason() is not None:
+                    if self._pause_reason() is not None or self._better_mic(inp, rec):
                         return False
                     self._refresh_gain()
                     next_gate = now + GATE_POLL_SECONDS
@@ -1099,9 +1099,14 @@ class WakeWordService(Service):
             heard.clear()
             t_close = time.monotonic()
             with contextlib.suppress(Exception):
-                inp.close()
+                getattr(inp, "give_back", inp.close)()
             if time.monotonic() - t_close >= SLOW_RELEASE_S:
                 log.info("wake word: closing the microphone took %d ms", int((time.monotonic() - t_close) * 1000))
+
+    def _better_mic(self, inp: Any, rec: KeywordRecognizer) -> bool:
+        """The microphone is worth opening again (EarsInput.better), and nobody is saying anything right now."""
+        better = getattr(inp, "better", None)
+        return better is not None and not self._making_sound() and not self._so_far(rec) and bool(better())
 
     def _early_result(self, rec: KeywordRecognizer) -> dict[str, Any] | None:
         """``wake.early``: the words so far hold a wake phrase: the recogniser's result now (its word confidences

@@ -5,6 +5,8 @@ AudioService (``audio.ears``)."""
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from typing import Any
 
 import numpy as np
@@ -28,7 +30,8 @@ class Sound:
         self.asked: list[dict[str, Any]] = []
         self.error: Exception | None = None
         self.user: Any = None
-        self.closed = self.quits = 0
+        self.closed = self.quits = self.looks = 0
+        self.strayed = False
         self.gains: list[float] = []
         self.info = {"mic": "ReSpeaker Lite", "speaker": "UACDemoV1.0"}
         self.listened: dict[str, Any] = {}
@@ -50,6 +53,10 @@ class Sound:
 
     def turn_up(self, mic_gain: float) -> None:
         self.gains.append(mic_gain)
+
+    def astray(self, mic: Any, speaker: Any) -> bool:
+        self.looks += 1
+        return self.strayed
 
     def hear(self, n: int = 1, *, playing: bool = False, talking: bool = False, level: int = 3277,
              words: np.ndarray | None = None, at: float = 0.0) -> None:
@@ -197,10 +204,101 @@ def test_without_the_ears_it_is_the_microphone_it_always_was(mic, sound, clock, 
     mic.open()
     assert len(sound.asked) == 1  # not tried again right away
     mic.close()
-    clock.now += AGAIN_S
+    clock.now += AGAIN_S[0]
     sound.error = None
     mic.open()
     assert mic.own_ears and len(sound.asked) == 2
+
+
+def test_the_ears_are_tried_again_while_the_plain_microphone_is_in_use(mic, sound, clock, fake_sd):
+    """The wake word keeps the microphone open for hours: one bad moment (PipeWire was just starting) must not leave
+    LittleBot deaf to people while it plays until the next conversation."""
+    sound.error = AudioDeviceError("PipeWire is still starting")
+    mic.open()
+    waited = []
+    for _ in range(7):
+        since = clock.now
+        while not mic.better():
+            clock.now += 1.0
+        waited.append(clock.now - since)
+        mic.close()
+        mic.open()
+        assert mic.is_open and not mic.own_ears
+    assert waited == pytest.approx([30, 60, 120, 300, 600, 600, 600])
+    sound.error = None
+    clock.now += 600
+    assert mic.better()
+    mic.close()
+    assert not mic.better()  # (closed there is nothing to say)
+    mic.open()
+    assert mic.own_ears and not mic.better() and len(sound.asked) == 9
+    sound.error = AudioDeviceError("again")
+    mic.close()
+    mic.open()
+    clock.now += 30
+    assert mic.better()  # a new trouble begins with a short wait
+
+
+def test_devices_that_were_unplugged_for_a_while(mic, sound, clock):
+    """PipeWire has moved the ears to another microphone, and leaves them there when the right one is back."""
+    mic.open()
+    assert not mic.better() and sound.looks == 0
+    clock.now += AGAIN_S[0]
+    assert not mic.better() and not mic.better() and sound.looks == 1  # looks now and then
+    sound.strayed = True
+    clock.now += AGAIN_S[0]
+    assert mic.better()
+    mic.close()
+    mic.open()
+    assert mic.own_ears and len(sound.asked) == 2
+    clock.now += AGAIN_S[0]
+    assert not mic.better() and sound.looks == 2  # it didn't help: not every 30 s
+    clock.now += AGAIN_S[1] - AGAIN_S[0]
+    assert mic.better() and sound.looks == 3
+    sound.strayed = False
+    clock.now += AGAIN_S[2]
+    assert not mic.better()
+    clock.now += AGAIN_S[0]
+    sound.strayed = True
+    assert mic.better()  # all was well in between
+
+
+def test_whoever_took_the_microphone_from_a_slow_one_keeps_it(mic, sound):
+    """The first opening may take seconds. Push-to-talk waits two for the wake word, and then opens it itself: the
+    wake word, done at last, must not close it under them."""
+    opening, go = threading.Event(), threading.Event()
+    listen = sound.listen
+
+    def slowly(*a: Any, **kw: Any) -> dict[str, Any]:
+        opening.set()
+        go.wait(5)
+        return listen(*a, **kw)
+
+    sound.listen = slowly
+    done: list[bool] = []
+
+    def wake_word() -> None:
+        mic.open()
+        done.append(mic.is_open)
+        time.sleep(0.1)
+        mic.give_back()
+
+    def push_to_talk() -> None:
+        mic.open()
+        done.append(mic.is_open)
+
+    threads = [threading.Thread(target=wake_word), threading.Thread(target=push_to_talk)]
+    threads[0].start()
+    assert opening.wait(5)
+    threads[1].start()
+    time.sleep(0.05)
+    go.set()
+    for t in threads:
+        t.join(5)
+    assert done == [True, True] and mic.is_open and len(sound.asked) == 1
+    mic.open()
+    mic.give_back()  # this thread wanted it last
+    assert not mic.is_open
 
 
 def test_littlebots_own_sound_going_past_the_ears_means_the_plain_microphone(sound, clock, fake_sd):

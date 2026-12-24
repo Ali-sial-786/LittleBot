@@ -49,6 +49,7 @@ case "$*" in
 esac
 """
 INSTALL = """echo "install $(cat version) $*" >> ../calls
+echo "==> Python environment"; echo "Requirement already satisfied: numpy"; echo "WARNING: no autologin"
 if [ -f ../wait ]; then touch ../waiting; while [ -f ../wait ]; do sleep 0.02; done; fi
 echo "installed $(cat version)"
 exit "$(cat install_ok)"
@@ -110,7 +111,9 @@ def robot(tmp_path, monkeypatch):
         """The update as a program of its own, stopped in the middle: the new files are there, the installer runs."""
         (tmp_path / "wait").touch()
         p = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "update.py")], stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, start_new_session=True, env={
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                             # (tests may run where Ctrl-C is ignored: behind a "&")
+                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL), env={
                                  **os.environ, "LITTLEBOT_REPO": str(here), "LITTLEBOT_UPDATE_START_S": "1.5",
                                  "LITTLEBOT_UPDATE_STEADY_S": "0.3"})
         deadline = time.monotonic() + 20
@@ -257,6 +260,18 @@ def test_littlebot_runs_again_even_when_the_installer_fails_both_ways(robot, cap
     assert robot.update() == 1
     assert "starting the version from before without it" in capsys.readouterr().out
     assert robot.head() == old and robot.state() == "good" and not robot.mark.exists()
+
+
+def test_only_the_installers_steps_are_shown_unless_it_fails(robot, capsys):
+    robot.release("2", **{"pyproject.toml": "new"})
+    assert robot.update() == 0
+    out = capsys.readouterr().out
+    assert "==> Python environment\nWARNING: no autologin\n" in out and "Requirement already" not in out
+    assert "Requirement already satisfied: numpy" in robot.log() and "installed 2" in robot.log()
+    robot.release("3", **{"pyproject.toml": "newer", "install_ok": "1"})
+    assert robot.update() == 1
+    out = capsys.readouterr().out
+    assert "WARNING: no autologin\ninstalled 3\n" in out and "update.log)" in out  # its last words
 
 
 def test_a_service_that_gave_up_gets_the_new_version_started(robot):

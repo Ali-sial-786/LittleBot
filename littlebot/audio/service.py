@@ -1286,6 +1286,8 @@ class AudioService(Service):
                 return _CAPTURE_FAILED
             self._next_in_retry = time.monotonic() + self.reconnect_seconds
             dev.refresh_portaudio()
+        if session.cancel.is_set() or self._suspended:
+            return None  # a conversation has the devices now
         try:
             inp.open()
         except AudioDeviceError as e:
@@ -1471,7 +1473,7 @@ class AudioService(Service):
             if self._listening:
                 return {**base, "detail": "LittleBot is listening right now; try again in a moment."}
             if self._suspended:
-                return {**base, "detail": f"The microphone is in use by {self._suspended}; try again after it ends."}
+                return {**base, "detail": self._lent()}
             if self.cfg.half_duplex:
                 await self._wait_output_idle(None, limit=10.0)
             stats = await asyncio.to_thread(self._measure_input, secs)
@@ -1481,10 +1483,15 @@ class AudioService(Service):
             return {"ok": False, "backend": getattr(self._inp, "name", None), "device": None, "peak": 0.0, "rms": 0.0,
                     "detail": f"Microphone test failed: {e}"}
 
+    def _lent(self) -> str:
+        return f"The microphone is in use by {self._suspended or 'a conversation'}; try again after it ends."
+
     def _measure_input(self, seconds: float) -> dict[str, Any]:
         """Record briefly, keep only running peak/RMS (the audio itself is never stored)."""
         inp = self._inp
         assert inp is not None
+        if self._suspended:  # a conversation began while this waited for its turn
+            return {"ok": False, "detail": self._lent()}
         try:
             inp.open()
         except AudioDeviceError as e:
@@ -1498,7 +1505,7 @@ class AudioService(Service):
         deadline = time.monotonic() + seconds * 2 + 1.0
         error = ""
         try:
-            while got < need and time.monotonic() < deadline and self._mic_allowed():
+            while got < need and time.monotonic() < deadline and self._mic_allowed() and not self._suspended:
                 try:
                     chunk = inp.read(0.2)
                 except AudioDeviceError as e:
@@ -1515,6 +1522,8 @@ class AudioService(Service):
                 inp.close()
         level = math.sqrt(sumsq / got) if got else 0.0
         res = {"peak": round(pk, 4), "rms": round(level, 5), "seconds": round(got / float(inp.sample_rate), 2)}
+        if self._suspended:
+            return {**res, "ok": False, "detail": self._lent()}
         if error:
             return {**res, "ok": False, "detail": f"Microphone stopped during the test: {error}. {MIC_HINT}"}
         if got < need * 0.5:
@@ -1559,7 +1568,7 @@ class AudioService(Service):
             if self._listening:
                 return {**fail, "detail": "LittleBot is listening right now; try again in a moment."}
             if self._suspended:
-                return {**fail, "detail": f"The microphone is in use by {self._suspended}; try again after it ends."}
+                return {**fail, "detail": self._lent()}
             if self.cfg.half_duplex:
                 await self._wait_output_idle(None, limit=10.0)
             return await asyncio.to_thread(self._capture_clip, secs)
@@ -1571,6 +1580,8 @@ class AudioService(Service):
         inp = self._inp
         assert inp is not None
         fail: dict[str, Any] = {"ok": False, "samples": None, "rate": int(inp.sample_rate)}
+        if self._suspended:
+            return {**fail, "detail": self._lent()}
         try:
             inp.open()
         except AudioDeviceError as e:
@@ -1582,7 +1593,7 @@ class AudioService(Service):
         deadline = time.monotonic() + seconds * 2 + 1.0
         error = ""
         try:
-            while got < need and time.monotonic() < deadline and self._mic_allowed():
+            while got < need and time.monotonic() < deadline and self._mic_allowed() and not self._suspended:
                 try:
                     chunk = inp.read(0.2)
                 except AudioDeviceError as e:
@@ -1597,6 +1608,8 @@ class AudioService(Service):
         finally:
             with contextlib.suppress(Exception):
                 inp.close()
+        if self._suspended:
+            return {**fail, "detail": self._lent()}
         if error:
             return {**fail, "detail": f"The microphone stopped during the recording: {error}. {MIC_HINT}"}
         if not self._mic_allowed():

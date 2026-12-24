@@ -119,6 +119,23 @@ async def test_settings_left_over_from_trying_things_out_are_pointed_out(authed,
     assert "chatgpt.live_barge_in auto" in tips and "setup_echo_cancel.sh" in tips and "restart littlebot" in tips
 
 
+async def test_the_microphone_turned_off_in_privacy_ends_it(authed, dctx, tests):
+    await authed.post(URL)
+    await asyncio.sleep(0.05)
+    dctx.privacy.set(camera_enabled=False)  # that is nothing to it
+    await asyncio.sleep(0.05)
+    assert (await authed.get(URL)).json()["running"]
+    dctx.privacy.set(microphone_enabled=False)
+    d = await until_over(authed)
+    assert d["step"] == "stopped" and dctx.audio.suspended is None
+    dctx.privacy.set(microphone_enabled=True)
+    before = dctx.bus.subscriber_count()
+    Test.go.set()
+    await authed.post(URL)
+    await until_over(authed)
+    assert dctx.bus.subscriber_count() == before
+
+
 async def test_stopped_or_broken_the_devices_come_back_too(authed, dctx, tests):
     await authed.post(URL)
     await asyncio.sleep(0.05)
