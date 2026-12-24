@@ -91,6 +91,45 @@ def test_run_display_falls_back_when_display_cannot_open(monkeypatch, caplog):
     assert robot.ctx.face.display_attached is False
 
 
+@pytest.mark.parametrize("how", ["the desktop crashed", "no video system"])
+def test_the_face_comes_back_when_the_screen_does(monkeypatch, caplog, how):
+    """A desktop that crashes closes the window (or takes the video system away): on the robot the face is opened
+    again, and nothing else stops."""
+    robot = _robot(fullscreen=True)
+    monkeypatch.setattr(D, "REOPEN_S", (0.05,))
+    monkeypatch.setattr(D, "under_systemd", lambda: True)
+    opened: list[D.DisplayLoop] = []
+    real_open, real_draw = D.DisplayLoop.open, D.DisplayLoop._draw
+
+    def open_(self):
+        if len(opened) == 1:
+            opened.append(self)
+            raise pygame.error("no screen yet")
+        real_open(self)
+        opened.append(self)
+
+    def draw(self, now):
+        real_draw(self, now)
+        if self.frames == 2:
+            if self is opened[-1] and len(opened) > 1:
+                robot.shutdown_event.set()
+            elif how == "the desktop crashed":
+                pygame.event.post(pygame.event.Event(pygame.QUIT))
+            else:
+                raise pygame.error("video system not initialized")
+
+    monkeypatch.setattr(D.DisplayLoop, "open", open_)
+    monkeypatch.setattr(D.DisplayLoop, "_draw", draw)
+    try:
+        with caplog.at_level("INFO", logger="littlebot.face.display"):
+            D.run_display(robot)
+    finally:
+        _close(robot)
+    assert len(opened) == 3 and robot.shutdown_reasons == []
+    assert "the face lost its screen" in caplog.text and "the face is back on the screen" in caplog.text
+    assert "could not open the face display" not in caplog.text  # told once, not at every try
+
+
 def test_run_display_without_renderable_face_waits(caplog):
     ctx = make_test_context()  # FakeFace has no render()
     robot = StubRobot(ctx)

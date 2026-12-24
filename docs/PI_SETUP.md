@@ -392,6 +392,10 @@ What every thread was doing at that moment is in the journal: `journalctl --user
 Robots that were installed before this need the new service file once: `scripts/install_pi.sh --with-service`
 (`scripts/update.py` does that by itself).
 
+When only the *screen* goes away (the desktop crashed, or there was none yet when LittleBot started), everything else
+goes on: the dashboard, the wake word, a conversation. The face comes back by itself a few seconds after the desktop
+does. To stop LittleBot itself, use `systemctl --user stop littlebot`, the dashboard, or Q or Esc on a keyboard.
+
 ## 11. Updating
 
 ```bash

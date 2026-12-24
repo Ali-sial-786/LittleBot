@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+import math
 import os
 import re
 import shutil
@@ -30,6 +31,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Coroutine
 
+from littlebot.core.watchdog import under_systemd
 from littlebot.face import edge_controls as EC
 from littlebot.face.battery_badge import BatteryBadge, draw_badge
 
@@ -66,6 +68,8 @@ LIVE_BADGE_DOT_DARK = (255, 120, 146, 220)
 STATUS_POLL_SECONDS = 0.5
 MOTION_POLL_SECONDS = 1 / 15
 MAX_CONSECUTIVE_ERRORS = 30
+REOPEN_S = (2.0, 5.0, 10.0, 20.0, 30.0)  # without a screen: tried again after this long, the last one for good
+STEADY_S = 60.0  # open for this long, the next loss starts from the beginning of these
 TEST_PHRASE = "Hello! I'm LittleBot. Shall we play?"
 
 HELP_LINES: tuple[tuple[str, str], ...] = (
@@ -98,31 +102,42 @@ HELP_LINES: tuple[tuple[str, str], ...] = (
 
 
 def run_display(robot: Any, demo: bool = False) -> None:
-    """Run the face window on the calling (main) thread until quit / shutdown."""
+    """Run the face window on the calling (main) thread until quit / shutdown. Without a screen (none there yet, the
+    desktop crashed) everything else goes on, and the face comes back as soon as there is one again."""
     face = getattr(robot.ctx, "face", None)
     if face is None or not callable(getattr(face, "render", None)) or not callable(getattr(face, "update", None)):
         log.error("face service cannot render (got %r); continuing without a window", type(face).__name__)
         _wait_for_shutdown(robot)
         return
-    loop = DisplayLoop(robot, demo=demo)
-    try:
-        loop.open()
-    except Exception as e:  # noqa: BLE001 - pygame.error, missing driver, ...
-        log.error("could not open the face display (%s: %s). Running without a window; "
-                  "use --headless to silence this, or check DISPLAY / SDL_VIDEODRIVER.", type(e).__name__, e)
-        loop.close()
-        _wait_for_shutdown(robot)
-        return
-    reason = "error"
-    try:
-        reason = loop.run()
-    except Exception:  # noqa: BLE001
-        log.exception("display loop crashed")
-    finally:
-        loop.close()
-    if reason == "error":
-        log.error("display stopped after repeated errors; robot keeps running without a window")
-        _wait_for_shutdown(robot)
+    tries = 0
+    while True:
+        loop = DisplayLoop(robot, demo=demo)
+        reason, opened = "error", None
+        try:
+            loop.open()
+            opened = time.monotonic()
+            if tries:
+                log.info("the face is back on the screen")
+            reason = loop.run()
+        except Exception as e:  # noqa: BLE001 - pygame.error, missing driver, ...
+            if opened is not None:
+                log.exception("display loop crashed")
+            elif tries == 0:
+                log.error("could not open the face display (%s: %s). Running without a window until it can be; "
+                          "use --headless to silence this, or check DISPLAY / SDL_VIDEODRIVER.", type(e).__name__, e)
+            else:
+                log.debug("still no screen for the face (%s: %s)", type(e).__name__, e)
+        finally:
+            loop.close()
+        if reason not in ("error", "lost"):
+            return
+        if opened is not None:
+            tries = 0 if time.monotonic() - opened > STEADY_S else tries
+            log.error("the face lost its screen; everything else goes on, and it is opened again in a moment")
+        wait = REOPEN_S[min(tries, len(REOPEN_S) - 1)]
+        tries += 1
+        if _wait_for_shutdown(robot, wait):
+            return
 
 
 def apply_output_mode(output: str, mode: str, *, run: Callable[..., Any] = subprocess.run,
@@ -203,10 +218,13 @@ def _current_size(wlr_randr_text: str, output: str) -> str | None:
     return None
 
 
-def _wait_for_shutdown(robot: Any) -> None:
-    ev = robot.shutdown_event
-    while not ev.wait(0.5):  # short waits keep signal handlers responsive on the main thread
-        pass
+def _wait_for_shutdown(robot: Any, seconds: float = math.inf) -> bool:
+    """False: it didn't come in this time."""
+    ev, end = robot.shutdown_event, time.monotonic() + seconds
+    while not ev.wait(min(0.5, max(0.0, end - time.monotonic()))):  # short waits keep signal handlers responsive
+        if time.monotonic() >= end:
+            return False
+    return True
 
 
 class DisplayLoop:
@@ -246,6 +264,7 @@ class DisplayLoop:
         self._last_tap = 0.0
         self._fonts: dict[int, Any] = {}
         self._errors = 0
+        self._lost = False  # the screen went away under the window
         self.frames = 0
         # First-run dashboard setup code, shown on the robot's own screen until a parent claims it.
         self.setup_banner: dict[str, Any] | None = None
@@ -414,7 +433,7 @@ class DisplayLoop:
 
     # ------------------------------------------------------------------ loop
     def run(self) -> str:
-        """Returns why it stopped: "quit", "shutdown", "error" or "max_frames"."""
+        """Returns why it stopped: "quit", "shutdown", "lost" (the screen is gone), "error" or "max_frames"."""
         pg = self._pg
         clock = pg.time.Clock()
         last = time.monotonic()
@@ -426,7 +445,7 @@ class DisplayLoop:
             dt, last = now - last, now
             try:
                 if not self._handle_events():
-                    return "quit"
+                    return "lost" if self._lost else "quit"
                 self.check_long_press(now)
                 self.check_edges(now)
                 t0 = time.perf_counter()
@@ -444,7 +463,7 @@ class DisplayLoop:
             except pg.error as e:
                 if "not initialized" in str(e) or "video system" in str(e).lower():
                     log.error("display lost: %s", e)
-                    return "error"
+                    return "lost"
                 if self._count_error():
                     return "error"
             except Exception:  # noqa: BLE001
@@ -1013,7 +1032,11 @@ class DisplayLoop:
         pg = self._pg
         for ev in pg.event.get():
             if ev.type == pg.QUIT:
-                self.robot.request_shutdown("window closed")
+                # A desktop that crashed says so too. On the robot nobody closes the window by hand (Q or Esc on a
+                # keyboard and the dashboard stop LittleBot), so there it is opened again instead.
+                self._lost = self.fullscreen and under_systemd()
+                if not self._lost:
+                    self.robot.request_shutdown("window closed")
                 return False
             if ev.type == pg.KEYDOWN:
                 if not self.handle_key(ev.key, getattr(ev, "mod", 0)):
