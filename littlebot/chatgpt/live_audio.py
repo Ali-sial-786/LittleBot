@@ -692,6 +692,8 @@ class LiveAudio:
     """Real devices through sounddevice (PortAudio). ``sd`` is injectable for tests."""
 
     stall_s = STALL_S
+    frame_rate = RATE  # of what read_frame() returns
+    stop_words_rate = RATE  # ... and of what the stop words' recogniser is given
 
     def __init__(self, *, mic: int | str | None, speaker: int | str | None, volume: Callable[[], float],
                  mic_gain: Callable[[], float] = lambda: 1.0, half_duplex: bool = True, echo_tail_s: float = 0.45,
@@ -718,7 +720,7 @@ class LiveAudio:
         self._out_channels = 1
         self._in_resampler: Any = None
         self._pcm = np.zeros(0, dtype=np.int16)  # microphone audio at 48 kHz not yet sent
-        self._to_speaker: tuple[int, Any] | None = None  # (the sound's rate, its way to the speaker's rate)
+        self._to_speaker: tuple[int, int, Resampler] | None = None  # (the sound's rate, the voice's, the way there)
         self._muted = False
         self._vol, self._vol_at = 0.0, float("-inf")
         self._last_loud = float("-inf")
@@ -739,6 +741,7 @@ class LiveAudio:
         self.open_retry_s = open_retry_s
         self._opened_at: float | None = None
         self.mic_at: float | None = None  # the latest block from the microphone (PortAudio's thread sets it)
+        self.heard_since: float | None = None  # when the microphone began to hear, this time
         self.speaker_at: float | None = None  # the latest request for sound from the speaker
         # --- barge-in (see the module docstring); decided when the devices are open ---
         self.barge = barge_in or BargeInSettings(mode="off")
@@ -779,7 +782,8 @@ class LiveAudio:
         self.family_only = False
         self._family_voice: Callable[..., Any] | None = None
         self._fam_state: str | None = None  # None | "listening" (not decided) | "family" | "unknown" (can't tell)
-        self._fam_frames: list[np.ndarray] = []
+        self._fam_frames: list[np.ndarray] = []  # of FRAME_S each, at _fam_rate
+        self._fam_rate = RATE
         self._fam_tries = 0
         self._fam_busy = False
         self._fam_pending = False  # their words came before the answer: _confirm waits for it
@@ -917,6 +921,7 @@ class LiveAudio:
     def _start_streams(self, sd: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         import av  # noqa: PLC0415  (comes with aiortc)
 
+        self.heard_since = None
         mic = dev.find_device(self.mic_spec, "input")
         spk = dev.find_device(self.speaker_spec, "output")
         self.mic_rate = self._pick_rate(sd.check_input_settings, mic, 1)
@@ -1092,6 +1097,8 @@ class LiveAudio:
     def _record_cb(self, indata: Any, frames: int, time_info: Any, status: Any) -> None:  # PortAudio thread
         block = np.array(indata[:, 0], dtype=np.int16, copy=True)
         self.mic_at = self._now()
+        if self.heard_since is None:
+            self.heard_since = self.mic_at - len(block) / float(self.mic_rate or RATE)
         with self._lock:
             if len(self._in) == self._in.maxlen:  # nobody read it in time: the oldest block goes
                 self.lost_s += len(self._in[0]) / float(self.mic_rate or RATE)
@@ -1407,8 +1414,8 @@ class LiveAudio:
         self._fam_tries += 1
         self._fam_busy = True
         last = self._fam_force or self._fam_tries >= 2
-        pcm = np.concatenate(self._fam_frames).astype(np.float32) / 32768.0
-        task = loop.create_task(self._fam_check(self._barge_run, dsp.resample(pcm, RATE, 16000), last, heard))
+        pcm = dsp.resample(np.concatenate(self._fam_frames).astype(np.float32) / 32768.0, self._fam_rate, 16000)
+        task = loop.create_task(self._fam_check(self._barge_run, pcm, last, heard))
         self._id_tasks.add(task)
         task.add_done_callback(self._id_tasks.discard)
 
@@ -1434,17 +1441,18 @@ class LiveAudio:
         pending = self._fam_pending
         if family is False:
             self.family_refused += 1
-            if run is not None:
-                run.vetoed = run.other_voice = True
             log.info("live voice: barge-in family voice: verdict=no heard_ms=%d words=%d: the voice plays on",
                      int(heard_s * 1000), int(pending))
             self._fam_verdict = False
-            self._carry_on("not one of the family's voices")
+            if run is not None:
+                self._not_them(run, "not one of the family's voices", other_voice=True)
+            else:
+                self._carry_on("not one of the family's voices")
             return
         log.info("live voice: barge-in family voice: verdict=%s heard_ms=%d words=%d",
                  "yes" if family else "cannot_tell", int(heard_s * 1000), int(pending))
         if family and run is not None:
-            run.grown_up = True
+            self._them(run)
         self._fam_end(bool(family) if family is not None else None, "family" if family else "unknown")
         if pending:
             self._confirm()
@@ -1642,12 +1650,10 @@ class LiveAudio:
                 log.debug("the floor's voice check for barge-in failed", exc_info=True)
                 same = None
             if same is False:
-                run.vetoed = run.other_voice = True
-                if self._bstate == _HELD and self._barge_run is run:
-                    self._carry_on("not the voice it is answering")
+                self._not_them(run, "not the voice it is answering", other_voice=True)
                 return
             if same is True:
-                run.grown_up = True  # (a child it is answering too: they asked)
+                self._them(run)  # (a child it is answering too: they asked)
                 return
         if self._identify is None:
             return
@@ -1664,19 +1670,27 @@ class LiveAudio:
             return
         run.voice = str(getattr(match, "name", "") or "") or None
         if getattr(match, "is_child", False) and self._floor_band_now() is None:  # (answering a child: they may)
-            run.vetoed = True
-            if self._bstate == _HELD and self._barge_run is run:
-                self._carry_on("voice recognition says it was a child")
+            self._not_them(run, "voice recognition says it was a child")
             return
         partner = self._partner()
         who = getattr(match, "person_id", None)
         if partner is not None and who is not None and who != partner:
-            run.vetoed = True  # someone else in the room, not the grown-up it is talking with
-            if self._bstate == _HELD and self._barge_run is run:
-                self._carry_on(f"voice recognition says it was {run.voice or 'someone else'}, not who it is "
-                               "talking with")
+            # someone else in the room, not the grown-up it is talking with
+            self._not_them(run, f"voice recognition says it was {run.voice or 'someone else'}, not who it is "
+                                "talking with")
             return
+        self._them(run)
+
+    def _them(self, run: Any) -> None:
+        """Voice recognition knows them: they may cut in, and sooner."""
         run.grown_up = True
+
+    def _not_them(self, run: Any, why: str, *, other_voice: bool = False) -> None:
+        """Voice recognition: this one doesn't stop the voice; if it has already, the voice plays on."""
+        run.vetoed = True
+        run.other_voice = run.other_voice or other_voice
+        if self._bstate == _HELD and self._barge_run is run:
+            self._carry_on(why)
 
     def _floor_band_now(self) -> tuple[float, float] | None:
         if self._floor_band is None:
@@ -1789,14 +1803,7 @@ class LiveAudio:
         self._fam_end(self._fam_verdict)
         soft, self._soft = self._soft, False
         self._bstate, self._barge_run, self._await_final = _WATCH, None, False
-        self.voice.rewind(FADE_S, AGAIN_S)  # not from the middle of a word
-        self._hold = False
-        if self.voice.queued_s > 0:
-            self._last_loud = self._now()  # the voice comes back now: no gap in the gate
-        self._sendq.clear()
-        if self._detector is not None:
-            self._detector.reset_run()
-        self._cut = None
+        self._play_on(again=not soft, nobody=nobody)
         if soft:
             log.info("live voice: not words for it (%s): it talked on without a pause", reason)
             self._notify("carried_on", {"reason": reason})
@@ -1805,6 +1812,21 @@ class LiveAudio:
         self._watch.false_alarms += 1
         log.info("live voice: false alarm (%s), the voice carried on", reason)
         self._notify("carried_on", {"reason": reason})
+
+    def _play_on(self, *, again: bool, nobody: bool) -> None:
+        """The voice goes on; ``again``: it had stopped, so not from the middle of a word."""
+        if again:
+            self.voice.rewind(FADE_S, AGAIN_S)
+        self._hold = False
+        if self.voice.queued_s > 0:
+            self._last_loud = self._now()  # the voice comes back now: no gap in the gate
+        self._sendq.clear()
+        if self._detector is not None:
+            self._detector.reset_run()
+        self._cut = None
+
+    def understood(self) -> None:
+        """What was said just now was meant for LittleBot (its own ears learn from it how loud people here talk)."""
 
     def barge_in_heard(self, text: str, final: bool, *, aside: bool = False) -> str | None:
         """ChatGPT's caption of what they say (littlebot/chatgpt/live.py passes every one). Their words while the
@@ -1840,24 +1862,27 @@ class LiveAudio:
             self._soft = False
             self.barge_ins += 1
             self._watch.taken += 1
-            self._mark_cut("cut-in", self._barge_run.onset if self._barge_run is not None else None)
+            self._mark_cut("cut-in", getattr(self._barge_run, "onset", None))
             self._mouths.clear()
             self._mouth = (0.0, "closed")
             self._notify("interrupted", {"speech_s": round(now - self._barge_at, 2), "pitch_hz": 0, "voice": None})
         self._bstate, self._drop_at = _DROPPING, now
-        self.voice.clear()
-        self._hold = False
+        self._forget_voice()
         self._quiet_since = None
         log.info("live voice: ChatGPT heard them %d ms after they cut in; the rest of that turn is dropped",
                   int((now - self._barge_at) * 1000))
         self._notify("heard", {})
 
+    def _forget_voice(self) -> None:
+        """What the voice still wanted to say is dropped."""
+        self.voice.clear()
+        self._hold = False
+
     def drop_voice(self) -> None:
         """They asked the voice to be quiet: what it was about to say is dropped at once (a short fade of the
         block playing is all that is left) and the microphone is theirs again."""
         self._mark_cut("dropped")
-        self.voice.clear()
-        self._hold = False
+        self._forget_voice()
         self._soft = False
         if self._bstate != _WATCH:
             self._bstate, self._barge_run, self._await_final = _WATCH, None, False
@@ -1921,19 +1946,28 @@ class LiveAudio:
         if self._muted or not len(samples):
             return
         self.frames_out += 1
-        pcm = self._at_speakers_rate(np.asarray(samples, dtype=np.float32).reshape(-1), rate)
+        pcm = self._at_voice_rate(np.asarray(samples, dtype=np.float32).reshape(-1), int(rate))
         if not (self._bstate == _DROPPING and self._dropping(pcm)):
-            self.voice.push(self._limit(pcm))
+            self._queue_voice(self._limit(pcm))
         self._frame_at = self._now()
 
-    def _at_speakers_rate(self, pcm: np.ndarray, rate: int) -> np.ndarray:
-        if rate == self.out_rate:
+    def _queue_voice(self, pcm: np.ndarray) -> None:
+        self.voice.push(pcm)
+
+    @property
+    def voice_rate(self) -> int:
+        """What the voice is queued at."""
+        return int(self.out_rate or RATE)
+
+    def _at_voice_rate(self, pcm: np.ndarray, rate: int) -> np.ndarray:
+        """Text-to-speech comes at 24 or 44.1 kHz. Straight lines between its samples, as it was, add a tinny edge to
+        every "s"; the good resampler doesn't (littlebot/audio/ears/rates.py)."""
+        to = self.voice_rate
+        if rate == to:
             return pcm
-        if self._to_speaker is None or self._to_speaker[0] != rate:  # (the good one knows the usual rates)
-            way = Resampler(rate, self.out_rate) if rate == RATE else dsp.StreamResampler(rate, self.out_rate)
-            self._to_speaker = (rate, way)
-        way = self._to_speaker[1]
-        return way.step(pcm) if isinstance(way, Resampler) else way.process(pcm)
+        if self._to_speaker is None or self._to_speaker[:2] != (rate, to):
+            self._to_speaker = (rate, to, Resampler(rate, to))
+        return self._to_speaker[2].step(pcm)
 
     @property
     def voice_low(self) -> bool:
@@ -1945,8 +1979,8 @@ class LiveAudio:
         if ratio <= 0:
             return pcm
         lim = self._limiter
-        if lim is None or lim.ratio != ratio or lim.rate != float(self.out_rate):
-            lim = self._limiter = VoiceLimiter(ratio, float(self.out_rate))
+        if lim is None or lim.ratio != ratio or lim.rate != float(self.voice_rate):
+            lim = self._limiter = VoiceLimiter(ratio, float(self.voice_rate))
         return lim.process(pcm)
 
     def play_cue(self, samples: np.ndarray, rate: int = RATE) -> None:

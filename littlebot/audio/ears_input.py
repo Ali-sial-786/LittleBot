@@ -20,6 +20,7 @@ import numpy as np
 from littlebot.audio import devices as dev
 from littlebot.audio.devices import SoundDeviceInput
 from littlebot.audio.duplex import Piece
+from littlebot.audio.ears.echo import HOP
 from littlebot.audio.errors import AudioDeviceError
 
 log = logging.getLogger("littlebot.audio")
@@ -48,8 +49,10 @@ class EarsInput(SoundDeviceInput):
         self._again_at = float("-inf")
         self._noted = False
         self._ready = threading.Condition()
-        self._pieces: collections.deque[tuple[np.ndarray, np.ndarray | None]] = collections.deque(maxlen=250)  # 5 s
+        self._pieces: collections.deque[tuple[np.ndarray, np.ndarray | None, float]] = collections.deque(
+            maxlen=250)  # 5 s of (sound, words, heard until)
         self.words: np.ndarray | None = None  # with what read() gave last: how likely each of ears.words.KINDS was said
+        self.heard_until: float | None = None  # ... and when the end of it was heard (None: not known)
         self._talking: collections.deque[bool] = collections.deque(maxlen=round(TALK_S / PIECE_S))
         self._piece_at = self._played_at = float("-inf")
         self._gone = False
@@ -124,9 +127,9 @@ class EarsInput(SoundDeviceInput):
             self._pieces.clear()
             self._talking.clear()
         try:
-            sound.listen(self.device_spec, self._speaker, self, delay=known.get("delay"),
-                         drift=float(known.get("drift") or 0.0), names=str(known.get("names") or ""),
-                         on_piece=self._piece, on_event=self._event)
+            found = sound.listen(self.device_spec, self._speaker, self, delay=known.get("delay"),
+                                 drift=float(known.get("drift") or 0.0), names=str(known.get("names") or ""),
+                                 on_piece=self._piece, on_event=self._event)
         except Exception as e:  # noqa: BLE001 - the plain microphone still works
             self._again_at = self._now() + AGAIN_S
             (log.debug if self._noted else log.info)(
@@ -137,9 +140,9 @@ class EarsInput(SoundDeviceInput):
             return False
         self._piece_at, self._played_at = self._now(), float("-inf")
         self._sound = sound
-        name = str(sound.info.get("mic") or self.device_name or "microphone")
+        name = str(found.get("mic") or self.device_name or "microphone")
         self.device_name = name
-        self._set_status(dev.STATUS_OK, f"{name} (listening, through whatever {sound.info.get('speaker')} plays)")
+        self._set_status(dev.STATUS_OK, f"{name} (listening, through whatever {found.get('speaker')} plays)")
         if self._noted:
             self._noted = False
             log.info("audio: LittleBot hears the wake word also while it plays something, again")
@@ -152,14 +155,14 @@ class EarsInput(SoundDeviceInput):
             if p.voice_on:
                 self._played_at = self._piece_at
             self._talking.append(p.talking)
-            self._pieces.append((p.room.astype(np.float32) / 32768.0, p.words))
+            self._pieces.append((p.room.astype(np.float32) / 32768.0, p.words, p.at + HOP / RATE))
             self._ready.notify()
 
     def _event(self, what: str, info: dict[str, Any]) -> None:
         with self._ready:
             if what in ("gone", "deaf"):
                 self._gone = True
-            elif what == "taken":  # a conversation has the microphone now: closed, nothing went wrong
+            elif what == "taken":  # a conversation needs the microphone for itself: closed, nothing went wrong
                 self._sound = None
                 self._pieces.clear()
             else:
@@ -168,14 +171,14 @@ class EarsInput(SoundDeviceInput):
 
     # ------------------------------------------------------------ like any microphone
     def read(self, timeout: float) -> np.ndarray | None:
-        self.words = None
+        self.words = self.heard_until = None
         if self._sound is None:
             return super().read(timeout)
         with self._ready:
             if not self._pieces and not self._gone:
                 self._ready.wait(max(0.0, timeout))
             if self._pieces:
-                audio, self.words = self._pieces.popleft()
+                audio, self.words, self.heard_until = self._pieces.popleft()
                 return audio
         if self._gone:
             why = "the sound process ended"

@@ -1,6 +1,7 @@
 """The sound process of tests/audio/test_duplex_process.py: the real one (littlebot/audio/duplex_process.py) with a
 pretend PortAudio, whose microphone hears a quiet copy of what its speaker plays. While nothing opens the speaker,
-"another program" plays a noise on it, which the speaker's monitor records. ``mic`` = "missing": there is none."""
+"another program" plays a noise on it, which the speaker's monitor records. ``mic`` = "missing": there is none;
+"stuck": looking for it never ends; "single": only one can have it at a time."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from littlebot.audio.duplex import Duplex
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.audio.listening import Listening
 
-MIC, SPEAKER, MONITOR = 0, 1, 2
+MIC, SPEAKER, MONITOR, SINGLE = 0, 1, 2, 3
 
 
 class Card:
@@ -49,7 +50,7 @@ class Card:
                 s.kw["callback"](played[:, None].copy(), 960, None, None)
             self.air.append(played)
             heard = 0.3 * self.air[0].reshape(-1, 3).mean(axis=1)
-            for s in self.on(MIC):
+            for s in self.on(MIC) + self.on(SINGLE):
                 s.kw["callback"]((heard * 32767).astype(np.int16)[:, None], 320, None, None)
             due += 0.02
             time.sleep(max(0.0, due - time.monotonic()))
@@ -60,6 +61,8 @@ class Stream:
 
     def __init__(self, **kw: Any) -> None:
         self.kw = kw
+        if kw["device"] == SINGLE and CARD.on(SINGLE):
+            raise OSError("Device unavailable")
 
     def start(self) -> None:
         CARD.streams.append(self)
@@ -72,7 +75,7 @@ class Stream:
 
 
 def check_input(**kw: Any) -> None:
-    if kw["samplerate"] != (16000 if kw["device"] == MIC else 48000):
+    if kw["samplerate"] != (16000 if kw["device"] in (MIC, SINGLE) else 48000):
         raise ValueError("Invalid sample rate")
 
 
@@ -87,7 +90,10 @@ class Devices:
     def find(self, mic: Any, speaker: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         if mic == "missing":
             raise AudioDeviceError("no microphone found")
-        return ({"index": MIC, "name": "pretend microphone", "default_samplerate": 16000.0, "max_input_channels": 1},
+        if mic == "stuck":
+            time.sleep(60)
+        index = SINGLE if mic == "single" else MIC
+        return ({"index": index, "name": "pretend microphone", "default_samplerate": 16000.0, "max_input_channels": 1},
                 {"index": SPEAKER, "name": "pretend speaker", "default_samplerate": 48000.0, "max_output_channels": 1})
 
     def forget(self) -> None:

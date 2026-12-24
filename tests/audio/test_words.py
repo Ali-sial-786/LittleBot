@@ -11,7 +11,7 @@ import pytest
 from littlebot.audio.duplex import DuplexSettings
 from littlebot.audio.ears.bands import BANDS
 from littlebot.audio.ears.front import FEATURES, Ears
-from littlebot.audio.ears.talk_over import TalkOverSettings
+from littlebot.audio.ears.talk_over import HELD, TalkOverSettings
 from littlebot.audio.ears.words import KINDS, STEP_S, Hits, Lately, SaidAgain, WordSpotter
 from tests.audio.room import Room, voices
 
@@ -66,7 +66,8 @@ def test_what_was_likely_lately():
     lately = Lately(1.0)
     for i in range(100):
         lately.add(likely(wake=0.9 if i in (10, 70) else 0.1, stop=0.6 if i == 90 else 0.0), i * STEP_S)
-    assert lately.best("wake", 0.0) == (pytest.approx(0.9), pytest.approx(70 * STEP_S))  # (10: longer ago than it keeps)
+    # (the one at 10 is longer ago than it keeps)
+    assert lately.best("wake", 0.0) == (pytest.approx(0.9), pytest.approx(70 * STEP_S))
     assert lately.best("wake", 1.5)[0] == pytest.approx(0.1)
     assert lately.best("wake", 0.0, until=1.3)[0] == pytest.approx(0.1)
     assert lately.best("stop", 1.0) == (pytest.approx(0.6), pytest.approx(90 * STEP_S))
@@ -139,11 +140,13 @@ def test_a_word_and_somebody_talking_make_up_for_each_other(sure: float, begins:
 
 
 def test_its_first_word_ever_stops_nothing():
-    """The first second of LittleBot's voice: what the room does to it is only being learned, and sounds like anything."""
+    """The first second of LittleBot's voice: what the room does to it is still being learned, and sounds like
+    anything."""
     room = talking_room(Told(stop=(0.3, 0.9)))
-    room.engine.talk_over.talking_at = lambda at: [SimpleNamespace(evidence=20.0)]  # type: ignore[method-assign,assignment]
+    somebody = [SimpleNamespace(evidence=20.0)]
+    room.engine.talk_over.talking_at = lambda at: somebody  # type: ignore[method-assign,assignment]
     asked: list[float] = []
-    room.engine.stop_now = lambda at, said, own=False: asked.append(at - 100.0)  # type: ignore[method-assign,assignment]
+    room.engine.stop_now = lambda at, said, **kw: asked.append(at - 100.0)  # type: ignore[method-assign,assignment]
     room.run(1.5)
     assert not asked
     room.engine._ears._words.when = {"stop": (1.6, 1.7)}
@@ -170,10 +173,24 @@ def test_a_word_nobody_said_stops_nothing():
 
 
 def test_with_talking_over_it_switched_off_no_word_counts():
-    room = talking_room(Told(stop=(5.5, 5.7)), settings=DuplexSettings(TalkOverSettings(), can_stop=False))
+    room = talking_room(Told(stop=(5.5, 5.7)), settings=DuplexSettings(TalkOverSettings(), can_stop=False,
+                                                                       words_stop=False))
     room.say(VOICES["stop"], 5.0, -26.0)
     room.run(6.0)
     assert room.when("stopped") is None and room.when("interrupted") is None
+
+
+def test_only_stop_stops_it():
+    """assistant.interrupt: stop_word. Whoever talks, it talks on (not even softer), until somebody says "stop"."""
+    settings = DuplexSettings(TalkOverSettings(), can_stop=False)
+    room = talking_room(Told(stop=(9.3, 9.5)), settings=settings)
+    begin, end = room.say(VOICES["person"], 5.0, -26.0)
+    room.say(VOICES["stop"], 9.0, -26.0)
+    room.run(end)
+    assert not room.events and not any(p.sent for p in room.pieces[round(begin * 50):round(end * 50)])
+    room.run(10.0 - end)
+    assert room.when("stopped", 9.0) is not None and room.engine.state == HELD
+    assert np.abs(np.concatenate(room.played[round(9.8 * 50):])).max() == 0.0
 
 
 def test_in_its_pauses_there_is_nothing_to_stop():

@@ -32,11 +32,12 @@ class Sound:
         self.info = {"mic": "ReSpeaker Lite", "speaker": "UACDemoV1.0"}
         self.listened: dict[str, Any] = {}
 
-    def listen(self, mic: Any, speaker: Any, user: Any, **kw: Any) -> None:
+    def listen(self, mic: Any, speaker: Any, user: Any, **kw: Any) -> dict[str, Any]:
         self.asked.append({"mic": mic, "speaker": speaker, **kw})
         if self.error is not None:
             raise self.error
         self.user, self.piece, self.event = user, kw["on_piece"], kw["on_event"]
+        return self.info
 
     def close(self, user: Any = None) -> None:
         assert user is not None
@@ -84,7 +85,8 @@ def test_what_the_ears_hear_is_what_is_read(mic, sound, clock):
     assert (sound.asked[0]["mic"], sound.asked[0]["speaker"]) == (None, "UACDemo")
     sound.hear(3)
     chunk = mic.read(0.1)
-    assert chunk is not None and chunk.dtype == np.float32 and len(chunk) == 320 and chunk[0] == pytest.approx(0.1, abs=1e-3)
+    assert chunk is not None and chunk.dtype == np.float32 and len(chunk) == 320
+    assert chunk[0] == pytest.approx(0.1, abs=1e-3)
     mic.flush()
     assert mic.read(0.0) is None  # nothing yet, and nothing wrong
     mic.close()
@@ -206,8 +208,8 @@ def test_a_microphone_that_goes_quiet_was_unplugged(mic, sound, clock):
 
 
 # ------------------------------------------------------------------ in the AudioService
-EC = [{"name": "littlebot_ec_mic", "max_input_channels": 1, "max_output_channels": 0, "default_samplerate": 48000.0},
-      {"name": "littlebot_ec_speaker", "max_input_channels": 0, "max_output_channels": 2, "default_samplerate": 48000.0}]
+EC = [dict(name="littlebot_ec_mic", max_input_channels=1, max_output_channels=0, default_samplerate=48000.0),
+      dict(name="littlebot_ec_speaker", max_input_channels=0, max_output_channels=2, default_samplerate=48000.0)]
 
 
 @pytest.fixture

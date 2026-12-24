@@ -85,7 +85,7 @@ class Playout:
         base_s = PACED_S if paced else base_s
         self.base_s = base_s
         self.target_s = base_s
-        self.longest_s = LONGEST_S
+        self.longest_s = float("inf") if paced else LONGEST_S  # (whoever paces it knows how much is waiting)
         self._now = now
         self._lock = threading.Lock()
         self._chunks: collections.deque[np.ndarray] = collections.deque()
@@ -124,7 +124,7 @@ class Playout:
                 self._first_at = now
             self._chunks.append(x)
             self._queued += len(x)
-            most = int(self.longest_s * self.rate)
+            most = self.longest_s * self.rate
             while self._queued > most and len(self._chunks) > 1:
                 gone = len(self._chunks.popleft())
                 self._queued -= gone

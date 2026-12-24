@@ -6,7 +6,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from littlebot.audio.duplex import FRAME, RATE, DuplexSettings
 from littlebot.audio.ears.front import Ears
+from littlebot.audio.ears.talk_over import DUCKED, TalkOverSettings
 from tests.audio.room import EARS, Room, db, rms, voices
 
 VOICES = voices()
@@ -72,6 +74,54 @@ def test_a_single_stop_turns_it_down_at_once():
     room.run(end + 0.5)
     first = room.when("ducked", begin)
     assert first is not None and first <= begin + 0.5
+
+
+def test_it_can_talk_on_softer_until_their_words_are_there():
+    """assistant.interrupt: words. They are heard from their first word on, and the voice only stops when it is told."""
+    room = Room(READER, delay=KNOWN, settings=DuplexSettings(TalkOverSettings(through=True)))
+    begin, end = room.say(VOICES["person"], 4.0, -26.0)
+    room.run(end - 0.5)
+    at, info = next((t, i) for t, what, i in room.events if what == "interrupted")
+    assert info["soft"] and begin <= at <= begin + 1.2 and room.engine.state == DUCKED
+    loud = rms(np.concatenate(room.played[round(2.0 * 50):round(4.0 * 50)]))
+    soft = rms(np.concatenate(room.played[round((at + 0.1) * 50):]))
+    assert 10.0 < db(loud / soft) < 25.0
+    got = room.sent(at, end - 0.5)[::3]
+    assert missing(got, VOICES["person"][:-EARS // 2]) < 0.2
+    room.engine.drop()
+    room._pos = len(room._voice)  # and nothing more comes of it
+    room.run(1.0)
+    assert np.abs(np.concatenate(room.played[-45:])).max() == 0.0
+
+
+def test_words_go_to_speech_recognition_all_at_once():
+    """Speech-to-text takes sound faster than it is said: what they said until the voice stopped comes in one piece."""
+    room = Room(READER, delay=KNOWN, settings=DuplexSettings(TalkOverSettings(), send_rate=EARS, burst=True))
+    begin, end = room.say(VOICES["person"], 4.0, -26.0)
+    room.run(end + 0.5)
+    stopped = room.when("interrupted")
+    k = next(i for i, p in enumerate(room.pieces) if p.sent and i > 4.0 * 50 and len(p.send) > 320)
+    assert abs((k + 1) / 50 - stopped) <= 0.021 and len(room.pieces[k].send) / EARS >= stopped - begin
+    assert all(len(p.send) == 320 for p in room.pieces[:k] + room.pieces[k + 1:])  # never behind again
+    got = np.concatenate([p.send for p in room.pieces[k:]]).astype(np.float32) / 32768.0
+    assert missing(got, VOICES["person"]) < 0.15
+
+
+def test_whoever_talks_over_its_other_sounds_is_heard_as_if_it_were_quiet():
+    """The "I'm listening" sound isn't the voice: nothing has to be interrupted, and no word is lost under it."""
+    # (half of a sound LittleBot makes reaches the microphone)
+    room = Room(np.full(EARS, 1e-9, dtype=np.float32), echo_db=-186.0, delay=KNOWN)
+    room.run(1.0)
+    chime = 0.2 * np.sin(np.arange(RATE) / RATE * 2 * np.pi * 660).astype(np.float32)
+    room.engine.chime(chime)
+    room.engine.chime(chime[:RATE // 2])  # the next one waits for its turn
+    begin, end = room.say(VOICES["person"], 1.2, -26.0)
+    room.run(end)
+    out = np.concatenate(room.played[round(1.0 * 50):])
+    assert rms(out[:RATE]) > 0.1 and rms(out[RATE:RATE * 3 // 2]) > 0.1 and rms(out[RATE * 3 // 2 + FRAME:]) == 0.0
+    assert not room.events and all(p.sent and not p.voice_on for p in room.pieces[50:])
+    assert missing(room.sent(begin, end)[::3], VOICES["person"]) < 0.15  # and the chime is taken out of it
+    assert room.engine.voice_heard_at == float("-inf") and room.engine.level == 0.0
 
 
 def test_with_the_voice_silent_everything_is_handed_over_untouched():

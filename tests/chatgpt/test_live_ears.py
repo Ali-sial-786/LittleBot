@@ -41,7 +41,8 @@ class PretendProcess:
         self.usual_level: float | None = None
         self.names = ""
         self.info = {"mic": "ReSpeaker Lite", "speaker": "UACDemoV1.0"}
-        self.volume, self.mic_gain, self.level = 0.5, 1.0, 0.0
+        self.volume, self.mic_gain, self.level, self.max_pitch_hz = 0.5, 1.0, 0.0, 260.0
+        self.queued_s, self.voice_heard_at = 0.0, float("-inf")
         self.mic_rate, self.out_rate, self.latencies = 16000, 48000, (0.02, 0.02)
         self.low, self.mouths = False, deque()
         self.mic_at = self.speaker_at = None
@@ -81,7 +82,7 @@ class PretendProcess:
         self.voice.append(pcm)
 
     def __getattr__(self, name: str) -> Any:
-        if name in ("mute", "drop", "carry_on", "understood", "chime", "stop_now", "judge"):
+        if name in ("mute", "unmute", "drop", "carry_on", "understood", "chime", "stop_now", "judge"):
             return lambda *a, **kw: self.calls.append(name)
         raise AttributeError(name)
 

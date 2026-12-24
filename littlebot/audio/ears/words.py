@@ -79,10 +79,10 @@ class Hits:
     """``step(likely, at, somebody)`` with every answer of the :class:`WordSpotter`: a :class:`Hit` once per stop word
     (:data:`SAID`) that was said.
 
-    ``somebody``: how much speaks for a person talking at that moment (``Talk.evidence``, talk_over.py). What LittleBot's
-    own voice leaves behind sounds like "stop" now and then too, but hardly ever also like somebody talking. So a word
-    without any sign of a person has to be as sure as :data:`ALONE`, and the clearer the person, the less sure it has to
-    be, down to :data:`WITH_SOMEBODY`."""
+    ``somebody``: how much speaks for a person talking at that moment (``Talk.evidence``, talk_over.py). What
+    LittleBot's own voice leaves behind sounds like "stop" now and then too, but hardly ever also like somebody
+    talking. So a word without any sign of a person has to be as sure as :data:`ALONE`, and the clearer the person,
+    the less sure it has to be, down to :data:`WITH_SOMEBODY`."""
 
     ALONE = 0.75
     WITH_SOMEBODY, CLEARLY = 0.45, 20.0

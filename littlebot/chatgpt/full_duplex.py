@@ -1,25 +1,30 @@
-"""A live call's sound with LittleBot's own ears: it can talk and listen at the same time.
+"""A conversation's sound with LittleBot's own ears: it can talk and listen at the same time.
 
 :class:`LiveAudio` (live_audio.py) shuts the microphone while the voice plays and has to guess, from what an echo
 canceller left over, whether somebody wants to interrupt. :class:`FullDuplexAudio` hands both devices to
 :class:`~littlebot.audio.duplex.Duplex`, which knows exactly what the speaker plays, takes it out of the microphone
-and hears people *through* the voice. For the call it behaves like ``LiveAudio``; what is left to do here is the
-part that needs the call:
+and hears people *through* the voice. For the assistant (littlebot/assistant) and for GPT-Live it behaves like
+``LiveAudio``; what is left to do here is the part that needs the conversation:
 
-* somebody cut in: the voice waits. ChatGPT understood them: the rest of the turn they cut into is dropped, until
-  the next one starts. No words within ``live_barge_in_false_alarm_ms`` and they stopped: the voice goes on;
+* somebody cut in: the voice waits. Their words came: the rest of the turn they cut into is dropped, until the next
+  one starts. Nobody talks any more and there were no words: the voice goes on where it was;
+* with ``assistant.interrupt: words`` it doesn't even wait: it talks on, softer, and stops when their words come;
 * stop words (stop_words.py) hear the microphone without LittleBot's voice, all the time it talks or waits;
-* voice recognition may say that it was a child, or somebody who isn't talking with LittleBot;
+* voice recognition may say that it was a child, or somebody who isn't talking with LittleBot, or none of the family;
 * what is learned about the devices (how long sound takes from the speaker to the microphone, how loud people
-  here talk) is kept for the next call (:class:`EarsMemory`).
+  here talk) is kept for the next conversation (:class:`EarsMemory`).
 
-The sound itself runs in a process of its own (littlebot/audio/duplex_process.py).
+The guesses ``LiveAudio`` needs (how loud a voice has to be, whether it is LittleBot's own echo by its pitch or its
+sound) have no place here: the ears can tell. The sound itself runs in a process of its own
+(littlebot/audio/duplex_process.py).
 """
 
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
+import math
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -28,7 +33,7 @@ import numpy as np
 
 from littlebot.audio import dsp
 from littlebot.audio.duplex import FRAME, RATE, DuplexSettings, Piece
-from littlebot.audio.ears.echo import RATE as EARS_RATE
+from littlebot.audio.ears.echo import HOP, RATE as EARS_RATE
 from littlebot.audio.ears.talk_over import TalkOverSettings
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.chatgpt import live_audio as la
@@ -36,8 +41,12 @@ from littlebot.chatgpt import live_audio as la
 log = logging.getLogger("littlebot.chatgpt.live")
 
 VOLUME_EVERY_S = 0.25
-WAITING_PIECES = 50  # 1 s of microphone waiting for the call: it is stuck, the oldest goes
+WAITING_PIECES = 100  # 2 s of microphone waiting for the call: it is stuck, the oldest goes
 SPEAKING_S = 0.3  # the voice counts as speaking until this long after its last sound: a breath between two words
+KEEP_PIECES = 60  # 1.2 s: what was heard until the voice stopped, for voice recognition
+# Nobody talks any more and speech-to-text has heard nobody begin a turn (it takes it well under a second): there was
+# nobody. (GPT-Live doesn't say when a turn begins: there it is live_barge_in_false_alarm_ms.)
+NO_TURN_S = 1.2
 
 
 @dataclass
@@ -63,8 +72,17 @@ class EarsMemory:
         return {"delay": self.delay, "drift": self.drift, "usual_level": self.usual_level, "devices": self.devices}
 
 
+@dataclass
+class _Talker:
+    """Whoever cut in."""
+
+    number: int  # as the ears count them (talk_over.Talk)
+    voice: str | None = None  # voice recognition knows them
+
+
 class FullDuplexAudio(la.LiveAudio):
-    """See the module docstring. ``engine``: a DuplexProcess (kept between calls) or a Duplex."""
+    """See the module docstring. ``engine``: a DuplexProcess (kept between calls) or a Duplex. ``paced`` and
+    ``burst_preroll`` have to be set before :meth:`open`."""
 
     stop_words_rate = EARS_RATE
     fallback: Callable[[], Any] | None = None  # the sound to use when this one can't be opened
@@ -75,9 +93,11 @@ class FullDuplexAudio(la.LiveAudio):
         self.engine = engine
         self.memory = memory or EarsMemory()
         self._remember = remember
-        self._pieces: list[tuple[np.ndarray, bool]] = []  # (sound, sent: not silence because only the voice talked)
+        self._pieces: collections.deque[Piece] = collections.deque()  # not read yet
+        self._room: collections.deque[np.ndarray] = collections.deque(maxlen=KEEP_PIECES)
+        self._fam_rate = EARS_RATE
         self._volume_at = float("-inf")
-        self._voice_on_at = float("-inf")
+        self._chimes_until = float("-inf")
         self._gone = False
         self.ducks = 0
 
@@ -97,6 +117,7 @@ class FullDuplexAudio(la.LiveAudio):
         e.delay, e.drift, e.usual_level, e.names = m.delay, m.drift, m.usual_level, m.devices
         e.on_piece, e.on_event = self._from_engine(self._piece), self._from_engine(self._event)
         e.volume, e.mic_gain = self._now_volume(), self._now_gain()
+        self.frame_rate, self.heard_since = e.settings.send_rate, None
         deadline = time.monotonic() + max(0.0, self.open_retry_s if retry_s is None else retry_s)
         tries = 0
         while True:
@@ -110,9 +131,12 @@ class FullDuplexAudio(la.LiveAudio):
                 if tries == 1:
                     log.info("live audio: the speaker or microphone isn't free yet (%s); trying again", err)
                 time.sleep(la.OPEN_RETRY_STEP_S)
+        if self._muted:
+            e.mute()
         self._gone = False
         self._opened_at = self._now()
         self.mic_at = self.speaker_at = None
+        self.echo_cancelled = True
         self.mic_rate, self.out_rate = e.mic_rate, e.out_rate
         self.device_names = (str(e.info.get("mic", "")), str(e.info.get("speaker", "")))
         self.barge_in_on = self.barge.mode != "off"
@@ -122,14 +146,21 @@ class FullDuplexAudio(la.LiveAudio):
                  f" (after {tries} tries)" if tries > 1 else "", mic_s * 1000, speaker_s * 1000, self._mode_note())
 
     def _settings(self) -> DuplexSettings:
-        b = self.barge
-        over = TalkOverSettings(max_pitch_hz=b.max_pitch_hz)
-        return DuplexSettings(over, can_stop=b.mode != "off", always_open=not self.half_duplex)
+        b, on = self.barge, self.barge.mode != "off"
+        over = TalkOverSettings(max_pitch_hz=b.max_pitch_hz, through=self.listen_through)
+        # sent faster than it is said, it goes as the ears have it: speech-to-text wants 16 kHz too
+        rate = EARS_RATE if self.burst_preroll else RATE
+        return DuplexSettings(over, can_stop=on and not self.stop_words_only, words_stop=on,
+                              always_open=not self.half_duplex, paced=self.paced, burst=self.burst_preroll,
+                              send_rate=rate)
 
     def _mode_note(self) -> str:
         if self.barge.mode == "off":
-            return "own ears: one at a time (live_barge_in: off)"
-        return "own ears: people are heard while it talks, and can stop it"
+            return "own ears: one at a time (interrupting it is switched off)"
+        if self.stop_words_only:
+            return "own ears: only \"stop\" stops it while it talks"
+        return "own ears: people are heard while it talks, and " + (
+            "their words stop it" if self.listen_through else "can stop it")
 
     def _close_streams(self) -> None:
         e = self.engine
@@ -142,6 +173,7 @@ class FullDuplexAudio(la.LiveAudio):
     def close(self) -> None:
         super().close()
         self._pieces.clear()
+        self._room.clear()
 
     def _keep(self, e: Any) -> None:
         """Remember what was learned about the devices."""
@@ -189,21 +221,25 @@ class FullDuplexAudio(la.LiveAudio):
         self.mic_level = p.level
         self.level = self.engine.level
         self.peak_in = max(self.peak_in, p.level)
-        if p.voice_on:
-            self._voice_on_at = now
+        if self.heard_since is None:
+            self.heard_since = p.at - HOP / EARS_RATE  # (`at` is the middle of a piece)
         if p.talking:
             self._user_loud_at = now
-        self._pieces.append((p.send, p.sent))
+        self._pieces.append(p)
         if len(self._pieces) > WAITING_PIECES:
-            del self._pieces[0]
+            self.lost_s += len(self._pieces.popleft().send) / self.frame_rate
         if self._in_event is not None:
             self._in_event.set()
-        self._listen_for_stop(p, now)
+        self._room.append(p.room)
+        self._listen_for_stop(p)
         if self._bstate == la._HELD:  # noqa: SLF001
+            self._fam_step(p.room, now)
             self._check_held(now)
         if now - self._volume_at >= VOLUME_EVERY_S:
             self._volume_at = now
             self.engine.volume, self.engine.mic_gain = self._now_volume(), self._now_gain()
+            band = self._floor_band_now()  # the voice it is answering: a child's as well may cut in then
+            self.engine.max_pitch_hz = max(self.barge.max_pitch_hz, band[1] if band is not None else 0.0)
 
     def _event(self, what: str, info: dict[str, Any]) -> None:
         now = self._now()
@@ -215,12 +251,18 @@ class FullDuplexAudio(la.LiveAudio):
         elif what == "stopped":
             self._stopped(info)
         elif what == "unheard":
-            log.info("live voice: heard '%s' while the voice talked, but nobody was talking then: it carried on",
-                     info.get("said"))
+            if info.get("child_hz"):
+                log.info("live voice: heard '%s', but it sounded like a small child (%d Hz): it carried on",
+                         info.get("said"), info["child_hz"])
+            else:
+                log.info("live voice: heard '%s' while the voice talked, but nobody was talking then: it carried on",
+                         info.get("said"))
         elif what == "who":
-            self._who(int(info["number"]), info["samples"])
-        elif what == "mistaken" and self._bstate == la._HELD:  # noqa: SLF001
-            self._carry_on(str(info.get("why") or "voice recognition"))
+            self._who(_Talker(int(info["number"])), info["samples"])
+        elif what == "mistaken":
+            run = self._barge_run
+            if run is not None and run.number == info.get("number"):  # (the voice stopped before the answer came)
+                self._carry_on(str(info.get("why") or "voice recognition"))
         elif what == "deaf":
             log.warning("live voice: LittleBot's ears stopped working; one at a time from here on")
         elif what == "gone":
@@ -228,21 +270,31 @@ class FullDuplexAudio(la.LiveAudio):
 
     # ------------------------------------------------------------ somebody cuts in
     def _cut_in(self, now: float, info: dict[str, Any]) -> None:
+        """The voice stopped for somebody ("said": for a stop word), or, "soft", talks on and waits for their words."""
+        self._fam_end(None)
         self._bstate, self._barge_at = la._HELD, now  # noqa: SLF001
-        self._await_final = True
-        self._user_final = False
+        self._barge_run = _Talker(int(info["number"]), info.get("name"))
+        self._await_final, self._user_final = True, False
         self._user_loud_at = now
+        after, pitch = float(info.get("after_s", 0.0)), info.get("pitch_hz", 0)
+        name, said = info.get("name"), str(info.get("said") or "")
+        self._soft = bool(info.get("soft"))
+        if self._soft:
+            self.sounds_talked_through += 1
+            log.info("live voice: listening to somebody after %.2f s of talking (pitch %d Hz%s): the voice, softer, "
+                     "talks on until their words come", after, pitch, f", voice {name}" if name else "")
+            return
         self._mouth = (0.0, "closed")
         self.barge_ins += 1
-        name = info.get("name")
-        said = str(info.get("said") or "")
+        if not said:
+            frames = math.ceil((after + la.PREROLL_LEAD_S) / la.FRAME_S)
+            self._fam_begin(list(self._room)[-frames:])
         log.info("live voice: interrupted%s after %.2f s (%.2f s of speech, pitch %d Hz%s)",
-                 f" by '{said}'" if said else "", info.get("after_s", 0.0), info.get("speech_s", 0.0),
-                 info.get("pitch_hz", 0), f", voice {name}" if name else "")
-        self._notify("interrupted", {"speech_s": info.get("after_s", 0.0), "pitch_hz": info.get("pitch_hz", 0),
-                                     "voice": name})
+                 f" by '{said}'" if said else "", after, info.get("speech_s", 0.0), pitch,
+                 f", voice {name}" if name else "")
+        self._notify("interrupted", {"speech_s": after, "pitch_hz": pitch, "voice": name})
 
-    def _listen_for_stop(self, p: Piece, now: float) -> None:
+    def _listen_for_stop(self, p: Piece) -> None:
         words = self._stop_words
         if words is None:
             return
@@ -253,97 +305,115 @@ class FullDuplexAudio(la.LiveAudio):
         hit = words.take()
         if hit is None or not self.barge_in_on or self._bstate == la._DROPPING:  # noqa: SLF001
             return
-        said, at = hit
-        self.engine.stop_now(at, said, self._said_it_itself(said))
+        said, at, *more = hit
+        sure = bool(more) and more[0] >= la.STOP_SURE_CONF
+        # From a small child: "wait" is said to others too, and babble sounds like "stop" now and then; but a "stop"
+        # heard for certain is one, whoever says it, and "shh" has no pitch to go by.
+        highest = 0.0 if said in la.VOICE_FILLERS else None if sure or said in la.UNVOICED_STOPS \
+            else la.STOP_MAX_PITCH_HZ
+        self.engine.stop_now(at, said, self._said_it_itself(said), highest_hz=highest, sure=sure)
 
     def _stopped(self, info: dict[str, Any]) -> None:
-        """A stop word somebody really said: no waiting for ChatGPT's caption of so short a word."""
-        said = str(info.get("said") or "stop")
-        if info.get("young") and (said in la.VOICE_FILLERS or info.get("pitch_hz", 0) > la.STOP_MAX_PITCH_HZ):
-            log.info("live voice: heard '%s', but it sounded like a small child (%d Hz): it carried on", said,
-                     info.get("pitch_hz", 0))
-            self._carry_on("a small child")
-            return
-        self._notify("stop_word", {"said": said})
+        """A stop word somebody really said: no waiting for speech-to-text to write down so short a word."""
+        self._fam_end(self._fam_verdict)
+        self._notify("stop_word", {"said": str(info.get("said") or "stop")})
 
-    def _who(self, number: int, samples: np.ndarray) -> None:
-        if self._identify is None:
+    def _who(self, talker: _Talker, samples: np.ndarray) -> None:
+        if self._identify is None and self._same_voice is None:
             return
         try:
-            task = asyncio.get_running_loop().create_task(self._ask_who(number, samples))
+            task = asyncio.get_running_loop().create_task(self._identify_run(talker, samples))  # type: ignore[arg-type]
         except RuntimeError:
             return
         self._id_tasks.add(task)
         task.add_done_callback(self._id_tasks.discard)
 
-    async def _ask_who(self, number: int, samples: np.ndarray) -> None:
-        try:
-            match = await asyncio.wait_for(self._identify(samples, EARS_RATE), la.ID_TIMEOUT_S)  # type: ignore[misc]
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - optional: the ears decide alone
-            log.debug("voice recognition for barge-in failed", exc_info=True)
-            return
-        if match is None:
-            return
-        name = str(getattr(match, "name", "") or "") or None
-        if getattr(match, "is_child", False):
-            self.engine.judge(number, stops=False, name=name, why="voice recognition says it was a child")
-            return
-        partner, who = self._partner(), getattr(match, "person_id", None)
-        if partner is not None and who is not None and who != partner:
-            self.engine.judge(number, stops=False, name=name, why=f"voice recognition says it was "
-                              f"{name or 'someone else'}, not who it is talking with")
-            return
-        self.engine.judge(number, stops=True, name=name)
+    def _them(self, run: Any) -> None:
+        self.engine.judge(run.number, stops=True, name=run.voice)
 
-    def _carry_on(self, reason: str, nobody: bool = False) -> None:
-        if self._bstate != la._HELD:  # noqa: SLF001
+    def _not_them(self, run: Any, why: str, *, other_voice: bool = False) -> None:
+        self.engine.judge(run.number, stops=False, name=run.voice, why=why)
+        if self._barge_run is not None and self._barge_run.number == run.number:
+            self._carry_on(why)
+
+    def _check_held(self, now: float) -> None:
+        """Held, and no words yet: how long to wait for them."""
+        held = now - self._barge_at
+        still = now - self._user_loud_at < la.STILL_TALKING_S
+        if self._fam_state == "listening" and (self._fam_pending or self._fam_force) and held < la.FAMILY_MAX_WAIT_S:
+            return  # their words are there: whether it is a family voice is being decided
+        if held < la.HELD_TURN_MAX_S and self._turn_is_open():
+            return  # speech-to-text is in the middle of their turn: its words come when that ends
+        if self._soft:
+            if held >= la.SOFT_LISTEN_S and (not still or held >= la.SOFT_LISTEN_MAX_S):
+                self._carry_on(f"no words in {held:.1f} s of listening")
             return
-        self._bstate, self._await_final = la._WATCH, False  # noqa: SLF001
-        self.engine.carry_on(nobody=nobody)
-        self.false_alarms += 1
-        log.info("live voice: false alarm (%s), the voice carried on", reason)
-        self._notify("carried_on", {"reason": reason})
+        wait = self.barge.false_alarm_s if self._turn_open is None else min(NO_TURN_S, self.barge.false_alarm_s)
+        if held >= wait and (not still or held >= max(la.FALSE_ALARM_MAX_S, wait)):
+            self._carry_on(f"no words within {held:.1f} s", nobody=True)
 
-    def barge_in_heard(self, text: str, final: bool) -> str | None:
-        if final and text.strip():
-            self.engine.understood()  # they talk about this loud when they mean LittleBot
-        return super().barge_in_heard(text, final)
+    def _play_on(self, *, again: bool, nobody: bool) -> None:
+        self.engine.carry_on(nobody=nobody and again)
 
-    def _confirm(self) -> None:
-        now = self._now()
-        self._bstate, self._drop_at = la._DROPPING, now  # noqa: SLF001
-        self._quiet_since = None
+    def _forget_voice(self) -> None:
         self.engine.drop()
-        log.info("live voice: ChatGPT heard them %d ms after they cut in; the rest of that turn is dropped",
-                 int((now - self._barge_at) * 1000))
-        self._notify("heard", {})
+
+    def _mark_cut(self, why: str, first_sound: float | None = None) -> None:
+        pass  # (how soon it was quiet: the ears stop it themselves, within DOWN_S)
+
+    def understood(self) -> None:
+        self.engine.understood()  # they talk about this loud when they mean LittleBot
+
+    def barge_in_heard(self, text: str, final: bool, *, aside: bool = False) -> str | None:
+        if final and not aside and text.strip():
+            self.understood()
+        return super().barge_in_heard(text, final, aside=aside)
 
     def drop_voice(self) -> None:
-        self.engine.drop()
-        self._bstate, self._await_final = la._WATCH, False  # noqa: SLF001
+        super().drop_voice()
+        self._fam_end(self._fam_verdict)
 
     # ------------------------------------------------------------ microphone
     async def read_frame(self) -> np.ndarray:
+        """The next piece of the microphone (int16 at :attr:`frame_rate`): 20 ms, or with ``burst_preroll`` more, when
+        somebody has just cut in."""
         while not self._pieces:
             assert self._in_event is not None
             self._in_event.clear()
             await self._in_event.wait()
-        pcm, sent = self._pieces.pop(0)
+        p = self._pieces.popleft()
         self.frames_in += 1  # counted here, where the call takes them: live.py sees by it that nothing is sent any more
-        self.frames_gated += not sent
-        return pcm
+        self.frames_gated += not p.sent
+        return p.send
+
+    def flush_input(self, keep_s: float = 0.0) -> None:
+        """Forget what wasn't read yet, but not what was heard in the last ``keep_s`` seconds."""
+        since = self._now() - keep_s
+        while self._pieces and (keep_s <= 0 or self._pieces[0].at + HOP / EARS_RATE <= since):
+            self._pieces.popleft()
+        self.lost_s = 0.0
+
+    def input_behind_s(self) -> float:
+        return sum(len(p.send) for p in self._pieces) / self.frame_rate
 
     # ------------------------------------------------------------ speaker
     @property
     def speaking(self) -> bool:
-        return self._bstate == la._WATCH and self._now() - self._voice_on_at < SPEAKING_S  # noqa: SLF001
+        return (self._bstate == la._WATCH or self._soft) \
+            and self._now() - self.engine.voice_heard_at < SPEAKING_S  # noqa: SLF001
+
+    @property
+    def queued_s(self) -> float:
+        return float(self.engine.queued_s)
 
     @property
     def voice_low(self) -> bool:
         """The voice is about to run out: a lost packet is better filled in now than waited for."""
         return bool(self.engine.low)
+
+    @property
+    def voice_rate(self) -> int:
+        return RATE
 
     @property
     def mic_open(self) -> bool:
@@ -361,28 +431,34 @@ class FullDuplexAudio(la.LiveAudio):
     def mute(self) -> None:
         self._muted = True
         self._mouth = (0.0, "closed")
+        self._chimes_until = float("-inf")
         self.engine.mute()
 
+    def unmute(self) -> None:
+        if self._muted:
+            self._muted = False
+            self.engine.unmute()
+
     def play_thinking(self) -> bool:
-        if self._muted or self._bstate != la._WATCH or self.speaking:  # noqa: SLF001
+        if self._muted or self._bstate != la._WATCH or self.speaking or self.queued_s > 0:  # noqa: SLF001
             return False
-        self.engine.chime(la._thinking_sound(RATE))  # noqa: SLF001
+        if self._now() < self._chimes_until:
+            return False
+        self.play_cue(la._thinking_sound(RATE))  # noqa: SLF001
         return True
 
-    def play_pcm(self, pcm: np.ndarray) -> None:
-        """The next stretch of the voice (mono float32 at 48 kHz)."""
-        if self._muted:
+    def play_cue(self, samples: np.ndarray, rate: int = RATE) -> None:
+        """A short sound that isn't the voice: people are heard, and heard out, as if it were quiet."""
+        if self._muted or not len(samples):
             return
-        self.frames_out += 1
-        if not (self._bstate == la._DROPPING and self._dropping(pcm)):  # noqa: SLF001
-            self.engine.play(pcm)
-        self._frame_at = self._now()
+        pcm = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if rate != RATE:
+            pcm = dsp.resample(pcm, rate, RATE)
+        self.engine.chime(pcm)
+        self._chimes_until = max(self._now(), self._chimes_until) + len(pcm) / RATE
 
-    def play_frame(self, frame: Any) -> None:
-        """A decoded frame of the voice (aiortc's own path, when the packets can't be taken directly)."""
-        pcm = dsp.as_mono_float(frame.to_ndarray().reshape(-1, len(frame.layout.channels)))
-        rate = int(frame.sample_rate or RATE)
-        self.play_pcm(pcm if rate == RATE else dsp.resample(pcm, rate, RATE))
+    def _queue_voice(self, pcm: np.ndarray) -> None:
+        self.engine.play(pcm)
 
     def _now_volume(self) -> float:
         try:

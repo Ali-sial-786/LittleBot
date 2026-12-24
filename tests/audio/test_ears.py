@@ -471,6 +471,39 @@ def test_a_stop_word_needs_somebody_who_was_talking_then():
     assert d.over.state == CLEAR
 
 
+def test_a_word_only_grown_ups_may_say_does_nothing_from_a_small_child():
+    d = Driver()
+    d.run(0.4, 0.9, pitch=340.0)
+    assert d.over.talk.sounds_young and d.over.state != HELD
+    assert d.over.stop_now(d.t, highest_hz=0.0) is None  # "wait"
+    assert d.over.stop_now(d.t, highest_hz=300.0) is None and d.over.state != HELD
+    assert d.over.stop_now(d.t, highest_hz=400.0) is not None and d.over.state == HELD
+    d.over.release()
+    d.run(0.5, 0.02)
+    d.run(0.4, 0.6, pitch=120.0)
+    assert d.over.stop_now(d.t, highest_hz=0.0) is not None  # a grown-up's voice is never too high
+
+
+def test_it_can_wait_for_their_words_before_it_stops():
+    """``through`` (assistant.interrupt: words): it says once that somebody talks, and talks on, softer."""
+    d = Driver(TalkOver(TalkOverSettings(through=True)))
+    d.run(1.0, 0.03)
+    d.run(3.0, 0.97)
+    assert d.what == ["duck", "hold"] and d.over.state == DUCKED and d.over.softer == 1.0 and d.over.holds == 0
+    d.run(1.0, 0.02)
+    d.run(0.5, 0.97)
+    d.run(0.5, 0.02)
+    assert d.what == ["duck", "hold"] and d.over.softer == 1.0  # a pause, more words: that is for the owner to decide
+    number = d.over.stopped_by.number
+    assert d.over.judge(number, stops=False, why="a child")  # whoever waits for their words needn't any more
+    d.over.release(False)
+    assert d.over.state == CLEAR and d.over.softer == 0.0  # as loud as before
+    assert not d.over.judge(number, stops=False, why="a child")
+    d.run(1.0, 0.97)
+    assert d.what[-1] == "hold"  # nothing was stopped by mistake: the next one isn't any harder
+    assert d.over.stop_now(d.t) is not None and d.over.state == HELD  # "stop" does it at once
+
+
 def test_voice_recognition_can_let_the_voice_go_on():
     d = Driver()
     d.run(0.5, 0.97)

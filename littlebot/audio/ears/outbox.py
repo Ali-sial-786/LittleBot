@@ -4,7 +4,7 @@ While only LittleBot talks, silence. When somebody talks over it, everything fro
 second is always kept (in memory only), so the word that made LittleBot stop isn't lost. What is sent then runs a
 moment behind; :class:`Outbox` catches up while they talk, by shortening their pauses and leaving out a pitch
 period here and there (they seem to speak a tenth faster), so the far end notices soon after them that they are
-done.
+done. A far end that takes sound faster than it is said (speech-to-text) gets all of it at once instead.
 """
 
 from __future__ import annotations
@@ -74,10 +74,15 @@ class Outbox:
         self._speech = np.concatenate([self._speech, *(np.full(len(a), s) for _, a, s in blocks)])
         self._sent = blocks[-1][0]
 
-    def take(self) -> np.ndarray:
-        """10 ms to send now."""
+    def take(self, everything: bool = False) -> np.ndarray:
+        """10 ms to send now, or ``everything`` that waits (for a far end that takes sound faster than it is said)."""
         if not self.is_open:
             return np.zeros(HOP, dtype=np.float32)
+        if everything:
+            out = self._wait if len(self._wait) else np.zeros(HOP, dtype=np.float32)
+            self._leave_out(len(self._wait))
+            self.is_open = self._adding
+            return out
         while len(self._wait) >= 2 * HOP and self._pause >= KEEP_PAUSE and not self._speech[:HOP].any():
             self._leave_out(HOP)
         if len(self._wait) >= 4 * HOP and self._since_skip >= SKIP_EVERY and self._speech[:HOP].all():

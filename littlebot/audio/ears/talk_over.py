@@ -15,6 +15,9 @@ without being late. A small child's babble doesn't stop the voice (its pitch), n
 people LittleBot talks with (a television in the next room), nor somebody voice recognition knows to be talking to
 someone else. A stop word stops it all the same, also a child's or one from across the room: :meth:`TalkOver.stop_now`.
 
+Whoever owns the voice may want more than a person: *words* (:attr:`TalkOverSettings.through`). Then the second step
+only tells it, and the voice talks on, softer, until the owner has decided (:meth:`TalkOver.release`).
+
 The signs are added up as evidence: a moment that is probably a person counts a little, a clear one a lot, one
 without anybody takes it away again. Only what is said *over* the voice counts: the last words of a question aren't
 talking over the answer, however quickly it comes. And when the voice was stopped by mistake, by somebody humming for
@@ -48,6 +51,7 @@ class TalkOverSettings:
     over_s: float = 0.30  # nobody for this long: they stopped (or never were)
     after_duck_s: float = 0.08  # of speech_s, at least this much heard over the voice already turned down
     quieter_db: float = 14.0  # a voice this much quieter than the people usually talking isn't meant for LittleBot
+    through: bool = False  # sure of a person, the voice only gets softer: its owner decides, once it has their words
 
 
 @dataclass
@@ -126,7 +130,8 @@ class UsualLevel:
 
 class TalkOver:
     """``step(...)`` every 10 ms returns "duck", "back" or "hold" when something has to change, else None;
-    :attr:`softer` (0..1) says how far down LittleBot's voice belongs."""
+    :attr:`softer` (0..1) says how far down LittleBot's voice belongs. (With ``through``, "hold" doesn't make the
+    :attr:`state` HELD; only a stop word does.)"""
 
     LEAST_LEVEL = 0.0012  # RMS: below this nobody is talking to LittleBot
     CHILD_DUCK_S = 0.6  # the voice stays down at most this long for a child's babble
@@ -195,10 +200,13 @@ class TalkOver:
             return None
         if talk is not None and talk.vetoed:
             return self._back()
+        if self.stopped_by is not None:  # (`through`) the owner is waiting for their words
+            self.state, self.softer = DUCKED, 1.0
+            return None
         if talk is not None and self._is_sure(talk):
-            self.state, self.stopped_by = HELD, talk
+            self.state, self.stopped_by = DUCKED if self.s.through else HELD, talk
             self.softer = 1.0
-            self.holds += 1
+            self.holds += self.state == HELD
             return "hold"
         return self._soften(talk)
 
@@ -284,12 +292,15 @@ class TalkOver:
         return talk.level < self.usual.least(self.s.quieter_db)
 
     # ---------------------------------------------------------------- from outside
-    def stop_now(self, at: float, own: bool = False) -> Talk | None:
+    def stop_now(self, at: float, own: bool = False, highest_hz: float | None = None) -> Talk | None:
         """A stop word was heard in what was said at ``at``: the voice stops however short it was. None if nobody
         was talking then. ``own``: LittleBot's voice said that word itself lately, so it takes somebody who was
-        clearly talking (what is left of an echo is never that clear for that long)."""
+        clearly talking (what is left of an echo is never that clear for that long). ``highest_hz``: from a small
+        child whose voice is higher than this, this word doesn't count."""
         for talk in self.talking_at(at):
             if own and (talk.speech_s < self.OWN_WORD_S or talk.likely < self.OWN_WORD_LIKELY):
+                continue
+            if highest_hz is not None and talk.sounds_young and talk.pitch > highest_hz:
                 continue
             self.state, self.stopped_by, self.softer = HELD, talk, 1.0
             return talk
@@ -301,7 +312,8 @@ class TalkOver:
                 and talk.onset - 0.3 <= at and talk.last >= at - 1.5]
 
     def judge(self, number: int, *, stops: bool, name: str | None = None, why: str = "") -> bool:
-        """Voice recognition's answer about talk ``number``. True: the voice was stopped for them by mistake."""
+        """Voice recognition's answer about talk ``number``. True: the voice was stopped (with ``through``: is waiting
+        for the words of) somebody it isn't talking with."""
         for talk in (self.talk, self.stopped_by, *self.recent):
             if talk is not None and talk.number == number:
                 talk.name = name
@@ -309,7 +321,7 @@ class TalkOver:
                     talk.grown_up = True
                     return False
                 talk.vetoed = why or "voice recognition"
-                return self.state == HELD and self.stopped_by is talk
+                return self.stopped_by is talk
         return False
 
     def release(self, meant: bool | None = None) -> None:

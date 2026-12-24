@@ -8,11 +8,14 @@ and listens *while* it plays:
 * when one does, the voice is turned down at once and stops as soon as that is sure
   (littlebot/audio/ears/talk_over.py); what they said is handed over from their first word on (outbox.py);
 * while only LittleBot talks, silence is handed over, so the far end never hears itself;
-* the voice itself waits in a :class:`~littlebot.audio.playout.Playout`, which evens out the network.
+* the voice itself waits in a :class:`~littlebot.audio.playout.Playout`, which evens out the network;
+* LittleBot's other sounds (:meth:`chime`: the "I'm listening" earcon, the thinking sound) are taken out of the
+  microphone as well, but they aren't the voice: people are heard as if it were quiet, and nothing interrupts them.
 
 There is nothing here about calls, captions or ChatGPT: the owner (littlebot/chatgpt/full_duplex.py) gives it the
 voice with :meth:`play` and gets every 20 ms a :class:`Piece` of the microphone (``on_piece``) and, when somebody
-cuts in, an event (``on_event``), and answers with :meth:`drop` or :meth:`carry_on`.
+cuts in, an event (``on_event``), and answers with :meth:`drop` or :meth:`carry_on`. :class:`DuplexSettings` says what
+may stop the voice, and in which form the owner wants the microphone.
 
 Threads: PortAudio's two callbacks only move samples; the work is done in one thread of its own ("littlebot-ears").
 Both callbacks need Python for a moment every 20 ms, so a busy program makes the sound choppy: on the robot all of
@@ -60,7 +63,7 @@ AGAIN_S = 1.6  # after a mistake the voice says at most this much again ...
 AGAIN_WITHIN_S = 20.0  # ... if it wasn't silent for so long that it would sound odd
 WHO_AFTER_S = 0.4  # voice recognition is asked once this much of somebody was heard
 SAME_WORD_S = 1.0  # stop words this close together are one, heard in two ways
-NEW_S = 1.0  # what the room does to LittleBot's voice isn't known this soon after its first word: no stop word counts yet
+NEW_S = 1.0  # what the room does to LittleBot's voice isn't known sooner after its first word: no stop word counts yet
 SHAKEN_S = 0.4  # after a hole in the sound the ears can't tell LittleBot's voice from somebody else's for so long
 UNDERSTOOD_S, UNDERSTOOD_WITHIN_S = 0.25, 6.0  # what was understood just now: at least this much speech, this lately
 SPOTTED_BEFORE_S, SPOTTED_MAYBE = 1.0, 0.25  # speech recognition's "stop": the ears had this much of it before
@@ -68,13 +71,18 @@ LATE_BLOCKS = 25  # 0.5 s of microphone waiting for the ears: they can't keep up
 KEEP_BLOCKS = 4
 MAX_DELAY_S = 0.5  # a delay above this reported by PortAudio is nonsense
 FAILURES = 5  # blocks in a row the ears failed on: go on without them
+RINGS_S = 0.1  # the voice's end isn't known better than this
+# From a small child these count up to this pitch (Hz), 0: not at all (they aren't always meant as "stop talking").
+CHILDS = {"stop": 400.0, "wait": 0.0, "quiet": 400.0}
 
 
 @dataclass(slots=True)
 class Piece:
     """20 ms of the microphone."""
 
-    send: np.ndarray  # int16, 48 kHz: what the far end should get (silence while only LittleBot talks)
+    # int16 at DuplexSettings.send_rate: what the far end should get (silence while only LittleBot talks). 20 ms of it,
+    # except with DuplexSettings.burst: then what somebody said until LittleBot's voice stopped comes in one go
+    send: np.ndarray
     room: np.ndarray  # int16, 16 kHz: the microphone without LittleBot's voice, always
     at: float  # when it was heard
     sent: bool  # False: `send` is silence because only LittleBot was talking
@@ -86,9 +94,13 @@ class Piece:
 
 @dataclass
 class DuplexSettings:
-    talk_over: TalkOverSettings
+    talk_over: TalkOverSettings  # (its `through`: only the owner stops the voice, once it has somebody's words)
     can_stop: bool = True  # somebody talking stops the voice (False: they are only heard when it is silent)
+    words_stop: bool = True  # and so does "stop"
     always_open: bool = False  # hand the microphone over all the time, whoever talks
+    paced: bool = False  # whoever sends the voice keeps a little ahead of the speaker itself (playout.py)
+    burst: bool = False  # the far end takes sound faster than it is said
+    send_rate: int = RATE  # of Piece.send; EARS_RATE: just as the ears have it
     speaker_latency_s: float = SPEAKER_LATENCY_S
 
 
@@ -110,13 +122,16 @@ class Duplex:
         self._hits, self._lately = Hits(), Lately()
         self._voice_s = 0.0  # LittleBot's voice was heard for so long so far
         self._told_at = float("-inf")  # a stop word was heard then, and stopped the voice
+        self._hears_out = False  # somebody is handed over although the voice talks on (`through`)
         self._box = Outbox()
         # the speaker
         self.volume = 1.0
         self._vol = 1.0
         self.voice = Playout(RATE, now=now)
         self._to_speaker: Resampler | None = None
-        self._chime = np.zeros(0, dtype=np.float32)
+        self._chime_to_speaker: Resampler | None = None
+        self._chimes: collections.deque[np.ndarray] = collections.deque()  # one after the other
+        self._chime_lock = threading.Lock()  # they come from the owner's thread and go in the speaker's
         self._goal = 1.0  # what the voice's loudness moves to (1: as it is, less: turned down, 0: held)
         self._gain = 1.0
         self._low_since: float | None = None  # from when on the turned-down voice is heard
@@ -124,7 +139,7 @@ class Duplex:
         self._held_at = 0.0
         self._muted = False
         self.out_rate, self._out_channels = RATE, 1
-        self.level = 0.0  # of the block being played, before the volume
+        self.level = 0.0  # of the voice in the block being played, before the volume
         self._played: collections.deque[tuple[float, np.ndarray]] = collections.deque(maxlen=50)
         self._visemes: dsp.VisemeEstimator | None = None
         self.mouths: collections.deque[tuple[float, float, str]] = collections.deque(maxlen=64)  # (heard at, ...)
@@ -135,7 +150,7 @@ class Duplex:
         self._blocks: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._to_ears: Resampler | None = None
         self._pending = np.zeros(0, dtype=np.float32)
-        self._to_call = Resampler(EARS_RATE, RATE)
+        self._to_call = self._way_to_call()
         self._out: list[np.ndarray] = []
         self._room: list[np.ndarray] = []
         self._talking = self._sent = self._voice_on = False
@@ -169,8 +184,10 @@ class Duplex:
                                                                   48000, 44100, 32000))
         self.out_rate, self._out_channels = _pick_output(sd, speaker)
         self._to_ears = Resampler(self.mic_rate, EARS_RATE)
-        self._to_speaker = Resampler(RATE, self.out_rate) if self.out_rate != RATE else None
-        self.voice = Playout(self.out_rate, now=self._now)
+        same = self.out_rate == RATE
+        self._to_speaker = None if same else Resampler(RATE, self.out_rate)
+        self._chime_to_speaker = None if same else Resampler(RATE, self.out_rate)
+        self.voice = Playout(self.out_rate, now=self._now, paced=self.settings.paced)
         with dev._PA_LOCK:  # noqa: SLF001 - same lock the audio service uses around PortAudio
             self._out_stream = sd.OutputStream(device=speaker["index"], samplerate=self.out_rate,
                                                channels=self._out_channels, dtype="float32",
@@ -204,9 +221,9 @@ class Duplex:
         self.busy_s = 0.0
         self._muted = False
         self._gain, self._vol = 1.0, max(0.0, min(1.0, self.volume))
-        self._chime = np.zeros(0, dtype=np.float32)
+        self._no_chimes()
         self._pending = np.zeros(0, dtype=np.float32)
-        self._to_call = Resampler(EARS_RATE, RATE)
+        self._to_call = self._way_to_call()
         self._played.clear()
         self.mouths.clear()
         self._out.clear()
@@ -219,8 +236,13 @@ class Duplex:
             self._hits.reset()
             self._lately.clear()
             self._told_at = float("-inf")
+            self._hears_out = False
             self._box = Outbox()
             self._set_goal()
+
+    def _way_to_call(self) -> Resampler | None:
+        rate = self.settings.send_rate
+        return None if rate == EARS_RATE else Resampler(EARS_RATE, rate)
 
     def close(self) -> None:
         """Close both devices; what was learned about them stays (:attr:`delay`, :attr:`drift`)."""
@@ -247,8 +269,10 @@ class Duplex:
             self._drift = self._reference.drift
         self._blocks = queue.SimpleQueue()
         self.voice.clear()
+        self._no_chimes()
         with self._lock:
             self.talk_over.reset()
+            self._hears_out = False
             self._box.shut()
             self._set_goal()
 
@@ -291,9 +315,27 @@ class Duplex:
         self.talk_over.usual.level = value
 
     @property
+    def max_pitch_hz(self) -> float:
+        """A voice mostly above this is a small child's (talk_over.py). It may change in the middle of a conversation:
+        a child LittleBot is answering may interrupt it."""
+        return self.settings.talk_over.max_pitch_hz
+
+    @max_pitch_hz.setter
+    def max_pitch_hz(self, value: float) -> None:
+        with self._lock:
+            self.settings.talk_over.max_pitch_hz = float(value)
+            if self.talk_over.talk is not None:
+                self.talk_over.talk.max_pitch_hz = float(value)
+
+    @property
     def low(self) -> bool:
         """The voice is about to run out in the middle of what it says."""
         return self.voice.low
+
+    @property
+    def queued_s(self) -> float:
+        """Seconds of the voice waiting to be played."""
+        return self.voice.queued_s
 
     # ------------------------------------------------------------ what the owner says
     def play(self, pcm: np.ndarray) -> None:
@@ -303,10 +345,29 @@ class Duplex:
         self.voice.push(pcm if self._to_speaker is None else self._to_speaker.step(pcm))
 
     def chime(self, pcm: np.ndarray) -> None:
-        """A short sound of LittleBot's own (mono float32 at 48 kHz), mixed in now."""
-        if not self._muted:
-            self._chime = np.array(pcm if self.out_rate == RATE else dsp.resample(pcm, RATE, self.out_rate),
-                                   dtype=np.float32)
+        """A short sound of LittleBot's own (mono float32 at 48 kHz), mixed in now, or after the one that is playing."""
+        if self._muted or not len(pcm):
+            return
+        way = self._chime_to_speaker
+        x = np.array(pcm, dtype=np.float32) if way is None else way.step(np.asarray(pcm, dtype=np.float32))
+        with self._chime_lock:
+            self._chimes.append(x)
+
+    def _no_chimes(self) -> None:
+        with self._chime_lock:
+            self._chimes.clear()
+
+    def _next_chime(self, n: int) -> np.ndarray:
+        out, have = np.zeros(n, dtype=np.float32), 0
+        with self._chime_lock:
+            while have < n and self._chimes:
+                head = self._chimes.popleft()
+                k = min(n - have, len(head))
+                out[have:have + k] = head[:k]
+                have += k
+                if k < len(head):
+                    self._chimes.appendleft(head[k:])
+        return out
 
     def drop(self) -> None:
         """Forget what the voice still wanted to say (they are heard, or asked it to be quiet)."""
@@ -323,29 +384,33 @@ class Duplex:
     def _release(self, meant: bool | None) -> None:
         with self._lock:
             self.talk_over.release(meant)
+            self._hears_out = False
             self._set_goal()
 
-    def stop_now(self, at: float, said: str, own: bool = False) -> None:
+    def stop_now(self, at: float, said: str, own: bool = False, highest_hz: float | None = None,
+                 sure: bool = False) -> None:
         """The stop word ``said`` was understood in what was heard at ``at``: the voice stops now, and the event
-        "stopped" tells so, or "unheard" when nobody was talking then (it was LittleBot's own voice). ``own``: the
-        voice said that word itself lately. The same word may be told twice (the ears know it at once, speech
-        recognition a second later): it counts once."""
+        "stopped" tells so, or "unheard" when nobody was talking then (it was LittleBot's own voice), or only a small
+        child with a voice above ``highest_hz``. ``own``: the voice said that word itself lately; ``sure``: only passed
+        on. The same word may be told twice (the ears know it at once, speech recognition a second later): it counts
+        once."""
         with self._lock:
             if abs(at - self._told_at) < SAME_WORD_S:
                 return
             if own and any(self._lately.best(kind, at - SPOTTED_BEFORE_S)[0] >= SPOTTED_MAYBE for kind in SAID):
                 own = False  # the ears tell LittleBot's voice from a person's: this one came from the room
             was = self.talk_over.state
-            talk = self.talk_over.stop_now(at, own)
+            talk = self.talk_over.stop_now(at, own, highest_hz)
             if talk is None:
-                self._emit("unheard", {"said": said})
+                child = next((t for t in self.talk_over.talking_at(at) if t.sounds_young), None)
+                self._emit("unheard", {"said": said, "child_hz": round(child.pitch) if child is not None else 0})
                 return
             self._told_at = at
             self._set_goal()
             if was != HELD:
                 self._begin(talk, self._now(), said=said)
             self._emit("stopped", {"said": said, "number": talk.number, "young": talk.sounds_young,
-                                   "pitch_hz": round(talk.pitch)})
+                                   "pitch_hz": round(talk.pitch), "sure": sure})
 
     def judge(self, number: int, *, stops: bool, name: str | None = None, why: str = "") -> None:
         """Voice recognition's answer to a "who" event."""
@@ -365,11 +430,14 @@ class Duplex:
                 self.talk_over.usual.learn(level)
 
     def mute(self) -> None:
-        """Silence at once, and nothing more from the voice (hang-up, safety)."""
+        """Silence at once, and nothing more from the voice (hang-up, safety) until :meth:`unmute`."""
         self._muted = True
         self.voice.clear()
-        self._chime = np.zeros(0, dtype=np.float32)
+        self._no_chimes()
         self.mouths.clear()
+
+    def unmute(self) -> None:
+        self._muted = False
 
     # ------------------------------------------------------------ the speaker (PortAudio's thread)
     def _set_goal(self) -> None:
@@ -391,12 +459,10 @@ class Duplex:
             x = x * self._ramp(goal, gain, frames, heard_at)
         elif gain != 1.0:
             x = x * np.float32(gain)
-        if len(self._chime):
-            chime, self._chime = self._chime[:frames], self._chime[frames:]
-            x = x.copy()
-            x[:len(chime)] += chime
         self.level = float(np.sqrt(np.dot(x, x) / frames)) if frames else 0.0
         self._played.append((heard_at, x))
+        if self._chimes:
+            x = x + self._next_chime(frames)
         volume = max(0.0, min(1.0, self.volume))
         if volume != self._vol:
             y = x * np.linspace(self._vol, volume, frames, dtype=np.float32)
@@ -449,7 +515,7 @@ class Duplex:
             began = time.perf_counter()
             try:
                 self._hear(*item)
-            except Exception:  # noqa: BLE001 - this block is lost. If it goes on, no piece arrives and the owner notices
+            except Exception:  # noqa: BLE001 - this block is lost; if it goes on, no piece arrives, and that is noticed
                 log.warning("the ears stumbled", exc_info=self.stumbles == 0)
                 self.stumbles += 1
             self.busy_s += time.perf_counter() - began
@@ -490,16 +556,23 @@ class Duplex:
         if self._failed:
             since = at - self.voice_heard_at if self.level < 1e-3 else 0.0
         self._move_mouth()
-        voice_on = since < TAIL_S
+        voice_on = since < TAIL_S and at < self._rings_until()
         with self._lock:
             self._decide(audio, talk, level, at, voice_on)
             if words is not None:
                 self._spot(words, at, voice_on)
-            self._out.append(self._box.take())
+            self._out.append(self._box.take(self.settings.burst))
         self._room.append(audio)
         self._voice_on |= voice_on
         if len(self._out) == HOPS:
             self._hand_over(at)
+
+    def _rings_until(self) -> float:
+        """Until when the microphone may still hear LittleBot's voice; whatever else the speaker played isn't it."""
+        ahead = self._reference.ahead_s if self._reference is not None else AHEAD_S
+        delay = self.delay
+        late = MAX_DELAY_S if delay is None else max(0.0, delay / EARS_RATE - ahead)
+        return self.voice_heard_at + late + TAIL_S + RINGS_S
 
     def _decide(self, audio: np.ndarray, likely: float | None, level: float, at: float, voice_on: bool) -> None:
         over = self.talk_over
@@ -518,8 +591,8 @@ class Duplex:
             self._emit("ducked", {"number": talk.number})
         elif what == "back" and before == DUCKED:
             self._emit("back", {})
-        self._ask_who(talk, voice_on, at)
-        wanted = self.settings.always_open or not voice_on or over.state == HELD
+        self._ask_who(talk, voice_on and self.settings.can_stop, at)
+        wanted = self.settings.always_open or not voice_on or over.state == HELD or self._hears_out
         if wanted:
             self._box.open(at - talk.onset + LEAD_S if talk is not None else 0.0)
         else:
@@ -532,21 +605,25 @@ class Duplex:
         held = self.talk_over.state == HELD
         if voice_on:
             self._voice_s += STEP_S
-        if not self.settings.can_stop or not (held or voice_on and self._voice_s >= NEW_S):
+        if not self.settings.words_stop or not (held or voice_on and self._voice_s >= NEW_S):
             return
         talks = self.talk_over.talking_at(at)
         hit = self._hits.step(words, at, talks[0].evidence) if talks else None
         if hit is not None:
-            self.stop_now(at, SAID[hit.kind])
+            self.stop_now(at, SAID[hit.kind], highest_hz=CHILDS[hit.kind])
 
     def _begin(self, talk: Talk, at: float, said: str = "") -> None:
-        """Somebody stopped the voice."""
-        self._held_at = self._now()
-        self.mouths.clear()
+        """Somebody stopped the voice, or (``through``) is heard out while it talks on ("soft")."""
+        soft = self.talk_over.state != HELD
+        if soft:
+            self._hears_out = True
+        else:
+            self._held_at = self._now()
+            self.mouths.clear()
         self._box.open(at - talk.onset + LEAD_S)
         self._emit("interrupted", {"number": talk.number, "speech_s": round(talk.speech_s, 2),
                                    "after_s": round(at - talk.over, 2), "pitch_hz": round(talk.pitch),
-                                   "name": talk.name, "level": round(talk.level, 4), "said": said})
+                                   "name": talk.name, "level": round(talk.level, 4), "said": said, "soft": soft})
 
     def _is_low(self, at: float) -> bool:
         """What the microphone heard at ``at`` had the voice turned down already."""
@@ -565,8 +642,9 @@ class Duplex:
         self._emit("who", {"number": talk.number, "samples": self._box.last(at - talk.onset + 0.05)})
 
     def _hand_over(self, at: float) -> None:
-        send = self._to_call.step(np.concatenate(self._out))
-        room = np.concatenate(self._room)
+        send, room = np.concatenate(self._out), np.concatenate(self._room)
+        if self._to_call is not None:
+            send = self._to_call.step(send)
         piece = Piece(send=_int16(send), room=_int16(room), at=at, sent=self._sent, voice_on=self._voice_on,
                       talking=self._talking, level=self._mic_level)
         self._out.clear()
