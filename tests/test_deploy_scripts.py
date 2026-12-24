@@ -654,6 +654,27 @@ def test_diagnose_says_whether_littlebots_own_ears_work(monkeypatch, audio, foun
         assert got[name][0] == status and words in got[name][1]
 
 
+@pytest.mark.parametrize("files, second, expected", [
+    (("one.onnx", "two.onnx"), "models/two.onnx", ("PASS", "two voice models")),
+    (("one.onnx",), "", ("PASS", "one voice model")),  # (no more wanted)
+    (("one.onnx",), "models/two.onnx", ("INFO", "one of the two voice models is missing")),
+    ((), "models/two.onnx", ("INFO", "can't work")),
+])
+def test_diagnose_says_whether_voices_can_be_told_apart(monkeypatch, tmp_path, files, second, expected) -> None:
+    diagnose = _load_script_module("diagnose")
+    monkeypatch.setattr(diagnose, "REPO_ROOT", tmp_path)
+    (tmp_path / "models").mkdir()
+    for name in files:
+        (tmp_path / "models" / name).write_bytes(b"x")
+    report = diagnose.Report()
+    voices = {"model": "models/one.onnx", "second_model": second}
+    diagnose._check_voices(report, diagnose.Ctx(None, True, "Raspberry Pi 5", sys.executable, "hardware",
+                                                {"voices": voices}))
+    check, = report.sections["audio"]
+    assert check.status == expected[0] and expected[1] in check.message
+    assert (check.hint is None) == (expected[0] == "PASS")
+
+
 def test_diagnose_text_mode_and_sections() -> None:
     res = _run_diag("--section", "platform", "--section", "memory", "--no-color")
     assert res.returncode in (0, 1)

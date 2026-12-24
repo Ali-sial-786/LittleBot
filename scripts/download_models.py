@@ -138,7 +138,7 @@ MODELS: dict[str, Model] = {
         urls=["https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
               "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"],
         license="Apache-2.0 (3D-Speaker CAM++, 200,000 Chinese and English speakers; exported for sherpa-onnx by k2-fsa)",
-        note="listens beside the one above (voices.second_model): together they make a quarter fewer mistakes; voices "
+        note="listens beside the one above (voices.second_model): together they make half as many mistakes; voices "
              "recorded before it came still count",
     ),
     # the most accurate one (109 MB, about ten times slower): voices.model in config/local.yaml to use it

@@ -32,6 +32,7 @@ FINE: dict[str, Any] = {
                   "ears_failed": None},
     "live": {"available": True, "blocked": None, "last_call": {"connected": True, "error": None}, "ears_failed": None},
     "wake": {"enabled": True, "unavailable": None},
+    "voices": {"enabled": True, "models_ready": True, "models_detail": None},
     "backup": {"failed": None, "healed": None},
     "services": {"face": {"status": "running"}, "power": {"status": "disabled"}},
 }
@@ -76,6 +77,7 @@ def test_a_robot_that_is_well_has_no_problems():
     ({"wake": {"unavailable": "model_missing", "unavailable_detail": "Download it."}}, {}, {"wake_word": WARN}),
     ({"assistant": {"ears_failed": "no such device"}}, {}, {"ears": WARN}),
     ({**LIVE, "live": {"ears_failed": "no such device"}}, {}, {"ears": WARN}),
+    ({"voices": {"models_ready": False, "models_detail": "Download it: that way"}}, {}, {"voices": WARN}),
     ({"backup": {"failed": "disk full"}}, {}, {"backup": WARN}),
     ({"backup": {"healed": "the copy of 24 Dec"}}, {}, {"healed": WARN}),
     ({"backup": {"healed": "nothing was lost", "healed_how": "repaired"}}, {}, {"healed": WARN}),
@@ -119,6 +121,8 @@ def test_every_problem_says_what_to_do():
     ({**LIVE, "live": {"blocked": "not_signed_in"}, "privacy": {"cloud_enabled": False}}, {"network": False}),
     ({**LIVE, "live": {"blocked": "not_signed_in"}, "privacy": {"offline_mode": True}}, {"network": False}),
     ({"wake": {"enabled": False, "unavailable": "model_missing"}}, {}),
+    ({"voices": {"enabled": False, "models_ready": False}}, {}),
+    ({"voices": {"models_ready": False}, "privacy": {"microphone_enabled": False}}, {}),
     ({"audio": {"microphone": {"backend": "mock"}}, "vision": {"camera": "unavailable"}},
      {"own": {"microphone": True, "camera": True}}),
     ({"face": {"display": False}}, {"own": {"screen": True}}),
@@ -167,6 +171,18 @@ def test_what_the_assistant_says_is_what_is_looked_at(ctx):
     assert svc.status()["can_think"] is False
     ctx.extras[chatgpt._KEY] = SimpleNamespace(signed_in=True)
     assert svc.status()["can_think"] is True
+
+
+def test_what_the_voices_say_is_what_is_looked_at(ctx, tmp_path):
+    from littlebot.voices.service import ERRORS, VoiceRecognition
+
+    ctx.privacy.set(voice_recognition_enabled=True)
+    voices = VoiceRecognition(ctx, root=tmp_path)  # (no model there)
+    voices._package = (True, float("inf"))
+    p, = problems(facts({"voices": voices.status()}))
+    assert p.key == "voices" and ERRORS["no_model"] in p.fix and "scripts/download_models.py voices. Or" in p.fix
+    ctx.privacy.set(voice_recognition_enabled=False)
+    assert found({"voices": voices.status()}) == {}
 
 
 def test_the_pages_that_help_are_there():

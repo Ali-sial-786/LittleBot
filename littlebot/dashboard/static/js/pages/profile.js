@@ -135,7 +135,7 @@ export default {
 // robot. Taking a sample or checking who is in view shows one small preview of what the camera saw; it is
 // not kept anywhere. "Record voice" records ~20 s with LittleBot's own microphone; only voiceprints are kept.
 function whosWho(app) {
-  const status = h('div');
+  const status = h('div', { class: 'stack-sm mt-2' });
   const list = h('div', { class: 'media-list' });
   const shot = h('img', { alt: 'What the camera saw (not kept)', style: { maxWidth: '320px', width: '100%', borderRadius: '8px', display: 'block' } });
   const shotText = h('p', { class: 'muted' });

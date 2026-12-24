@@ -103,7 +103,8 @@ def problems(f: Facts) -> list[Problem]:
     """Everything wrong right now, the most important first."""
     found: list[Problem] = []
     for look in (_power_supply, _microphone, _speaker, _internet, _brain, _sign_in, _live_voice, _screen, _camera,
-                 _parts, _disk, _unsaved, _wake_word, _ears, _last_call, _heat, _memory, _copies, _update, _clock):
+                 _parts, _disk, _unsaved, _wake_word, _ears, _voices, _last_call, _heat, _memory, _copies, _update,
+                 _clock):
         try:
             found += look(f)
         except Exception:  # noqa: BLE001 - one check that fails must not hide the others
@@ -238,6 +239,15 @@ def _ears(f: Facts) -> Iterator[Problem]:
                       "Its own echo cancelling didn't start in the last conversation, so it used the older way. "
                       "Restart LittleBot; if it stays, run the hearing test on the Audio & devices page.",
                       detail=str(why), page="devices")
+
+
+def _voices(f: Facts) -> Iterator[Problem]:
+    voices = f.part("voices")
+    if voices.get("enabled") and voices.get("models_ready") is False and f.real and f.allowed("microphone"):
+        yield Problem("voices", WARN, "LittleBot can't tell voices apart",
+                      "With several people talking it may listen to the wrong one, and it knows nobody by their voice. "
+                      f"{voices.get('models_detail') or 'Run scripts/install_pi.sh again on the robot'}. Or switch "
+                      "\"Recognise family voices\" off in Privacy, and this goes away.", page="privacy")
 
 
 # littlebot/assistant/session.py says it in a word.

@@ -20,8 +20,8 @@ be on too. Then:
 
 How: sherpa-onnx (``pip install -e '.[voices]'``) with two models that listen together
 (``scripts/download_models.py voices``, 28 MB each): WeSpeaker's CAM++ turns up to ``MAX_EMBED_S`` of speech into 512
-numbers, and 3D-Speaker's adds 192. Each takes other voices for one another, so the two together make a quarter fewer
-mistakes than either (docs/VOICES.md). Without the second one, or on a 2 GB Pi, the first works alone as before.
+numbers, and 3D-Speaker's adds 192. Each takes other voices for one another, so the two together make half as many
+mistakes as the first alone (docs/VOICES.md). Without the second one, or on a 2 GB Pi, the first works alone as before.
 They are loaded on first use, in a worker thread, and kept while switched on where there is room (a 4 GB
 Pi); on a 2 GB one the model is dropped after ``UNLOAD_IDLE_S`` without use. Switched off, they are always dropped.
 "Hey LittleBot" loads them straight away (the wake word's ``audio.wake_word`` event), so they are ready when the call

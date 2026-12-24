@@ -442,6 +442,7 @@ PACKAGE_SPECS: list[tuple[str, list[str], str, str]] = [
     ("sounddevice", ["sounddevice"], "WARN", "microphone/speaker (audio extra)"),
     ("smbus2", ["smbus2"], "INFO", "UPS HAT battery gauge (pi extra)"),
     ("vosk", ["vosk"], "INFO", "optional offline speech recognition"),
+    ("sherpa_onnx", ["sherpa-onnx"], "INFO", "telling voices apart (voices extra)"),
     ("littlebot", ["littlebot"], "FAIL", "the app itself (pip install -e .)"),
 ]
 
@@ -1147,6 +1148,19 @@ def _check_ears(r: Report, ctx: Ctx, real: bool) -> None:
                    '"Echo cancelling").')
 
 
+def _check_voices(r: Report, ctx: Ctx) -> None:
+    """What "Recognise family voices" (Privacy, off by default) needs: the two voice models (docs/VOICES.md)."""
+    S = "audio"
+    wanted = [str(ctx.cfg("voices", key) or "") for key in ("model", "second_model")]
+    there = [bool(name) and (REPO_ROOT / Path(name).expanduser()).is_file() for name in wanted]
+    if there[0] and (there[1] or not wanted[1]):
+        r.add(S, "voices", "PASS", f"{'two voice models' if there[1] else 'one voice model'} for telling voices apart")
+    else:
+        what = "one of the two voice models is missing: it takes one voice for another twice as often" if there[0] else \
+            "the voice model is missing: \"Recognise family voices\" (Privacy) can't work"
+        r.add(S, "voices", "INFO", what, hint=".venv/bin/python scripts/download_models.py voices")
+
+
 def check_audio(r: Report, ctx: Ctx) -> None:
     S = "audio"
     mic_backend = ctx.cfg("audio", "microphone", "backend", default="auto")
@@ -1214,6 +1228,7 @@ def check_audio(r: Report, ctx: Ctx) -> None:
                 r.add(S, f"{label}_device", "PASS" if found else ctx.sev("FAIL", "WARN"),
                       f"configured {label} device {want!r} {'found' if found else 'NOT found'}")
     _check_ears(r, ctx, real=not {mic_backend, spk_backend} & {"mock", "none"})
+    _check_voices(r, ctx)
     if shutil.which("espeak-ng"):
         r.add(S, "tts_espeak", "PASS", "espeak-ng installed (offline voice)")
     else:

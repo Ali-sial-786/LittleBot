@@ -44,14 +44,17 @@ BOTH_GO_ON = 0.3  # ... if two talk at once now
 AT_ONCE, AT_ONCE_S = (0.98, 0.7), 3.0  # ... and whoever has just said "Hey LittleBot": (nobody talked before, somebody did)
 JOINS, JOINS_PARTS = (0.1, 0.5), 20.0  # if not: somebody else joins them (the same), less likely the longer nobody has
 COMPANY = 0.5  # it isn't known whether anybody talked before
-OTHERS, SOMEBODY_NEW = 0.55, 0.045  # others are there: it is one of them; ... and nobody who has said anything before
+OTHERS = 0.55, 0.55  # others are there: it is one of them (the same) ...
+SOMEBODY_NEW, MORE_NEW = (0.1, 0.1), 0.2  # ... and nobody who has said anything before (the same): the likelier the more of
+# them there are already (the television), and the less the more they have said without anybody new among them (a family)
 
 # What it sounds like. How well it fits a voice, by its voiceprint (likeness.odds, times VOICE), and by the ears: they
 # lead by so much for the one they follow, and for somebody else: (on average, how much that differs from one person to
 # the next, and from one second of a person to the next).
 VOICE, EVEN = 0.56, 0.35
 EARS, EARS_SHORT = 0.32, 0.54  # what that is worth; ... of less talking than a voiceprint takes
-THEM, OTHER = (4.1, 4.55, 4.15), (-4.0, 1.8, 1.3)
+THEM = (0.71, 4.6, 0.5), (0.29, -0.4, 2.75), 1.9
+OTHER = (0.73, -5.0, 0.5), (0.27, -2.1, 2.2), 1.25
 BOTH_VOICE, BOTH_EARS, BOTH_EVEN = 0.63, 0.3, 3.3  # two at once: one of them is ... (the ears: how sure they hear them)
 ALONE, ALONE_SHORT, ALONE_BOTH, ALONE_EVEN = 0.84, 0.6, 0.2, -0.5  # the ears, when there are no voiceprints at all
 FAMILY, FAMILY_HERE = 0.5, 0.5  # a voice on Who's who: what the saved voice is worth, and theirs of this conversation
@@ -93,15 +96,15 @@ class Voice:
 class Story:
     """One way it may have been."""
 
-    __slots__ = ("weight", "voices", "last", "said", "theirs")
+    __slots__ = ("weight", "voices", "last", "said", "theirs", "others")
 
     def __init__(self, weight: float, voices: tuple[Voice, ...], last: tuple[int, ...], said: tuple[bool, ...],
-                 theirs: int) -> None:
+                 theirs: int, others: int) -> None:
         self.weight = weight  # how likely it is (natural logarithm)
         self.voices = voices  # everybody who said anything in it; the first is theirs, whose conversation it is
         self.last = last  # who talked last (two, if they talked at once; NOBODY: somebody of whom nothing is kept)
         self.said = said  # which of the parts that are still open were theirs
-        self.theirs = theirs  # so many parts were, in all
+        self.theirs, self.others = theirs, others  # so many parts were, in all, and so many weren't
 
 
 NOBODY = -1
@@ -118,7 +121,7 @@ class WhoSaid:
         self._knows = len(self.family) > 0
         self.company = COMPANY  # 0..1: people talked in the room before "Hey LittleBot"
         self.voiceprints = voiceprints
-        self._stories = [Story(0.0, (Voice(), *(Voice(s) for s in others)), (0,), (), 0)]
+        self._stories = [Story(0.0, (Voice(), *(Voice(s) for s in others)), (0,), (), 0, len(others))]
         self._after: list[tuple[Part, object, list[Story]]] = []  # each of the open parts, as it was then: the stories with it
         self._begun = False  # somebody has talked
 
@@ -171,7 +174,7 @@ class WhoSaid:
     def _others(self, s: Story) -> float:
         """How likely it is somebody else who talks next, whoever talked last."""
         if len(s.voices) > 1:
-            return OTHERS
+            return _between(OTHERS, self.company)
         return _between(JOINS, self.company) * JOINS_PARTS / (JOINS_PARTS + s.theirs)
 
     # ------------------------------------------------------------ the stories go on
@@ -197,7 +200,7 @@ class WhoSaid:
             self.tell([part])
         ways: dict[object, Story] = {}
         for s in self._after[0][2]:
-            _add(ways, s.weight, s.voices, s.last, s.said[1:], s.theirs)
+            _add(ways, s.weight, s.voices, s.last, s.said[1:], s.theirs, s.others)
         self._stories, self._begun = _likeliest(ways), self._begun or not part.blip
         self._after = []
 
@@ -206,9 +209,10 @@ class WhoSaid:
         ways: dict[object, Story] = {}
         if part.blip:  # (a cough, a word that the ears have cut off: whoever talked last)
             for s in stories:
-                _add(ways, s.weight, s.voices, s.last, (*s.said, 0 in s.last), s.theirs)
+                _add(ways, s.weight, s.voices, s.last, (*s.said, 0 in s.last), s.theirs, s.others)
             return _likeliest(ways)
         mixed, first = part.mixed, not self._begun and all(p.blip for p, _, _ in self._after)
+        some_new = _between(SOMEBODY_NEW, self.company)
         if part.pause_s is None:  # another voice than before, as far as the ears can tell
             goes_on = 0.0
         elif first:
@@ -217,7 +221,7 @@ class WhoSaid:
             goes_on = (BOTH_GO_ON if mixed else GOES_ON) * math.exp(-part.pause_s / GOES_ON_S)
         for s in stories:
             n, others = len(s.voices), self._others(s)
-            new = others * (SOMEBODY_NEW if n > 1 else 1.0)
+            new = others * min(1.0, (some_new + MORE_NEW * (n - 1)) / (some_new + max(s.others, n - 1)))
             each = (others - new) / (n - 1) if n > 1 else 0.0
             for k in range(n + 1):
                 who = k if k < n else NOBODY
@@ -234,7 +238,8 @@ class WhoSaid:
                     voices, last = (*s.voices, voice), (n,)
                 else:
                     voices, last = s.voices, (NOBODY,)
-                _add(ways, s.weight + math.log(p) + fits, voices, last, (*s.said, k == 0), s.theirs + (k == 0))
+                _add(ways, s.weight + math.log(p) + fits, voices, last, (*s.said, k == 0), s.theirs + (k == 0),
+                     s.others + (k > 0))
         return _likeliest(ways)
 
     def _fits(self, s: Story, k: int, part: Part) -> tuple[float, Voice]:
@@ -286,22 +291,31 @@ def _between(ends: tuple[float, float], x: float) -> float:
 
 def _leads(voice: Voice, them: bool, lead: float) -> float:
     """How well it fits that the ears lead by ``lead``, by how they led for that voice before."""
-    mean, differs, varies = THEM if them else OTHER
-    sure = 1.0 / differs ** 2 + voice.heard / varies ** 2
-    mean = (mean / differs ** 2 + voice.lead / varies ** 2) / sure
-    v = varies ** 2 + 1.0 / sure
-    return -0.5 * (math.log(v) + (lead - mean) ** 2 / v)
+    *kinds, varies = THEM if them else OTHER
+    n, within, total, fits = voice.heard, varies ** 2, 0.0, 0.0
+    for often, usual, differs in kinds:
+        v = differs ** 2
+        if n:
+            mean, off = voice.lead / n, v + within / n
+            often *= math.exp(-0.5 * (mean - usual) ** 2 / off) / math.sqrt(off)
+            sure = 1.0 / v + n / within
+            usual, v = (usual / v + voice.lead / within) / sure, 1.0 / sure
+        v += within
+        total += often
+        fits += often * math.exp(-0.5 * (lead - usual) ** 2 / v) / math.sqrt(v)
+    return math.log(max(1e-12, fits / max(1e-300, total)))
 
 
 def _add(ways: dict[object, Story], weight: float, voices: tuple[Voice, ...], last: tuple[int, ...],
-         said: tuple[bool, ...], theirs: int) -> None:
+         said: tuple[bool, ...], theirs: int, others: int) -> None:
     """One more story; two that differ in nothing that will matter are one."""
     key = voices, last, said
     same = ways.get(key)
     if same is None:
-        ways[key] = Story(weight, voices, last, said, theirs)
+        ways[key] = Story(weight, voices, last, said, theirs, others)
     elif weight > same.weight:
-        same.weight, same.theirs = weight + math.log1p(math.exp(same.weight - weight)), theirs
+        same.weight = weight + math.log1p(math.exp(same.weight - weight))
+        same.theirs, same.others = theirs, others
     else:
         same.weight += math.log1p(math.exp(weight - same.weight))
 

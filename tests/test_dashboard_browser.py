@@ -309,6 +309,33 @@ def test_whos_who_shows_the_live_camera_to_line_people_up(phone):
     assert _wait(lambda: vision.status()["live_view"]["viewers"] == 0, timeout=2.0)
 
 
+def test_whom_littlebot_listens_to_and_correcting_a_name(phone):
+    """Somebody LittleBot met by itself may be called something else than it understood."""
+    phone.open("home")
+    kim = phone.api("POST", "/people", {"name": "Kym"})["person"]
+    page = phone.open("profile")
+    card = page.locator("section.card", has=page.get_by_role("heading", name="Who's who"))
+    listen, ask = card.get_by_label("Who LittleBot listens to in a conversation"), card.get_by_role("switch")
+    try:
+        expect(listen).to_have_value("starter")
+        expect(ask).to_be_checked()
+        expect(card.get_by_text('only picks up the voice that said "Hey LittleBot"', exact=False)).to_be_visible()
+        ask.uncheck(force=True)
+        expect(page.get_by_text("LittleBot won't ask new people for their name.")).to_be_visible()
+        listen.select_option("anyone")
+        expect(card.get_by_text("Everything that is said in the room counts", exact=False)).to_be_visible()
+        expect(ask).to_be_disabled()  # (nobody is told apart then)
+        assert (v := phone.api("GET", "/people")["voices"])["listen_to"] == "anyone" and v["ask_names"] is False
+        card.get_by_role("button", name="Change Kym's name").click()
+        page.get_by_role("dialog").get_by_label("Name").fill("Kim")
+        page.get_by_role("dialog").get_by_role("button", name="Save").click()
+        expect(card.get_by_role("button", name="Remove Kim")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")  # no sideways scroll
+    finally:  # leave the shared robot as it was
+        phone.api("DELETE", f"/people/{kim['id']}")
+        phone.api("PUT", "/people/settings", {"listen_to": "starter", "ask_names": True})
+
+
 def test_whos_who_on_the_profile_page_and_its_privacy_switch(phone):
     page = phone.open("profile")
     card = page.locator("section.card", has=page.get_by_role("heading", name="Who's who"))
