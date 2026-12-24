@@ -56,7 +56,8 @@ vision:
   sleep_detect_fps: 1.5     # while SLEEPING: low-rate presence detection so a person can wake the robot
 
 audio:
-  half_duplex: true
+  ears: auto             # LittleBot's own ears, so it hears people while it makes sound (docs/EARS.md): auto | calls | off
+  half_duplex: true      # and without them it never listens while it makes a sound
   store_recordings: false
   microphone:
     backend: auto        # auto | real | mock | none

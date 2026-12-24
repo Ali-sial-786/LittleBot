@@ -11,10 +11,13 @@ on is kept (at most ``PREROLL_MAX_SECONDS``, in memory), and forgotten as soon a
 sentence held no wake phrase. Nothing leaves the robot until a wake phrase was heard and live
 voice (cloud) starts.
 
-Why Vosk and not openWakeWord: openWakeWord's pretrained models cover other phrases ("alexa",
-"hey jarvis", "hey mycroft" ...); "hey little bot" would need a custom model trained on
-thousands of synthetic clips first. Vosk recognises any phrase made of words its model knows,
-without training, and the phrases can be changed in ``wake.phrases``.
+Two listeners
+    Vosk recognises any phrase made of words its model knows, so the phrases can be changed in
+    ``wake.phrases``; but it was made for a quiet room. LittleBot's own ears (``audio.ears``) have a
+    tiny network of their own that knows "hey little bot", "stop" and "be quiet" as they sound across
+    a room, over a song or a video (littlebot/audio/ears/words.py). When it is very sure, that is
+    enough; when it is fairly sure and Vosk understood the phrase too, also. It says so within a
+    quarter of a second, where Vosk first waits for the sentence to end.
 
 Sharing the microphone
     The USB microphone is an exclusive ALSA device, so the listener never opens a stream of its
@@ -58,9 +61,9 @@ When a wake phrase is heard
     voice handles those) and stops ``media.chat_pause_minutes`` after the chat.
 
 Carrying what was said into the call ("Hey LittleBot, what's the weather today?" in one breath)
-    The recogniser reports a wake phrase only once the sentence has ended, so the rest of that
-    sentence comes from the kept audio: from where the wake phrase ends (the recogniser's word
-    times), the wake phrase itself left out. The listener then keeps the stream and goes on
+    The wake phrase is known only some time after it was said (without LittleBot's own ears once the
+    sentence has ended), so what they said since comes from the kept audio: from where the wake phrase
+    ends (the recogniser's word times), the wake phrase itself left out. The listener then keeps the stream and goes on
     collecting what they say, without what it hears while LittleBot makes a sound, until live
     voice takes the microphone (``release_mic``). The call sends it first, at real-time pace,
     and catches up with real time by shortening the pauses (littlebot/chatgpt/live_audio.py,

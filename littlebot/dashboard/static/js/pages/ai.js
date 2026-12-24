@@ -280,6 +280,7 @@ export default {
       schedule(300);
     }
 
+    const STOPPED = { timer: 'the timer', video: 'the video', sound: 'what it was saying or singing', game: 'the game' };
     const WAKE_RESULTS = { starting: 'starting live voice…', started: 'live voice started', connected: 'live voice started', blocked: 'live voice could not start', failed: 'live voice did not start' };
     function renderWake(w) {
       clear(wakeState);
@@ -297,6 +298,11 @@ export default {
         const ago = last.at ? ` ${fmtDuration(Date.now() / 1000 - last.at)} ago` : '';
         const why = ['blocked', 'failed'].includes(last.result) && last.detail ? ` (${last.detail})` : '';
         wakeState.append(h('p', { class: 'muted', text: `Last heard “${last.phrase}”${ago}: ${WAKE_RESULTS[last.result] || last.result}${why}.` }));
+      }
+      const stop = w.last_stop;
+      if (stop && stop.said) {
+        const ago = stop.at ? ` ${fmtDuration(Date.now() / 1000 - stop.at)} ago` : '';
+        wakeState.append(h('p', { class: 'muted', text: `Last told “${stop.said}”${ago}: stopped ${STOPPED[stop.what] || 'what it was doing'}.` }));
       }
     }
 
