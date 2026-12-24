@@ -27,6 +27,7 @@ from littlebot.audio import devices as dev
 from littlebot.audio.duplex import (FAILURES, HOPS, KEEP_BLOCKS, LATE_BLOCKS, TAIL_S, Piece, Shaken, _input_delay,
                                     _int16, _latency, _pick_rate)
 from littlebot.audio.ears.echo import HOP, RATE as EARS_RATE
+from littlebot.audio.ears.loudness import Loudness
 from littlebot.audio.ears.rates import Resampler
 from littlebot.audio.ears.reference import Reference
 from littlebot.audio.errors import AudioDeviceError
@@ -43,13 +44,16 @@ class Listening:
     :class:`~littlebot.audio.duplex.Piece` whose ``room`` is the microphone without the speaker's sound."""
 
     def __init__(self, *, on_piece: Callable[[Piece], None], on_event: Callable[[str, dict[str, Any]], None],
-                 delay: int | None = None, drift: float = 0.0, ears: Any = None, sd: Any = None,
+                 delay: int | None = None, drift: float = 0.0, loud: float | None = None, ears: Any = None,
+                 sd: Any = None,
                  now: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
                  threaded: bool = True) -> None:
         self._on_piece, self._on_event = on_piece, on_event
         self._sd, self._now, self._sleep, self._threaded = sd, now, sleep, threaded
         self._delay_hint, self._drift = delay, drift
         self._ears = ears
+        self.mic_gain = 1.0
+        self.loudness = Loudness(loud)
         self.mic_rate = self.monitor_rate = EARS_RATE
         self._blocks: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._to_ears: Resampler | None = None
@@ -159,7 +163,7 @@ class Listening:
     def counts(self) -> dict[str, float]:
         return {"overflows": self.overflows, "late_blocks": self.late_blocks, "busy_s": round(self.busy_s, 2),
                 "drift_ppm": round(self.drift * 1e6, 1), "delay": self.delay if self.delay is not None else -1,
-                "moved": getattr(self._ears, "moved", 0)}
+                "moved": getattr(self._ears, "moved", 0), "loud": round(self.loudness.level or 0.0, 5)}
 
     # ------------------------------------------------------------ PortAudio's threads
     def _played_cb(self, indata: Any, frames: int, time_info: Any, status: Any) -> None:
@@ -220,6 +224,8 @@ class Listening:
     def _hear(self, block: np.ndarray, at: float) -> None:
         x = block.astype(np.float32) / 32768.0
         self._level = float(np.sqrt(np.dot(x, x) / len(x))) if len(x) else 0.0
+        if self.mic_gain != 1.0:
+            x = x * np.float32(self.mic_gain)
         assert self._to_ears is not None
         x = np.concatenate([self._pending, self._to_ears.step(x)])
         end = at + len(block) / self.mic_rate
@@ -229,12 +235,12 @@ class Listening:
         self._pending = x[used:]
 
     def _hop(self, mic: np.ndarray, at: float) -> None:
-        audio, talk, since = mic, 0.0, float("inf")
+        audio, talk, level, since = mic, 0.0, 0.0, float("inf")
         if self._failed < FAILURES:
             try:
                 assert self._reference is not None
                 heard = self._ears.step(self._reference.read(HOP, at), mic)
-                audio, talk, since = heard.audio, heard.talk, heard.since_played
+                audio, talk, level, since = heard.audio, heard.talk, heard.level, heard.since_played
                 if self._shaken.step(at, self._reference.jumps, self._ears.moved, self.late_blocks):
                     talk = 0.0  # a hole in the sound: what is left of a song sounds like somebody now
                 elif heard.words is not None:
@@ -245,16 +251,17 @@ class Listening:
                 log.warning("the ears failed (%d)", self._failed, exc_info=self._failed == 1)
                 if self._failed == FAILURES:
                     self._emit("deaf", {})
-        self._playing |= since < TAIL_S
+        playing = since < TAIL_S
+        self._playing |= playing
         self._talking |= talk >= LIKELY
-        self._room.append(audio)
+        self._room.append(self.loudness.step(audio, level, None if playing else talk))
         if len(self._room) == HOPS:
             self._hand_over(at)
 
     def _hand_over(self, at: float) -> None:
         room = _int16(np.concatenate(self._room))
         piece = Piece(send=room, room=room, at=at, sent=False, voice_on=self._playing, talking=self._talking,
-                      level=self._level, words=self._words)
+                      level=self._level, words=self._words, turned=self.loudness.gain)
         self._room.clear()
         self._words = None
         self._playing = self._talking = False

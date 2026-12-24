@@ -38,6 +38,7 @@ import numpy as np
 from littlebot.audio import devices as dev
 from littlebot.audio import dsp
 from littlebot.audio.ears.echo import HOP, RATE as EARS_RATE
+from littlebot.audio.ears.loudness import Loudness
 from littlebot.audio.ears.outbox import Outbox
 from littlebot.audio.ears.pitch import voice_pitch
 from littlebot.audio.ears.rates import Resampler
@@ -90,6 +91,7 @@ class Piece:
     talking: bool  # a person was talking
     level: float  # of the raw microphone (RMS)
     words: np.ndarray | None = None  # how likely each of ears.words.KINDS was just said (between conversations)
+    turned: float = 1.0  # `send` and `room` were turned down to this (ears/loudness.py)
 
 
 @dataclass
@@ -110,7 +112,7 @@ class Duplex:
 
     def __init__(self, *, on_piece: Callable[[Piece], None], on_event: Callable[[str, dict[str, Any]], None],
                  settings: DuplexSettings | None = None, delay: int | None = None, drift: float = 0.0,
-                 usual_level: float | None = None, ears: Any = None, sd: Any = None,
+                 usual_level: float | None = None, loud: float | None = None, ears: Any = None, sd: Any = None,
                  now: Callable[[], float] = time.monotonic, threaded: bool = True) -> None:
         self.settings = settings or DuplexSettings(TalkOverSettings())
         self._on_piece, self._on_event = on_piece, on_event
@@ -146,6 +148,7 @@ class Duplex:
         self.voice_heard_at = float("-inf")  # the voice was last heard (loud enough to be speech) at
         # the microphone
         self.mic_gain = 1.0
+        self.loudness = Loudness(loud)
         self.mic_rate = EARS_RATE
         self._blocks: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._to_ears: Resampler | None = None
@@ -313,6 +316,15 @@ class Duplex:
     @usual_level.setter
     def usual_level(self, value: float | None) -> None:
         self.talk_over.usual.level = value
+
+    @property
+    def loud(self) -> float | None:
+        """How loud people's loud syllables are at this microphone (loudness.Loudness)."""
+        return self.loudness.level
+
+    @loud.setter
+    def loud(self, value: float | None) -> None:
+        self.loudness = Loudness(value)
 
     @property
     def max_pitch_hz(self) -> float:
@@ -557,6 +569,7 @@ class Duplex:
             since = at - self.voice_heard_at if self.level < 1e-3 else 0.0
         self._move_mouth()
         voice_on = since < TAIL_S and at < self._rings_until()
+        audio = self.loudness.step(audio, level, None if voice_on else talk)
         with self._lock:
             self._decide(audio, talk, level, at, voice_on)
             if words is not None:
@@ -646,7 +659,7 @@ class Duplex:
         if self._to_call is not None:
             send = self._to_call.step(send)
         piece = Piece(send=_int16(send), room=_int16(room), at=at, sent=self._sent, voice_on=self._voice_on,
-                      talking=self._talking, level=self._mic_level)
+                      talking=self._talking, level=self._mic_level, turned=self.loudness.gain)
         self._out.clear()
         self._room.clear()
         self._talking = self._sent = self._voice_on = False
@@ -690,6 +703,7 @@ class Duplex:
                 "drift_ppm": round(self.drift * 1e6, 1), "delay": self.delay if self.delay is not None else -1,
                 "moved": getattr(self._ears, "moved", 0),
                 "usual_level": round(self.talk_over.usual.level or 0.0, 5),
+                "loud": round(self.loud or 0.0, 5),
                 "reserve_ms": round(self.voice.target_s * 1000)}
 
 

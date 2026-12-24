@@ -25,6 +25,7 @@ from __future__ import annotations
 import collections
 import threading
 import time
+from typing import Callable
 
 import numpy as np
 
@@ -39,6 +40,7 @@ PHRASE_KEEP_SECONDS = 0.6
 # the echo-cancelled microphone stayed louder than a pause for ~0.3 s more (the rest of the word and its tail), and
 # a bare "hey little bot" was taken for going on talking (no earcon). Speech in that stretch isn't ``talk_seconds``.
 TAIL_SECONDS = 0.3
+LATE_SECONDS = 0.06  # an ordinary microphone's sound was heard up to so long before the wake word gets it
 
 
 class PreRoll:
@@ -111,6 +113,11 @@ class SpeechCarry:
         # The call's own microphone already listens (it keeps what comes after ``sealed_at``): the wake word hands
         # the microphone over at once, not at their next pause.
         self.taker_listens = False
+        # When the call's microphone began to hear, as soon as that is known: the wake word, whose microphone is a
+        # little behind, first catches up with it. ``heard_until``: when the end of what is carried was heard, if the
+        # microphone can say (LittleBot's own ears). Both on the clock of time.monotonic().
+        self.taker_since: Callable[[], float | None] | None = None
+        self.heard_until: float | None = None
         self.heard_at = time.monotonic() if heard_at is None else heard_at  # when the wake phrase was recognised
         self.lead_s = 0.0  # seconds of it said before the wake phrase was recognised (the rest of that sentence)
         self.quiet_s = 0.0  # how long it has been quiet at its end (a pause: a good moment to hand over)
@@ -134,8 +141,9 @@ class SpeechCarry:
         self._phrase: np.ndarray | None = None  # the wake phrase, for speech-to-text (keep_phrase)
 
     # ------------------------------------------------------------ filling (the wake word's thread)
-    def add(self, chunk: np.ndarray) -> bool:
-        """Keep ``chunk`` (False once sealed or dropped)."""
+    def add(self, chunk: np.ndarray, talking: bool | None = None) -> bool:
+        """Keep ``chunk`` (False once sealed or dropped). ``talking``: whether somebody talks in it, when LittleBot's
+        own ears say so (else its loudness tells)."""
         x = np.asarray(chunk, dtype=np.float32).reshape(-1)
         if not len(x):
             return self.is_open
@@ -147,12 +155,14 @@ class SpeechCarry:
             if self.keep_voice and self._voice_n < self._voice_max:
                 self._voice.append(x[: self._voice_max - self._voice_n].copy())
                 self._voice_n += len(self._voice[-1])
-            self._level(dsp.rms(x), len(x))
+            self._level(dsp.rms(x), len(x), talking)
             return True
 
-    def _level(self, level: float, n: int) -> None:
+    def _level(self, level: float, n: int, talking: bool | None) -> None:
         """``n`` samples this loud were heard (under the lock)."""
-        if level >= self.quiet_level:
+        if talking is None:
+            talking = level >= self.quiet_level
+        if talking:
             self._speech += n
             if self._pos >= self._tail:
                 self._talk += n
@@ -161,13 +171,13 @@ class SpeechCarry:
             self.quiet_s += n / float(self.sample_rate)
         self._pos += n
 
-    def heard(self, level: float, seconds: float) -> None:
-        """How loud the call's microphone was for ``seconds`` once it took over (sealed): only that, no audio,
-        while ``levels_wanted`` (the wake word deciding whether they go on talking)."""
+    def heard(self, level: float, seconds: float, talking: bool | None = None) -> None:
+        """How loud the call's microphone was for ``seconds`` once it took over (sealed), and ``talking`` as for
+        ``add``: only that, no audio, while ``levels_wanted`` (the wake word deciding whether they go on talking)."""
         with self._lock:
             if self.state != "sealed" or seconds <= 0:
                 return
-            self._level(level, int(seconds * self.sample_rate))
+            self._level(level, int(seconds * self.sample_rate), talking)
 
     def seal(self, why: str = "") -> None:
         """Nothing more is added; the call may now take it."""
@@ -231,6 +241,23 @@ class SpeechCarry:
     @property
     def dropped(self) -> bool:
         return self.state == "dropped"
+
+    @property
+    def until(self) -> float:
+        """When the end of what is carried was heard (time.monotonic()); at the latest then, when the microphone
+        can't say."""
+        if self.heard_until is not None:
+            return self.heard_until
+        return (time.monotonic() if self.sealed_at is None else self.sealed_at) - LATE_SECONDS
+
+    @property
+    def behind(self) -> bool:
+        """The call's microphone listens, but what was heard before it began isn't all here yet (False when that
+        can't be told)."""
+        if self.taker_since is None:
+            return False
+        since = self.taker_since()
+        return since is None or self.until < since
 
     @property
     def seconds(self) -> float:

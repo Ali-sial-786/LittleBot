@@ -255,7 +255,6 @@ VOICE_FACE_CUES: tuple[tuple[re.Pattern[str], str | None], ...] = (
 )
 MAX_SEEN_TYPES = 40
 POLL_S = 0.05
-EARS_MEMORY = "audio.ears_calls"  # setting: what LittleBot's ears measured about its devices (EarsMemory)
 GOODBYE_QUIET_S = 0.8
 GOODBYE_MAX_S = 10.0
 FIRST_WORDS_MIN_S = 30.0
@@ -649,7 +648,8 @@ class LiveVoiceService(Service):
 
     # ------------------------------------------------------------ helpers
     def _default_audio(self) -> Any:
-        from littlebot.chatgpt.live_audio import BargeInSettings, LiveAudio  # noqa: PLC0415
+        from littlebot.chatgpt.conversation_audio import conversation_audio  # noqa: PLC0415
+        from littlebot.chatgpt.live_audio import BargeInSettings  # noqa: PLC0415
 
         a = self.ctx.config.audio
         max_vol = float(a.speaker.max_volume)
@@ -669,22 +669,11 @@ class LiveVoiceService(Service):
             except (TypeError, ValueError):
                 return 1.0
 
-        kw: dict[str, Any] = {
-            "mic": a.microphone.device, "speaker": a.speaker.device, "volume": volume, "mic_gain": gain,
-            "half_duplex": self.cfg.live_half_duplex, "echo_tail_s": self.cfg.live_echo_tail_ms / 1000,
-            "voice_level": self.cfg.live_voice_level, "barge_in": BargeInSettings.from_config(self.cfg)}
-        if a.ears == "off":
-            return LiveAudio(**kw)
-        try:
-            from littlebot.chatgpt.full_duplex import EarsMemory, FullDuplexAudio  # noqa: PLC0415
-
-            memory = EarsMemory.from_dict(self.ctx.settings.get(EARS_MEMORY))
-            audio = FullDuplexAudio(self._sound_process(), memory=memory, remember=self._remember_ears, **kw)
-            audio.fallback = lambda: LiveAudio(**kw)
-            return audio
-        except Exception:  # noqa: BLE001 - the way it was before still works
-            log.warning("live voice: LittleBot's own ears can't be used; the way it was before is", exc_info=True)
-            return LiveAudio(**kw)
+        return conversation_audio(
+            self.ctx, self._sound_process, failed=self.ears_failed, mic=a.microphone.device, speaker=a.speaker.device,
+            volume=volume, mic_gain=gain, half_duplex=self.cfg.live_half_duplex,
+            echo_tail_s=self.cfg.live_echo_tail_ms / 1000, voice_level=self.cfg.live_voice_level,
+            barge_in=BargeInSettings.from_config(self.cfg))
 
     def _sound_process(self) -> Any:
         """The process with the ears and the voice: the one the wake word listens with, else one of our own."""
@@ -697,9 +686,6 @@ class LiveVoiceService(Service):
 
             self._sound = DuplexProcess(on_piece=lambda p: None, on_event=lambda what, info: None)
         return self._sound
-
-    def _remember_ears(self, memory: Any) -> None:
-        self.ctx.settings.set(EARS_MEMORY, memory.as_dict())
 
     def provider(self) -> BaseProvider:
         """The text model for hand-offs: ChatGPT, or Claude with ChatGPT behind it (``text.provider``,
@@ -976,6 +962,8 @@ class LiveCall:
     async def _connect(self) -> None:
         from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription  # noqa: PLC0415
 
+        from littlebot.chatgpt.conversation_audio import open_audio  # noqa: PLC0415
+
         t0 = self.svc._now()
         audio_svc = self.ctx.audio
         if hasattr(audio_svc, "suspend"):
@@ -983,7 +971,7 @@ class LiveCall:
             self._suspended_audio = True
         self._set_state(RobotState.LISTENING)
         self.audio = self.svc._audio_factory()
-        await self._open_audio(asyncio.get_running_loop())
+        await open_audio(self, asyncio.get_running_loop(), self.svc, "live voice", self._ended.is_set)
         self._barge_in_setup()
         mic = self.audio
         if self.carry is not None:  # started by the wake word: what they said with it goes first
@@ -1036,20 +1024,6 @@ class LiveCall:
             self._spawn(self._director.warm())  # the screen's first decision doesn't wait for a connection
         self._spawn(self._warm_text_model())  # nor the first hand-off
         self._spawn(self._warm_forecast())  # nor "what's the weather like?"
-
-    async def _open_audio(self, loop: asyncio.AbstractEventLoop) -> None:
-        """Open the microphone and speaker; when LittleBot's own ears can't, the way it was before them."""
-        try:
-            await asyncio.to_thread(self.audio.open, loop)
-            self.svc.ears_failed = None
-        except Exception as e:  # noqa: BLE001
-            other = getattr(self.audio, "fallback", None)
-            if other is None or self._ended.is_set():
-                raise
-            log.warning("live voice: LittleBot's own ears could not start (%s); trying without them", e)
-            self.audio = other()
-            await asyncio.to_thread(self.audio.open, loop)
-            self.svc.ears_failed = str(e) or type(e).__name__  # (only when it works without them: else it's the device)
 
     def _make_director(self) -> Any:
         """The screen director for this call, when there is a screen service and its cards are switched on."""

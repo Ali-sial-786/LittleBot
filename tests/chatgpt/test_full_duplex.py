@@ -89,6 +89,7 @@ class PretendEars:
         self.delay: int | None = None
         self.moved = 0
         self.person: tuple[float, float] | None = None
+        self.loud = 0.05  # how loud they are at the microphone (RMS, about)
         self._phase = 0.0
         self._silent = 99.0
 
@@ -100,8 +101,8 @@ class PretendEars:
         likely, f0 = self.person
         ph = self._phase + 2 * np.pi * f0 * np.arange(1, len(mic) + 1) / 16000
         self._phase = float(ph[-1])
-        audio = (0.05 * sum(np.sin(k * ph) / k for k in range(1, 6))).astype(np.float32)
-        return Heard(audio=audio, talk=likely, level=0.05, echo=0.0, since_played=self._silent)
+        audio = (self.loud * sum(np.sin(k * ph) / k for k in range(1, 6))).astype(np.float32)
+        return Heard(audio=audio, talk=likely, level=self.loud, echo=0.0, since_played=self._silent)
 
 
 class PretendStopWords:
@@ -186,11 +187,13 @@ def make(monkeypatch):
     monkeypatch.setattr(dev, "_ec_mode", "off")
     clock = Clock()
 
-    def build(memory: EarsMemory | None = None, remember: Any = None, volume: Any = lambda: 0.5, **barge: Any) -> Talk:
+    def build(memory: EarsMemory | None = None, remember: Any = None, volume: Any = lambda: 0.5,
+              prepare: Any = lambda audio: None, **barge: Any) -> Talk:
         ears, sd = PretendEars(), FakeSD()
         engine = DuplexHere(ears=ears, sd=sd, now=clock, threaded=False)
         audio = FullDuplexAudio(engine, memory=memory, remember=remember, mic="ReSpeaker", speaker="UACDemo",
                                 volume=volume, now=clock, barge_in=BargeInSettings(**{"mode": "auto", **barge}))
+        prepare(audio)
         audio.open(asyncio.get_running_loop())
         return Talk(audio, clock, ears, sd)
 
@@ -459,3 +462,238 @@ async def test_ears_that_break_leave_a_conversation_one_at_a_time(make, caplog):
     await t.ticks(1.0, voice=False)
     assert not t.audio.speaking and t.what == []
     t.audio.close()
+
+
+# ------------------------------------------------------------------ as the assistant uses it (littlebot/assistant)
+def assistant(**switches: Any) -> Any:
+    """What AssistantService sets before it is opened."""
+    def prepare(audio: FullDuplexAudio) -> None:
+        audio.paced = audio.burst_preroll = True
+        for name, value in switches.items():
+            setattr(audio, name, value)
+    return prepare
+
+
+async def test_what_they_said_over_the_voice_comes_in_one_go_as_the_ears_have_it(make):
+    t = make(prepare=assistant())
+    t.hooks()
+    assert t.audio.frame_rate == 16000  # (speech-to-text wants that too: nothing is converted twice)
+    await t.ticks(1.0)
+    assert all(len(f) == 320 for f in t.sent) and t.audio.frame_talking is False
+    t.ears.person = (0.95, 130.0)
+    held = await t.until_held()
+    burst = next(f for f in t.sent[50:] if np.any(f))
+    assert held < len(burst) / 16000 < held + 0.4  # all of it, from their first word on, at once
+    assert t.audio.frame_talking is True
+    await t.ticks(0.1)
+    assert all(len(f) == 320 and np.any(f) for f in t.sent[-4:])  # and then as they say it
+    assert t.audio.input_behind_s() == 0.0
+    t.audio.close()
+
+
+async def test_with_words_only_the_voice_talks_on_softer_until_theirs_come(make, caplog):
+    t = make(prepare=assistant(listen_through=True))
+    t.hooks()
+    await t.ticks(1.0)
+    full = loud(t.played[-1])
+    t.ears.person = (0.95, 130.0)
+    with caplog.at_level(logging.INFO, logger="littlebot.chatgpt.live"):
+        await t.until_held()
+        await t.ticks(0.5)
+    assert 0.0 < loud(t.played[-1]) < 0.3 * full and t.audio.speaking and t.what == []  # nothing has stopped
+    assert np.any(t.sent[-1]) and "until their words come" in caplog.text  # speech-to-text hears them meanwhile
+    t.audio.barge_in_heard("what about the moon", False)
+    await t.ticks(0.1)
+    assert t.what == ["interrupted", "heard"] and loud(t.played[-1]) == 0.0
+    t.audio.close()
+
+
+async def test_with_words_only_a_noise_costs_a_softer_moment(make):
+    t = make(prepare=assistant(listen_through=True))
+    t.hooks()
+    await t.ticks(1.0)
+    full = loud(t.played[-1])
+    t.ears.person = (0.95, 130.0)
+    await t.until_held()
+    t.ears.person = None
+    await t.ticks(4.0)
+    assert t.what == ["carried_on"] and loud(t.played[-1]) == pytest.approx(full, rel=0.1)
+    assert min(loud(p) for p in t.played[20:]) > 0.0  # it was never silent
+    t.audio.close()
+
+
+async def test_with_stop_word_only_a_stop_ends_it(make):
+    t = make(prepare=assistant(stop_words_only=True))
+    words = PretendStopWords()
+    t.hooks(stop_words=words)
+    await t.ticks(1.0)
+    full = loud(t.played[-1])
+    t.ears.person = (0.95, 130.0)
+    await t.ticks(1.5)
+    assert t.what == [] and loud(t.played[-1]) == pytest.approx(full, rel=0.1)  # talked over: it talks on
+    words.hit = ("stop", t.clock.t)
+    await t.ticks(0.1)
+    assert t.what == ["interrupted", "stop_word"] and loud(t.played[-1]) == 0.0
+    t.audio.close()
+
+
+async def test_a_turn_speech_to_text_is_in_the_middle_of_is_waited_for(make):
+    open_turn = {"yes": True}
+    t = make(prepare=assistant())
+    t.hooks(turn_open=lambda: open_turn["yes"])
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 130.0)
+    await t.until_held()
+    t.ears.person = None
+    await t.ticks(2.5)
+    assert t.audio.interrupted and t.what == ["interrupted"]  # their words come when the turn ends
+    open_turn["yes"] = False  # it ended without any
+    await t.ticks(0.2)
+    assert t.what == ["interrupted", "carried_on"]
+    t.audio.close()
+
+
+async def test_nobodys_turn_is_not_waited_for_long(make):
+    t = make(prepare=assistant(), false_alarm_s=4.0)
+    t.hooks(turn_open=lambda: False)
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 130.0)
+    await t.until_held()
+    t.ears.person = None
+    await t.ticks(1.0)
+    assert t.audio.interrupted
+    await t.ticks(0.4)
+    assert t.what == ["interrupted", "carried_on"]
+    t.audio.close()
+
+
+async def test_a_voice_that_is_not_the_familys_does_not_get_its_way(make):
+    for family, end in ((False, "carried_on"), (True, "heard")):
+        asked: list[float] = []
+
+        async def whose(samples: np.ndarray, rate: int, family: bool = family) -> bool:
+            asked.append(len(samples) / rate)
+            return family
+
+        t = make(prepare=assistant(family_only=True))
+        t.hooks(family_voice=whose, turn_open=lambda: True)
+        await t.ticks(1.0)
+        t.ears.person = (0.95, 130.0)
+        await t.until_held()
+        t.audio.barge_in_heard("give me that", False)
+        assert t.what == ["interrupted"]  # their words wait for the answer
+        await t.ticks(2.6)
+        assert t.what == ["interrupted", end] and 0.5 < asked[0] < 1.6 and max(asked) < 3.0
+        t.audio.close()
+
+
+async def test_a_small_childs_stop_counts_when_it_is_certain(make):
+    t = make(prepare=assistant())
+    words = PretendStopWords()
+    t.hooks(stop_words=words)
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 420.0)
+    await t.ticks(0.5)
+    words.hit = ("stop", t.clock.t)  # type: ignore[assignment]
+    await t.ticks(0.06)
+    assert "stop_word" not in t.what  # babble sounds like that now and then
+    await t.ticks(1.2)
+    words.hit = ("stop", t.clock.t, 0.99)  # type: ignore[assignment]
+    await t.ticks(0.06)
+    assert t.what[-1] == "stop_word"
+    t.audio.close()
+
+
+async def test_a_sound_that_is_no_voice_leaves_the_microphone_open(make):
+    t = make(prepare=assistant())
+    t.hooks()
+    t.audio.play_cue(np.full(24000, 0.2, dtype=np.float32), 48000)  # "I'm listening": half a second
+    t.ears.person = (0.95, 130.0)
+    await t.ticks(0.3, voice=False)
+    assert loud(t.played[-1]) > 0.05 and all(np.any(f) for f in t.sent[3:])  # they are heard while it plays
+    assert t.what == [] and not t.audio.speaking
+    t.audio.close()
+
+
+async def test_quiet_until_it_may_talk_again(make):
+    t = make(prepare=assistant())
+    await t.ticks(0.5)
+    t.audio.mute()
+    await t.ticks(0.2)
+    assert loud(t.played[-1]) == 0.0 and t.audio.queued_s == 0.0
+    t.audio.unmute()
+    await t.ticks(0.5)
+    assert loud(t.played[-1]) > 0.05
+    t.audio.close()
+
+
+async def test_how_much_of_the_voice_is_waiting_is_known(make):
+    t = make(prepare=assistant())
+    for _ in range(200):  # 4 s at once: a whole answer (whoever is paced asks before giving more)
+        t.audio.play_pcm(VOICE[:FRAME])
+    assert t.audio.queued_s == pytest.approx(4.0, abs=0.05)
+    await t.ticks(1.0, voice=False)
+    assert t.audio.queued_s == pytest.approx(3.0, abs=0.1) and t.audio.engine.voice.dropped_s == 0.0
+    t.audio.drop_voice()
+    assert t.audio.queued_s == 0.0
+    t.audio.close()
+
+
+async def test_what_the_wake_word_had_already_is_left_out_by_when_it_was_heard(make):
+    t = make(prepare=assistant())
+    a = t.audio
+    assert a.heard_since is None
+    for _ in range(50):  # a second nobody has read yet
+        a.engine._play_cb(np.zeros((FRAME, 1), dtype=np.float32), FRAME, None, None)
+        a.engine._record_cb(np.zeros((320, 1), dtype=np.int16), 320, None, None)
+        t.clock.t += TICK
+    await asyncio.sleep(0)
+    began = a.heard_since
+    assert began is not None and began <= 100.0 and a.input_behind_s() == pytest.approx(1.0)
+    a.hear_from(began + 0.4)
+    assert a.input_behind_s() == pytest.approx(0.6, abs=0.021)
+    a.flush_input(keep_s=t.clock.t - began - 0.7)
+    assert a.input_behind_s() == pytest.approx(0.3, abs=0.021)
+    a.flush_input()
+    assert a.input_behind_s() == 0.0
+    a.close()
+
+
+async def test_the_ears_learn_how_loud_people_are_when_they_mean_it(make):
+    t = make(prepare=assistant())
+    t.hooks()
+    t.ears.loud = 0.11
+    t.ears.person = (0.95, 130.0)
+    await t.ticks(1.0, voice=False)
+    t.audio.understood()  # a question in a quiet room: nothing was interrupted
+    assert t.audio.engine.usual_level == pytest.approx(0.11, rel=0.1)
+    t.audio.close()
+
+
+async def test_people_come_out_equally_loud_whatever_the_microphone(make):
+    """The robot's turns every voice up until it clips: six times louder than what the assistant's thresholds for
+    "is it quiet?" and "are they done?" were made with."""
+    kept: list[EarsMemory] = []
+    t = make(prepare=assistant(), remember=kept.append)
+    t.ears.loud, t.ears.person = 0.6, (0.95, 130.0)
+    await t.ticks(2.5, voice=False)
+    assert loud(t.sent[-1] / 32768.0) == pytest.approx(0.15 * 0.86, rel=0.1)  # (0.86: PretendEars' waveform)
+    t.audio.close()
+    assert kept[0].loud == pytest.approx(0.6, rel=0.05)
+    again = make(memory=EarsMemory.from_dict(kept[0].as_dict()), prepare=assistant())
+    again.ears.loud, again.ears.person = 0.6, (0.95, 130.0)
+    await again.ticks(0.2, voice=False)
+    assert loud(again.sent[-1] / 32768.0) == pytest.approx(0.15 * 0.86, rel=0.1)  # from the first word on
+    again.audio.close()
+
+
+async def test_whether_speech_to_text_could_have_heard_the_voice_itself(make):
+    talk = make(prepare=assistant())
+    assert talk.audio.without_own_voice
+    talk.audio._event("deaf", {})
+    await talk.tick(voice=False)
+    assert not talk.audio.without_own_voice and talk.audio.frame_talking is None
+    talk.audio.close()
+    words = make(prepare=assistant(listen_through=True))  # it talks on while they are heard
+    assert not words.audio.without_own_voice
+    words.audio.close()

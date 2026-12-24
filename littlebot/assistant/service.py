@@ -173,6 +173,7 @@ class AssistantService(Service):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subs: list[Subscription] = []
         self.last_call: dict[str, Any] | None = None
+        self.ears_failed: str | None = None
         self._told_pipeline: str | None = None
         self._remake = False  # the dashboard changed a choice: the services are made again when no session is on
 
@@ -308,8 +309,9 @@ class AssistantService(Service):
         return self._audio_factory or self._default_audio
 
     def _default_audio(self) -> Any:
-        """The call audio GPT-Live uses (full duplex, echo gate, barge-in, lip-sync), with the assistant's switch."""
-        from littlebot.chatgpt.live_audio import BargeInSettings, LiveAudio  # noqa: PLC0415
+        """The call audio GPT-Live uses (LittleBot's own ears, barge-in, lip-sync), with the assistant's switches."""
+        from littlebot.chatgpt.conversation_audio import conversation_audio  # noqa: PLC0415
+        from littlebot.chatgpt.live_audio import BargeInSettings  # noqa: PLC0415
 
         a = self.ctx.config.audio
         live_cfg = self.ctx.config.chatgpt
@@ -335,15 +337,21 @@ class AssistantService(Service):
             barge.near_level = float(self.cfg.interrupt_near_level)
             barge.raised_at_their_pitch = bool(self.cfg.interrupt_raised_at_their_pitch)
             barge.own_match = float(self.cfg.interrupt_own_match)
-        audio = LiveAudio(mic=a.microphone.device, speaker=a.speaker.device, volume=volume, mic_gain=gain,
-                          half_duplex=live_cfg.live_half_duplex, echo_tail_s=live_cfg.live_echo_tail_ms / 1000,
-                          voice_level=live_cfg.live_voice_level, barge_in=barge)
-        audio.family_only = getattr(self.cfg, "interrupt_voices", "anyone") == "family"
-        audio.stop_words_only = self.cfg.interrupt == "stop_word"
-        audio.listen_through = self.cfg.interrupt == "words"
-        audio.voice_peak_ratio = float(self.cfg.voice_peak_ratio)
-        audio.setup_note = self.setup_note()
-        return audio
+        def prepare(audio: Any) -> None:
+            audio.family_only = getattr(self.cfg, "interrupt_voices", "anyone") == "family"
+            audio.stop_words_only = self.cfg.interrupt == "stop_word"
+            audio.listen_through = self.cfg.interrupt == "words"
+            audio.voice_peak_ratio = float(self.cfg.voice_peak_ratio)
+            audio.setup_note = self.setup_note()
+            audio.paced = True  # voice_out.py keeps a little ahead of the speaker
+            # what they said over the voice reaches speech-to-text at once, not at real time (it was 400 ms behind)
+            audio.burst_preroll = True
+
+        return conversation_audio(
+            self.ctx, getattr(self.ctx.audio, "sound_process", None) or (lambda: None), prepare=prepare,
+            failed=self.ears_failed, mic=a.microphone.device, speaker=a.speaker.device, volume=volume, mic_gain=gain,
+            half_duplex=live_cfg.live_half_duplex, echo_tail_s=live_cfg.live_echo_tail_ms / 1000,
+            voice_level=live_cfg.live_voice_level, barge_in=barge)
 
     def setup_note(self) -> str:
         """Which of the echo fixes are on, in a few words for the log (scripts/echo_lab.py reads it back)."""
@@ -432,6 +440,7 @@ class AssistantService(Service):
             "active": session is not None,
             "history_turns": len(self.history),
             "last_call": self.last_call,
+            "ears_failed": self.ears_failed,  # why the last conversation went without LittleBot's own ears
             "choices": self.choices(),
             "choices_waiting": bool(self._remake and session is not None),  # until the conversation ends
         }

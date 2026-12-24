@@ -245,7 +245,9 @@ async def test_in_the_middle_of_other_talk_it_has_to_be_surer(erig):
 
 
 @pytest.mark.parametrize("talked", [True, False])
-async def test_after_a_conversation_nobody_talked_in_it_has_to_be_surer(erig, talked, caplog):
+@pytest.mark.parametrize("end", ["live.call_ended", "assistant.session"])
+async def test_after_a_conversation_nobody_talked_in_it_has_to_be_surer(erig, end, talked, caplog):
+    """With GPT-Live and with the assistant."""
     caplog.set_level(logging.INFO, logger="littlebot.wake")
     r = await erig()
     await _listening(r)
@@ -254,7 +256,7 @@ async def test_after_a_conversation_nobody_talked_in_it_has_to_be_surer(erig, ta
     await until(lambda: r.live.phase == "listening", what="live voice connected")
     r.mic.words = None
     await r.live.end()
-    r.ctx.bus.publish("live.call_ended", {"reason": "hung up", "connected": True, "heard_user": talked})
+    r.ctx.bus.publish(end, {"active": False, "reason": "hung up", "connected": True, "heard_user": talked})
     await _listening(r)
     r.mic.spot(wake=(NAME_CLEAR + CAREFUL_SURE) / 2)
     if not talked:
@@ -283,8 +285,8 @@ async def test_a_question_after_the_name_the_ears_know_goes_into_the_call(erig):
     r.mic.spot(wake=0.97)
     await asyncio.sleep(0.1)
     r.mic.words = None
-    await until(lambda: r.live.calls, what="live voice started")  # still talking a moment later
-    assert r.live.carries[0].kept_talking and not _sounds(r.out)
+    await until(lambda: r.live.calls and r.live.carries[0].kept_talking, what="live voice started")
+    assert not _sounds(r.out)  # they were still talking a moment later
 
 
 async def test_the_name_and_stop_in_one_breath_only_stops(erig):

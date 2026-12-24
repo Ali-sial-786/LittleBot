@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
-from collections import deque
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,79 +21,13 @@ from chatgpt_helpers import FakeLiveAudio, FakeOpenAI, FakeProvider, signed_in_a
 
 import littlebot.audio.duplex_process as duplex_process  # noqa: E402
 import littlebot.chatgpt.live_audio as live_audio  # noqa: E402
-from littlebot.audio.duplex import FRAME, RATE, Piece  # noqa: E402
-from littlebot.audio.errors import AudioDeviceError  # noqa: E402
+from littlebot.audio.duplex import RATE  # noqa: E402
+from littlebot.chatgpt.conversation_audio import EARS_MEMORY  # noqa: E402
 from littlebot.chatgpt.full_duplex import FullDuplexAudio  # noqa: E402
-from littlebot.chatgpt.live import EARS_MEMORY, LiveVoiceService  # noqa: E402
+from littlebot.chatgpt.live import LiveVoiceService  # noqa: E402
+from tests.audio.pretend_process import PretendProcess  # noqa: E402
 
 pytestmark = pytest.mark.timeout(60)
-
-
-class PretendProcess:
-    """The sound process as a call sees it. Microphone: ``person`` (a loudness) while somebody talks."""
-
-    def __init__(self) -> None:
-        self.settings: Any = None
-        self.delay: int | None = None
-        self.drift = 0.0
-        self.usual_level: float | None = None
-        self.names = ""
-        self.info = {"mic": "ReSpeaker Lite", "speaker": "UACDemoV1.0"}
-        self.volume, self.mic_gain, self.level, self.max_pitch_hz = 0.5, 1.0, 0.0, 260.0
-        self.queued_s, self.voice_heard_at = 0.0, float("-inf")
-        self.mic_rate, self.out_rate, self.latencies = 16000, 48000, (0.02, 0.02)
-        self.low, self.mouths = False, deque()
-        self.mic_at = self.speaker_at = None
-        self.on_piece = self.on_event = lambda *a: None
-        self.broken = 0  # opening fails this many times
-        self.user: Any = None
-        self.opened: list[tuple[Any, Any]] = []
-        self.knew: list[tuple[int | None, str]] = []
-        self.calls: list[str] = []
-        self.voice: list[np.ndarray] = []
-        self.person = 0.0
-        self._task: Any = None
-
-    # the way a call asks
-    def open(self, mic: Any, speaker: Any, user: Any = None) -> None:
-        if self.broken:
-            self.broken -= 1
-            raise AudioDeviceError("Device unavailable")
-        self.opened.append((mic, speaker))
-        self.knew.append((self.delay, self.names))
-        self.user, self.names = user, "ReSpeaker Lite / UACDemoV1.0"
-        loop = user._loop
-        loop.call_soon_threadsafe(lambda: setattr(self, "_task", loop.create_task(self._listen())))
-
-    def close(self, user: Any = None) -> None:
-        self.user = None
-        if self._task is not None:
-            self._task.cancel()
-
-    def quit(self) -> None:
-        self.calls.append("quit")
-
-    def counts(self) -> dict[str, Any]:
-        return {"delay": 2720, "drift_ppm": 12.0, "usual_level": 0.03, "gaps": 0, "holds": 0}
-
-    def play(self, pcm: np.ndarray) -> None:
-        self.voice.append(pcm)
-
-    def __getattr__(self, name: str) -> Any:
-        if name in ("mute", "unmute", "drop", "carry_on", "understood", "chime", "stop_now", "judge"):
-            return lambda *a, **kw: self.calls.append(name)
-        raise AttributeError(name)
-
-    async def _listen(self) -> None:
-        t0, n = time.monotonic(), 0
-        while True:
-            loud = self.person
-            send = np.full(FRAME, int(loud * 32767), dtype=np.int16) * np.where(np.arange(FRAME) % 96 < 48, 1, -1)
-            self.on_piece(Piece(send=send.astype(np.int16), room=np.zeros(320, dtype=np.int16), at=time.monotonic(),
-                                level=loud, talking=loud > 0, voice_on=False, sent=loud > 0))
-            self.speaker_at = self.mic_at = time.monotonic()
-            n += 1
-            await asyncio.sleep(max(0.0, t0 + n * FRAME / RATE - time.monotonic()))
 
 
 class Lending:

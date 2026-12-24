@@ -100,6 +100,7 @@ from littlebot.audio import dsp
 from littlebot.audio.carry import QUIET_RATIO, PreRoll, SpeechCarry
 from littlebot.audio.devices import SoundDeviceInput
 from littlebot.audio.ears.words import SAID, Lately, SaidAgain
+from littlebot.audio.ears_input import turned_up
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.audio.stop_commands import PHRASES as STOP_PHRASES
 from littlebot.audio.stop_commands import SaidStop, StopCommand, stop_command
@@ -113,6 +114,7 @@ log = logging.getLogger("littlebot.wake")
 
 WAKE_TOPIC = "audio.wake_word"  # {phrase} published when a wake phrase was heard
 CALL_ENDED_TOPIC = "live.call_ended"  # littlebot/chatgpt/live.py CALL_ENDED: {reason, connected, heard_user}
+SESSION_TOPIC = "assistant.session"  # littlebot/assistant/events.py SESSION: {active} and at its end the same
 FOLLOW_UP = "follow-up"  # the "phrase" of a chat started by a follow-up (no wake word)
 MODEL_PHRASE = "hey little bot"  # the phrase of a wake by the trained model (wake.oww_mode primary): all it knows
 # While a video plays the trained model wakes LittleBot too, with echo cancelling (the soundtrack is taken out of the
@@ -171,6 +173,7 @@ CARRY_WAIT_SECONDS = 5.0  # after the wake phrase: keep what they say this long 
 # (in a noisy room there may be none: that is what the wait can cost).
 HANDOVER_QUIET_SECONDS = 0.1
 HANDOVER_WAIT_SECONDS = 0.4  # well within RELEASE_TIMEOUT
+CATCH_UP_SECONDS = 0.5  # LittleBot's own ears are ~0.2 s behind: they catch up with the call's, at most this long
 RATE_16K = 16000  # the trained model (wake.oww_mode) only hears 16 kHz sound
 OUTCOME_WAIT_SECONDS = 1800.0  # how a chat after a wake went is noted when it ends, if within this long
 AGREE_SECONDS = 3.0  # wake.oww_primary_agree: words Vosk heard this recently count as agreeing with a model wake
@@ -537,6 +540,7 @@ class WakeWordService(Service):
                 bus.subscribe(Topics.PRIVACY_CHANGED, lambda _e: self._poke()),
                 bus.subscribe(Topics.STATE_CHANGED, lambda _e: self._poke()),
                 bus.subscribe(CALL_ENDED_TOPIC, self._on_call_ended),
+                bus.subscribe(SESSION_TOPIC, lambda e: None if e.get("active") else self._nobody_there(e)),
             ]
         audio = self.ctx.audio
         if audio is not None and hasattr(audio, "attach_background_listener"):
@@ -1016,8 +1020,7 @@ class WakeWordService(Service):
                     continue
                 block = np.concatenate(pending) if len(pending) > 1 else pending[0]
                 pending, pending_n = [], 0
-                if self._gain != 1.0:
-                    block = np.clip(block * self._gain, -1.0, 1.0)
+                block = turned_up(inp, block, self._gain)
                 if inp.sample_rate != rec.sample_rate:
                     block = dsp.resample(block, inp.sample_rate, rec.sample_rate)
                 heard.add(self._fed, block)
@@ -1339,13 +1342,17 @@ class WakeWordService(Service):
                 log.info("wake word: '%s' ignored while a video plays (%s)", heard, why)
         return phrase
 
-    def _on_call_ended(self, event: Event) -> None:
-        """A chat ended by itself (not "goodbye", "stop" or a hand-over): a follow-up may come for a moment."""
+    def _nobody_there(self, event: Event) -> None:
+        """A chat ended. When LittleBot was called and then nobody said a word, nobody may have called it."""
         by_name, self._by_name = self._by_name, False
         if by_name and event.get("connected") and event.get("heard_user") is False:
             self._careful_until = time.monotonic() + CAREFUL_S
             log.info("wake word: nobody said anything in that conversation; for %.0f minutes LittleBot's own ears have "
                      "to be surer of its name", CAREFUL_S / 60)
+
+    def _on_call_ended(self, event: Event) -> None:
+        """A chat ended by itself (not "goodbye", "stop" or a hand-over): a follow-up may come for a moment."""
+        self._nobody_there(event)
         reason = str(event.get("reason") or "")
         secs = float(self.cfg.follow_up_seconds)
         if secs > 0 and reason.startswith(FOLLOW_UP_AFTER):
@@ -1578,6 +1585,7 @@ class WakeWordService(Service):
         (``release_mic``; while they talk, at their next pause), it can't start (the carry is dropped) or
         CARRY_WAIT_SECONDS. What the microphone hears while LittleBot makes a sound (the earcon) is left out."""
         deadline = time.monotonic() + CARRY_WAIT_SECONDS
+        carry.heard_until = getattr(inp, "heard_until", None)
         why = ""
         asked: float | None = None  # when live voice asked for the microphone
         when = ""
@@ -1588,13 +1596,14 @@ class WakeWordService(Service):
                 if self._audio_busy:  # hand it over at a pause (or while LittleBot's own sound is left out anyway)
                     asked = now if asked is None else asked
                     if carry.taker_listens:
-                        when = " at once (the call's microphone was open already)"
-                        break
-                    if muted or carry.quiet_s >= HANDOVER_QUIET_SECONDS:
+                        if not carry.behind or now - asked >= CATCH_UP_SECONDS:
+                            when = " at once (the call's microphone was open already)"
+                            break
+                    elif muted or carry.quiet_s >= HANDOVER_QUIET_SECONDS:
                         if now - asked >= 0.05:
                             when = f" at a pause ({int((now - asked) * 1000)} ms after it asked)"
                         break
-                    if now - asked >= HANDOVER_WAIT_SECONDS:
+                    elif now - asked >= HANDOVER_WAIT_SECONDS:
                         when = f" while they were still talking (no pause within {HANDOVER_WAIT_SECONDS:g} s)"
                         break
                 if self._stop.is_set() or not self._mic_allowed():
@@ -1614,16 +1623,18 @@ class WakeWordService(Service):
                         why = "the microphone was closed"
                         break
                     continue
-                # LittleBot's own sound (the earcon) is never carried; with echo cancelling it is taken out of the
-                # microphone already, and the earcon can play while they go on with their question
-                muted = self._muted() and not self._echo_cancelled()
+                until = getattr(inp, "heard_until", None)
+                if until is not None:
+                    carry.heard_until = until
+                # LittleBot's own sound (the earcon) is never carried; with echo cancelling, or its own ears, it is
+                # taken out of the microphone already, and the earcon can play while they go on with their question
+                muted = self._muted() and not (self._echo_cancelled() or getattr(inp, "own_ears", False))
                 if muted:
                     continue
-                if self._gain != 1.0:
-                    chunk = np.clip(chunk * self._gain, -1.0, 1.0)
+                chunk = turned_up(inp, chunk, self._gain)
                 if inp.sample_rate != rate:
                     chunk = dsp.resample(chunk, inp.sample_rate, rate)
-                carry.add(chunk)
+                carry.add(chunk, getattr(inp, "talking", None))
                 if rate == RATE_16K:
                     self._model("feed", dsp.to_int16(chunk))  # the model's score just after the wake (shadow)
         finally:

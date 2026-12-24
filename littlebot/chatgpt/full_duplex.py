@@ -26,7 +26,7 @@ import collections
 import logging
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
 import numpy as np
@@ -53,23 +53,24 @@ NO_TURN_S = 1.2
 class EarsMemory:
     """What the ears learned about this robot's devices, for the next call (numbers only)."""
 
-    delay: int | None = None
+    delay: int | None = None  # from the speaker to the microphone, in samples at 16 kHz
     drift: float = 0.0
-    usual_level: float | None = None
+    usual_level: float | None = None  # talk_over.UsualLevel
+    loud: float | None = None  # loudness.Loudness
     devices: str = ""
 
     @classmethod
     def from_dict(cls, d: Any) -> EarsMemory:
         try:
             delay = d.get("delay")
-            level = d.get("usual_level")
+            level, loud = (float(d.get(k) or 0.0) or None for k in ("usual_level", "loud"))
             return cls(delay=int(delay) if delay is not None else None, drift=float(d.get("drift") or 0.0),
-                       usual_level=float(level) if level else None, devices=str(d.get("devices") or ""))
+                       usual_level=level, loud=loud, devices=str(d.get("devices") or ""))
         except (AttributeError, TypeError, ValueError):
             return cls()
 
     def as_dict(self) -> dict[str, Any]:
-        return {"delay": self.delay, "drift": self.drift, "usual_level": self.usual_level, "devices": self.devices}
+        return asdict(self)
 
 
 @dataclass
@@ -98,7 +99,8 @@ class FullDuplexAudio(la.LiveAudio):
         self._fam_rate = EARS_RATE
         self._volume_at = float("-inf")
         self._chimes_until = float("-inf")
-        self._gone = False
+        self._gone = self._deaf = False
+        self.frame_talking: bool | None = None  # somebody was talking in what read_frame() gave last (None: not known)
         self.ducks = 0
 
     # ------------------------------------------------------------ lifecycle
@@ -114,7 +116,7 @@ class FullDuplexAudio(la.LiveAudio):
     def _open_streams(self, sd: Any, retry_s: float | None = None) -> None:
         e, m = self.engine, self.memory
         e.settings = self._settings()
-        e.delay, e.drift, e.usual_level, e.names = m.delay, m.drift, m.usual_level, m.devices
+        e.delay, e.drift, e.usual_level, e.loud, e.names = m.delay, m.drift, m.usual_level, m.loud, m.devices
         e.on_piece, e.on_event = self._from_engine(self._piece), self._from_engine(self._event)
         e.volume, e.mic_gain = self._now_volume(), self._now_gain()
         self.frame_rate, self.heard_since = e.settings.send_rate, None
@@ -133,7 +135,7 @@ class FullDuplexAudio(la.LiveAudio):
                 time.sleep(la.OPEN_RETRY_STEP_S)
         if self._muted:
             e.mute()
-        self._gone = False
+        self._gone = self._deaf = False
         self._opened_at = self._now()
         self.mic_at = self.speaker_at = None
         self.echo_cancelled = True
@@ -187,7 +189,8 @@ class FullDuplexAudio(la.LiveAudio):
                  counts.get("busy_s", 0.0), round(counts.get("delay", -1) / EARS_RATE * 1000)
                  if counts.get("delay", -1) >= 0 else "?", counts.get("drift_ppm", 0.0), counts.get("ducks", 0),
                  counts.get("holds", 0))
-        self.memory = EarsMemory(e.delay, e.drift, counts.get("usual_level") or self.memory.usual_level, e.names)
+        self.memory = EarsMemory(e.delay, e.drift, counts.get("usual_level") or self.memory.usual_level,
+                                 counts.get("loud") or self.memory.loud, e.names)
         if self._remember is not None:
             try:
                 self._remember(self.memory)
@@ -264,6 +267,7 @@ class FullDuplexAudio(la.LiveAudio):
             if run is not None and run.number == info.get("number"):  # (the voice stopped before the answer came)
                 self._carry_on(str(info.get("why") or "voice recognition"))
         elif what == "deaf":
+            self._deaf = True
             log.warning("live voice: LittleBot's ears stopped working; one at a time from here on")
         elif what == "gone":
             self._gone = True  # stalled() says so, and the call opens the sound again
@@ -361,6 +365,11 @@ class FullDuplexAudio(la.LiveAudio):
     def _mark_cut(self, why: str, first_sound: float | None = None) -> None:
         pass  # (how soon it was quiet: the ears stop it themselves, within DOWN_S)
 
+    @property
+    def without_own_voice(self) -> bool:
+        """Nothing of LittleBot's own voice is handed over: whatever speech-to-text hears, somebody said it."""
+        return self.half_duplex and not self.listen_through and not self._deaf
+
     def understood(self) -> None:
         self.engine.understood()  # they talk about this loud when they mean LittleBot
 
@@ -384,12 +393,17 @@ class FullDuplexAudio(la.LiveAudio):
         p = self._pieces.popleft()
         self.frames_in += 1  # counted here, where the call takes them: live.py sees by it that nothing is sent any more
         self.frames_gated += not p.sent
+        long = len(p.send) > self.frame_rate * la.FRAME_S  # what somebody said until the voice stopped, in one go
+        self.frame_talking = None if self._deaf else p.talking or long
         return p.send
 
     def flush_input(self, keep_s: float = 0.0) -> None:
         """Forget what wasn't read yet, but not what was heard in the last ``keep_s`` seconds."""
-        since = self._now() - keep_s
-        while self._pieces and (keep_s <= 0 or self._pieces[0].at + HOP / EARS_RATE <= since):
+        self.hear_from(self._now() - keep_s if keep_s > 0 else float("inf"))
+
+    def hear_from(self, at: float) -> None:
+        """Forget what wasn't read yet and was heard before ``at`` (time.monotonic())."""
+        while self._pieces and self._pieces[0].at + HOP / EARS_RATE <= at:
             self._pieces.popleft()
         self.lost_s = 0.0
 

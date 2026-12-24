@@ -6,7 +6,8 @@ only, like GPT-Live's captions).
 
 from __future__ import annotations
 
-SESSION = "assistant.session"  # {active: bool, reason} a voice session started / ended
+# {active: bool, reason} a voice session started / ended; at the end also {connected, heard_user}, like live.call_ended
+SESSION = "assistant.session"
 PHASE = "assistant.phase"  # {phase: "listening" | "hearing" | "thinking" | "speaking" | "idle"}
 HEARD = "assistant.heard"  # {words: int, ms: int} the person finished a turn (ms: how long they spoke)
 SENTENCE = "assistant.sentence"  # {index, chars, expression: str | None, last: bool} a sentence starts playing

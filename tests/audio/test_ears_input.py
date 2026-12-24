@@ -13,7 +13,7 @@ import pytest
 from littlebot.audio import devices as dev
 from littlebot.audio.devices import SoundDeviceInput, SoundDeviceOutput
 from littlebot.audio.duplex import Piece
-from littlebot.audio.ears_input import AGAIN_S, GRACE_S, EarsInput
+from littlebot.audio.ears_input import AGAIN_S, GRACE_S, EarsInput, turned_up
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.audio.service import EARS_MEMORY, AudioService
 from littlebot.audio.stt import MockSTT
@@ -29,6 +29,7 @@ class Sound:
         self.error: Exception | None = None
         self.user: Any = None
         self.closed = self.quits = 0
+        self.gains: list[float] = []
         self.info = {"mic": "ReSpeaker Lite", "speaker": "UACDemoV1.0"}
         self.listened: dict[str, Any] = {}
 
@@ -47,11 +48,14 @@ class Sound:
     def quit(self) -> None:
         self.quits += 1
 
+    def turn_up(self, mic_gain: float) -> None:
+        self.gains.append(mic_gain)
+
     def hear(self, n: int = 1, *, playing: bool = False, talking: bool = False, level: int = 3277,
-             words: np.ndarray | None = None) -> None:
+             words: np.ndarray | None = None, at: float = 0.0) -> None:
         for _ in range(n):
             room = np.full(320, level, dtype=np.int16)
-            self.piece(Piece(send=room, room=room, at=0.0, sent=False, voice_on=playing, talking=talking, level=0.1,
+            self.piece(Piece(send=room, room=room, at=at, sent=False, voice_on=playing, talking=talking, level=0.1,
                              words=words))
 
 
@@ -106,6 +110,35 @@ def test_the_words_the_ears_know_come_with_the_sound_they_were_heard_in(mic, sou
     assert [w is words for w in seen] == [False, False, True, False, False] and seen[0] is None and seen[-1] is None
 
 
+def test_every_piece_says_when_it_was_heard_and_whether_somebody_talked(mic, sound):
+    mic.open()
+    assert mic.heard_until is None and mic.talking is None
+    sound.hear(at=50.01, talking=True)  # (the middle of its 20 ms)
+    sound.hear(at=50.03)
+    mic.read(0.0)
+    assert mic.heard_until == pytest.approx(50.02) and mic.talking is True
+    mic.read(0.0)
+    assert mic.heard_until == pytest.approx(50.04) and mic.talking is False
+    assert mic.read(0.0) is None and mic.heard_until is None and mic.talking is None
+
+
+def test_the_microphone_level_is_set_before_the_ears_listen_and_not_again_behind_them(sound, clock, fake_sd):
+    level = {"now": 2.0}
+    mic = EarsInput(None, 16000, 1, sound=lambda: sound, now=clock, gain=lambda: level["now"])
+    mic.open()
+    assert sound.asked[0]["mic_gain"] == 2.0
+    sound.hear(2)
+    chunk = mic.read(0.0)
+    assert turned_up(mic, chunk, 2.0) is chunk and sound.gains == []
+    level["now"] = 3.0  # the slider on the dashboard
+    mic.read(0.0)
+    mic.read(0.0)
+    assert sound.gains == [3.0]
+    mic.close()
+    plain = turned_up(mic, np.array([0.1, 0.6], dtype=np.float32), 2.0)  # the ordinary microphone, as ever
+    assert plain == pytest.approx([0.2, 1.0])
+
+
 def test_it_knows_who_is_playing_and_who_is_talking(mic, sound, clock):
     mic.open()
     sound.hear(50)
@@ -144,11 +177,11 @@ def test_what_is_played_counts_as_taken_out_only_when_the_ears_hear_it(mic, soun
 
 
 def test_what_was_measured_is_kept_for_the_next_time(sound, clock, fake_sd):
-    kept: list[dict[str, Any]] = [{"delay": 700, "drift": 2e-6, "names": "a / b"}]
+    kept: list[dict[str, Any]] = [{"delay": 700, "drift": 2e-6, "loud": 0.7, "names": "a / b"}]
     mic = EarsInput(None, 16000, 1, sound=lambda: sound, now=clock, memory=lambda: kept[-1], remember=kept.append)
     mic.open()
     asked = sound.asked[0]
-    assert (asked["delay"], asked["drift"], asked["names"]) == (700, 2e-6, "a / b")
+    assert (asked["delay"], asked["drift"], asked["loud"], asked["names"]) == (700, 2e-6, 0.7, "a / b")
     mic.close()
     assert kept[-1] == {"delay": 900, "drift": 1e-5, "names": "ReSpeaker Lite / UACDemoV1.0"}
 

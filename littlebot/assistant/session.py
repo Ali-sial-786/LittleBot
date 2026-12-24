@@ -119,6 +119,7 @@ DANGLING_HOLD_S = 2.5
 DANGLING_WORDS = frozenset("and or but nor between versus vs than the a an my your his her their our um uh er because "
                            "if".split())  # (not "of", "to", "is", "on": "what's it made of", "turn it on" are done)
 CARRY_OVERLAP_S = 0.02  # the call keeps this much from before the wake word's carry ended (a few ms twice, not lost)
+EARS_RETRY_S = 1.0  # LittleBot's own ears that didn't open beside the wake word get so long once it has let go
 # What was said with the wake word goes to speech-to-text at once, which works through it at about real time: its
 # pauses (after "hey little bot,") are shortened to CARRY_PAUSE_S so the end of their turn isn't later for them
 # (on the robot's clips, 2026-10-31, 0.1 s instead of 0.25 s ended turns another 0.1-0.4 s sooner).
@@ -342,7 +343,22 @@ class VoiceSession:
         finally:
             await self._cleanup()
 
+    def _go_on_from_the_carry(self) -> None:
+        """The wake word's carry has what was said until it let go of the microphone; the call keeps what came after."""
+        until = getattr(self.carry, "heard_until", None)  # (known when LittleBot's own ears listened for it)
+        sealed = getattr(self.carry, "sealed_at", None)
+        hear_from = getattr(self.audio, "hear_from", None)
+        if hear_from is not None and sealed is not None:
+            hear_from(self.carry.until - CARRY_OVERLAP_S)
+            return
+        flush = getattr(self.audio, "flush_input", None)
+        if flush is not None:
+            since = until if until is not None else sealed
+            flush(keep_s=time.monotonic() - since + CARRY_OVERLAP_S if since is not None else 0.0)
+
     async def _open(self) -> None:
+        from littlebot.chatgpt.conversation_audio import open_audio  # noqa: PLC0415
+
         t0 = self._now()
         self._spawn(self._warm())  # the brain's and the voice's connections open while the microphone does
         audio_svc = self.ctx.audio
@@ -358,6 +374,9 @@ class VoiceSession:
                 try:
                     await asyncio.to_thread(self.audio.open, self._loop)
                     early = True
+                    self.svc.ears_failed = None
+                    if hasattr(self.audio, "hear_from"):  # LittleBot's own ears know when they heard what
+                        self.carry.taker_since = lambda: self.audio.heard_since
                     self.carry.taker_listens = True  # the wake word lets go at once, not at their next pause
                 except Exception as e:  # noqa: BLE001 - a device only one stream may open: the old order
                     log.info("assistant: the call audio didn't open beside the wake word (%s); opening it after",
@@ -365,18 +384,17 @@ class VoiceSession:
                     with contextlib.suppress(Exception):
                         self.audio.close()
                     self.audio = self.svc.audio_factory()
+                    if getattr(self.audio, "fallback", None) is not None:  # LittleBot's own ears: once more, and then
+                        self.audio.open_retry_s = min(self.audio.open_retry_s, EARS_RETRY_S)  # without them
             t_audio = self._now()
             if hasattr(audio_svc, "suspend"):
                 await audio_svc.suspend("assistant")
                 self._suspended = True
-                flush = getattr(self.audio, "flush_input", None)
-                if early and flush is not None:
-                    # the wake word's carry has what was said until it let go; the call keeps what came after
-                    sealed = getattr(self.carry, "sealed_at", None)
-                    flush(keep_s=time.monotonic() - sealed + CARRY_OVERLAP_S if sealed is not None else 0.0)
+                if early:
+                    self._go_on_from_the_carry()
             t_lent = self._now()
             if not early:
-                await asyncio.to_thread(self.audio.open, self._loop)
+                await open_audio(self, self._loop, self.svc, "assistant", self._ended.is_set)
                 t_audio = self._now()
             # The microphone is read from now on: what it hears while speech-to-text is still opening waits in
             # _to_stt (the call audio keeps only its last second) and goes after what was said with the wake word.
@@ -505,9 +523,10 @@ class VoiceSession:
         """The microphone, 16 kHz, into speech-to-text (the call audio's gate silences LittleBot's own voice)."""
         from littlebot.audio.dsp import StreamResampler  # noqa: PLC0415
 
-        res = StreamResampler(48000, STT_RATE)  # LiveAudio.read_frame: 20 ms at 48 kHz
+        res = StreamResampler(int(getattr(self.audio, "frame_rate", 48000)), STT_RATE)
         while not self._ended.is_set():
             frame = await self.audio.read_frame()
+            talking = getattr(self.audio, "frame_talking", None)  # LittleBot's own ears know; else it is guessed
             now = self._now()
             if self._frame_at is not None:
                 self._gap_s = max(self._gap_s, now - self._frame_at)  # (for the log: a microphone that stuttered)
@@ -517,13 +536,13 @@ class VoiceSession:
                 x = x / 32768.0
             y = res.process(x)
             level = float(np.sqrt(np.mean(np.square(y)))) if len(y) else 0.0
-            if level >= VOICE_RMS:
+            if level >= VOICE_RMS if talking is None else talking:
                 self._voice_at = self._now()  # their voice (or a noise) was last heard now: the turn ends after it
-            if level >= LOUD_RMS:
+            if level >= LOUD_RMS and talking is not False:
                 self._loud_at = self._now()  # surely someone talking (louder than the room's noise ever is)
             carry = self.carry
             if carry is not None and getattr(carry, "levels_wanted", False):
-                carry.heard(level, len(y) / STT_RATE)  # the wake word still decides on its earcon (EARLY_START)
+                carry.heard(level, len(y) / STT_RATE, talking)  # the wake word still decides on its earcon
             if len(y) and self._voices() is not None:
                 self._keep_heard(y)
             if len(y) and self.floor is not None:
@@ -757,24 +776,29 @@ class VoiceSession:
                 if text and not hold and _same_words(text, self._answer_text):
                     self._confirmed_at = self._now()
                     self._gate.set()  # the early answer was right: it is said now
-                    self._publish(ev.HEARD, {"words": len(text.split()), "ms": spoke_ms})
-                    self._publish(ev.CAPTION, {"who": "user", "text": text})
-                    self._identify_turn(spoke_ms, text)
+                    self._said_to_it(spoke_ms, text)
                     return
                 self._cut_answer()  # their words changed: answer the final ones
             if not text:
                 if not self._answering():
                     self._set_phase("listening")
                 return
-            self._publish(ev.HEARD, {"words": len(text.split()), "ms": spoke_ms})
-            self._publish(ev.CAPTION, {"who": "user", "text": text})
-            self._identify_turn(spoke_ms, text)
+            self._said_to_it(spoke_ms, text)
             self._start_answer(text, hold=hold)
             if family_check is not None:  # still being checked: the answer is on its way meanwhile
                 answer = self._answer
                 family_check.add_done_callback(lambda t: self._family_late(t, answer))
         elif event.kind == "error":
             await self._stt_failed(event.detail or "error")
+
+    def _said_to_it(self, spoke_ms: int, text: str) -> None:
+        """A turn of theirs that gets an answer."""
+        self._publish(ev.HEARD, {"words": len(text.split()), "ms": spoke_ms})
+        self._publish(ev.CAPTION, {"who": "user", "text": text})
+        understood = getattr(self.audio, "understood", None)
+        if understood is not None:  # its ears learn how loud people here talk to it
+            understood()
+        self._identify_turn(spoke_ms, text)
 
     def _answering(self) -> bool:
         return self._answer is not None and not self._answer.done()
@@ -840,9 +864,12 @@ class VoiceSession:
         Only for 3 words or more ("and tomorrow" may well be theirs); with ``short`` (words heard as it was cut off)
         also one or two, when all of them were said in the last SHORT_ECHO_S and none is in THEIR_WORDS ("stop",
         "yes", "next one" are always theirs). ``since``: when their turn began (a sentence over by ECHO_LAG_S before
-        then can't be what was heard)."""
+        then can't be what was heard). LittleBot's own ears take its voice out before: whoever repeats its words
+        then ("the one about the dragon") is a person."""
         words = _words(text)
         if not words or (len(words) < 3 and not short):
+            return False
+        if not short and getattr(self.audio, "without_own_voice", False):
             return False
         now = self._now()
         if len(words) < 3:
@@ -1941,9 +1968,6 @@ class VoiceSession:
         setup = getattr(self.audio, "setup_barge_in", None)
         if not callable(setup):
             return
-        if hasattr(self.audio, "burst_preroll"):
-            # what they said over the voice reaches speech-to-text at once, not at real time (it was 400 ms behind)
-            self.audio.burst_preroll = True
         hooks: dict[str, Any] = {"on_change": self._barge_in_changed,
                                  "identify": getattr(getattr(self.ctx, "voices", None), "identify", None)}
         if getattr(self.audio, "barge_in_on", False) and getattr(self.ctx.config.chatgpt, "live_stop_words", False):
@@ -1952,7 +1976,8 @@ class VoiceSession:
                 from littlebot.chatgpt.live_audio import RATE  # noqa: PLC0415
                 from littlebot.chatgpt.stop_words import StopWords  # noqa: PLC0415
 
-                hooks["stop_words"] = StopWords.from_model(wake_model_dir(self.ctx.config), rate=RATE)
+                hooks["stop_words"] = StopWords.from_model(wake_model_dir(self.ctx.config),
+                                                           rate=getattr(self.audio, "stop_words_rate", RATE))
             except Exception:  # noqa: BLE001 - stop words are optional
                 log.debug("assistant: no stop words", exc_info=True)
         hooks["voice_said"] = lambda: " ".join((self._voice.heard if self._voice is not None else [])[-2:])
@@ -2129,7 +2154,8 @@ class VoiceSession:
             self.svc.speak_later(text)
         self.end_reason = self.end_reason or ("failed" if self.error else "ended")
         self.phase = "ended"
-        self._publish(ev.SESSION, {"active": False, "reason": self.end_reason[:60]})
+        self._publish(ev.SESSION, {"active": False, "reason": self.end_reason[:60],
+                                   "connected": self.connect_ms is not None, "heard_user": self.heard_user})
         log.info("assistant: session ended (%s) after %.1f s, %d turn(s)", self.end_reason,
                  self._now() - self._started, self.turns)
         if self.turns == 0 and self._listening_at is not None:

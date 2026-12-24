@@ -890,7 +890,8 @@ async def test_with_the_earcon_off_the_wake_phrase_alone_plays_nothing(rig):
 
 async def test_without_echo_cancelling_the_earcon_is_decided_before_the_assistant_starts(rig, monkeypatch):
     r = await rig()
-    r.live = r.ctx.live = EarlyLive(r.ctx, r.mic)  # no echo cancelling: the microphone can't hear over the sound
+    r.live = r.ctx.live = EarlyLive(r.ctx, r.mic)
+    r.ctx.config.audio.ears = "off"  # and no echo cancelling: the microphone can't hear over the sound
     await _listening(r)
     _finish_early(r)
     r.rec.partial_text = "hey little bot"  # and quiet
@@ -937,6 +938,56 @@ def test_while_they_talk_the_microphone_is_handed_over_at_their_next_pause():
         t0 = time.monotonic()
         wake._carry_on(Talking(0.15), 16000, quiet)
         assert time.monotonic() - t0 < 0.05 and quiet.seconds == pytest.approx(0.1)
+    finally:
+        ctx.db.close()
+
+
+@pytest.mark.parametrize("knows", [True, False])
+def test_with_the_calls_microphone_open_it_lets_go_as_soon_as_it_has_what_was_heard_before(knows: bool):
+    from littlebot.audio.carry import LATE_SECONDS, SpeechCarry
+
+    class Behind:
+        """32 ms chunks that come ``late`` seconds after they were heard (LittleBot's own ears say when that was)."""
+
+        sample_rate = 16000
+        is_open = own_ears = True
+
+        def __init__(self, late: float) -> None:
+            self.late, self.next = late, time.monotonic() - late
+            self.heard_until: float | None = None
+
+        def read(self, timeout: float) -> np.ndarray:
+            self.next += 0.032
+            time.sleep(max(0.0, self.next + self.late - time.monotonic()))
+            if knows:
+                self.heard_until = self.next
+            return np.full(512, 0.2, dtype=np.float32)
+
+    ctx = make_test_context()
+    try:
+        wake = WakeWordService(ctx, recognizer_factory=lambda _rate: FakeRecognizer())
+        wake._audio_busy, wake._busy_reason = True, "lent"
+        began = time.monotonic() + 0.1  # it hears from now on, and that is known a little later still
+        late = 0.2 if knows else 0.03
+        carry = SpeechCarry(16000, quiet_level=0.01)
+        carry.taker_listens = True
+        carry.taker_since = lambda: began if time.monotonic() > began + 0.05 else None
+        inp = Behind(late)
+        wake._carry_on(inp, 16000, carry)
+        took = time.monotonic() - began
+        assert "at once" in carry.why and began <= inp.next < began + 0.1  # no hole, and not much twice
+        assert 0.05 <= took < max(late, LATE_SECONDS) + 0.1 and carry.until >= began
+
+        unknown = SpeechCarry(16000, quiet_level=0.01)  # a microphone that opened and then says nothing
+        unknown.taker_listens, unknown.taker_since = True, lambda: None
+        t0 = time.monotonic()
+        wake._carry_on(Behind(0.0), 16000, unknown)
+        assert wakeword.CATCH_UP_SECONDS <= time.monotonic() - t0 < wakeword.CATCH_UP_SECONDS + 0.15
+        before = SpeechCarry(16000, quiet_level=0.01)  # the way it was before the ears: nobody says since when
+        before.taker_listens = True
+        t0 = time.monotonic()
+        wake._carry_on(Behind(0.0), 16000, before)
+        assert time.monotonic() - t0 < 0.05
     finally:
         ctx.db.close()
 

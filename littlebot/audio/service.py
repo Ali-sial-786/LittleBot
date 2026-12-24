@@ -67,6 +67,7 @@ from littlebot.audio.devices import (
     InputBackend, MockOutput, NullInput, NullOutput, OutputBackend, PlaybackControl, SoundDeviceInput,
     SoundDeviceOutput,
 )
+from littlebot.audio.ears_input import turned_up
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.audio.sfx import SAMPLE_RATE as SFX_RATE
 from littlebot.audio.sfx import SoundBank, render_melody
@@ -377,6 +378,7 @@ class AudioService(Service):
 
         return EarsInput.instead_of(backend, sound=self.sound_process, speaker=self.cfg.speaker.device,
                                     usable=lambda: dev.plays_through_pipewire(self._out),
+                                    gain=lambda: self._input_gain,
                                     memory=lambda: self.ctx.settings.get(EARS_MEMORY),
                                     remember=lambda d: self.ctx.settings.set(EARS_MEMORY, d))
 
@@ -1315,8 +1317,7 @@ class AudioService(Service):
                 if self._mic_muted():
                     vad.reset()  # half-duplex: never treat our own voice / sounds as input
                     continue
-                if self._input_gain != 1.0:
-                    chunk = np.clip(chunk * self._input_gain, -1.0, 1.0)
+                chunk = turned_up(inp, chunk, self._input_gain)
                 self.mic_level = dsp.rms(chunk)
                 if vad.process(chunk) == VADState.DONE:
                     audio = vad.audio()
@@ -1505,7 +1506,7 @@ class AudioService(Service):
                     break
                 if chunk is None or not len(chunk):
                     continue
-                chunk = np.clip(chunk * self._input_gain, -1.0, 1.0)
+                chunk = turned_up(inp, chunk, self._input_gain)
                 pk = max(pk, dsp.peak(chunk))
                 sumsq += float(np.sum(chunk.astype(np.float64) ** 2))
                 got += len(chunk)
@@ -1591,7 +1592,7 @@ class AudioService(Service):
                     continue
                 if self._mic_muted():  # LittleBot's own sound is never part of someone's voice
                     continue
-                chunks.append(np.clip(np.asarray(chunk, dtype=np.float32) * self._input_gain, -1.0, 1.0))
+                chunks.append(turned_up(inp, np.asarray(chunk, dtype=np.float32), self._input_gain))
                 got += len(chunk)
         finally:
             with contextlib.suppress(Exception):

@@ -35,24 +35,27 @@ TALK_S = 4.0  # how far back talked() can look
 
 class EarsInput(SoundDeviceInput):
     """``sound()``: the DuplexProcess; ``speaker``: the setting ``audio.speaker.device``; ``usable()``: whether
-    LittleBot's own sound goes where the ears can hear it; ``memory()`` / ``remember(d)``: what was measured before
-    (delay, clocks) and where to keep what is measured now."""
+    LittleBot's own sound goes where the ears can hear it; ``gain()``: the setting ``audio.input_gain``, applied here
+    while the ears listen (:func:`turned_up`); ``memory()`` / ``remember(d)``: what was measured before (delay, clocks,
+    how loud people are) and where to keep what is measured now."""
 
     def __init__(self, device: int | str | None, sample_rate: int, channels: int, *, sound: Callable[[], Any],
-                 speaker: Any = None, usable: Callable[[], bool] = lambda: True,
+                 speaker: Any = None, usable: Callable[[], bool] = lambda: True, gain: Callable[[], float] = lambda: 1.0,
                  memory: Callable[[], Any] | None = None, remember: Callable[[dict[str, Any]], None] | None = None,
                  now: Callable[[], float] = time.monotonic, **kw: Any) -> None:
         super().__init__(device, sample_rate, channels, **kw)
-        self._get_sound, self._speaker, self._usable = sound, speaker, usable
+        self._get_sound, self._speaker, self._usable, self._gain = sound, speaker, usable, gain
+        self._told_gain = 1.0
         self._memory, self._remember, self._now = memory, remember, now
         self._sound: Any = None  # while the ears are listening (else the plain microphone, when open)
         self._again_at = float("-inf")
         self._noted = False
         self._ready = threading.Condition()
-        self._pieces: collections.deque[tuple[np.ndarray, np.ndarray | None, float]] = collections.deque(
-            maxlen=250)  # 5 s of (sound, words, heard until)
-        self.words: np.ndarray | None = None  # with what read() gave last: how likely each of ears.words.KINDS was said
-        self.heard_until: float | None = None  # ... and when the end of it was heard (None: not known)
+        self._pieces: collections.deque[Piece] = collections.deque(maxlen=250)  # 5 s
+        # About what read() gave last (None: the plain microphone, which doesn't know):
+        self.words: np.ndarray | None = None  # how likely each of ears.words.KINDS was just said
+        self.talking: bool | None = None  # somebody in the room was talking
+        self.heard_until: float | None = None  # when the end of it was heard
         self._talking: collections.deque[bool] = collections.deque(maxlen=round(TALK_S / PIECE_S))
         self._piece_at = self._played_at = float("-inf")
         self._gone = False
@@ -126,9 +129,11 @@ class EarsInput(SoundDeviceInput):
         with self._ready:
             self._pieces.clear()
             self._talking.clear()
+        self._told_gain = self._gain()
         try:
             found = sound.listen(self.device_spec, self._speaker, self, delay=known.get("delay"),
-                                 drift=float(known.get("drift") or 0.0), names=str(known.get("names") or ""),
+                                 drift=float(known.get("drift") or 0.0), loud=known.get("loud"),
+                                 names=str(known.get("names") or ""), mic_gain=self._told_gain,
                                  on_piece=self._piece, on_event=self._event)
         except Exception as e:  # noqa: BLE001 - the plain microphone still works
             self._again_at = self._now() + AGAIN_S
@@ -155,7 +160,7 @@ class EarsInput(SoundDeviceInput):
             if p.voice_on:
                 self._played_at = self._piece_at
             self._talking.append(p.talking)
-            self._pieces.append((p.room.astype(np.float32) / 32768.0, p.words, p.at + HOP / RATE))
+            self._pieces.append(p)
             self._ready.notify()
 
     def _event(self, what: str, info: dict[str, Any]) -> None:
@@ -171,15 +176,21 @@ class EarsInput(SoundDeviceInput):
 
     # ------------------------------------------------------------ like any microphone
     def read(self, timeout: float) -> np.ndarray | None:
-        self.words = self.heard_until = None
-        if self._sound is None:
+        self.words = self.talking = self.heard_until = None
+        sound = self._sound
+        if sound is None:
             return super().read(timeout)
+        gain = self._gain()
+        if gain != self._told_gain:  # moved on the dashboard
+            self._told_gain = gain
+            sound.turn_up(gain)
         with self._ready:
             if not self._pieces and not self._gone:
                 self._ready.wait(max(0.0, timeout))
             if self._pieces:
-                audio, self.words, self.heard_until = self._pieces.popleft()
-                return audio
+                p = self._pieces.popleft()
+                self.words, self.talking, self.heard_until = p.words, p.talking, p.at + HOP / RATE
+                return p.room.astype(np.float32) / 32768.0
         if self._gone:
             why = "the sound process ended"
         elif self._now() - self._piece_at > self.stall_seconds:
@@ -214,3 +225,11 @@ class EarsInput(SoundDeviceInput):
                 self._pieces.clear()
                 self._ready.notify_all()
         super().close(keep_status)
+
+
+def turned_up(mic: Any, sound: np.ndarray, gain: float) -> np.ndarray:
+    """``sound`` as ``mic.read()`` gave it, at the microphone level the parent chose (``audio.input_gain``). LittleBot's
+    own ears see to that themselves, before they listen."""
+    if gain == 1.0 or getattr(mic, "own_ears", False):
+        return sound
+    return np.clip(sound * gain, -1.0, 1.0)

@@ -9,7 +9,9 @@ import signal
 import socket
 import sys
 import time
+from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -17,7 +19,8 @@ import pytest
 
 from littlebot.audio import duplex_process
 from littlebot.audio.duplex import FRAME, RATE, DuplexSettings, Piece
-from littlebot.audio.duplex_process import DuplexProcess, Report, pack_report, unpack_report
+from littlebot.audio.duplex_process import DuplexProcess, Host, Report, pack_report, unpack_report
+from littlebot.audio.ears.loudness import Loudness
 from littlebot.audio.ears.talk_over import TalkOverSettings
 from littlebot.audio.errors import AudioDeviceError
 
@@ -48,12 +51,12 @@ def test_a_piece_survives_the_trip():
     rng = np.random.default_rng(1)
     piece = Piece(send=rng.integers(-32768, 32767, FRAME, dtype=np.int16),
                   room=rng.integers(-32768, 32767, 320, dtype=np.int16), at=123.456, sent=True, voice_on=False,
-                  talking=True, level=0.25)
+                  talking=True, level=0.25, turned=0.375)
     r = unpack_report(pack_report(Report(piece, 123.4, 123.5, level=0.125, voice_at=122.0, waiting=0.0625, playing=True,
                                          taken=48000, drops=300, mouths=[(123.6, 0.5, "ah"), (123.7, 1.0, "closed")])))
     assert np.array_equal(r.piece.send, piece.send) and np.array_equal(r.piece.room, piece.room)
     p = r.piece
-    assert (p.at, p.sent, p.voice_on, p.talking, p.level) == (123.456, True, False, True, 0.25)
+    assert (p.at, p.sent, p.voice_on, p.talking, p.level, p.turned) == (123.456, True, False, True, 0.25, 0.375)
     assert (r.mic_at, r.speaker_at, r.level, r.voice_at, r.waiting) == (123.4, 123.5, 0.125, 122.0, 0.0625)
     assert (r.playing, r.taken, r.drops) == (True, 48000, 300 % 256)
     assert r.mouths == [(123.6, 0.5, "ah"), (123.7, 1.0, "closed")]
@@ -346,3 +349,54 @@ def test_how_loud_people_talk_is_forgotten_with_other_devices(process):
     process.open(None, None)
     process.close()
     assert process.counts()["usual_level"] == pytest.approx(0.2)
+
+
+# ------------------------------------------------------------------ how loud people are at this microphone
+class Known:
+    """A pretend engine (duplex.Duplex or listening.Listening) that only remembers what it was told."""
+
+    made: list[Any] = []
+    mic_rate = out_rate = monitor_rate = 16000
+    latencies = (0.0, 0.0)
+
+    def __init__(self, *, loud: float | None = None, **kw: Any) -> None:
+        self.loudness = Loudness(loud)
+        self.mic_gain = 1.0
+        Known.made.append(self)
+
+    def open(self, *devices: Any) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def counts(self) -> dict[str, float]:
+        return {"delay": 900, "drift_ppm": 10.0, "loud": self.loudness.level or 0.0}
+
+
+def test_a_conversation_starts_with_what_the_wake_word_knows_of_the_microphone():
+    Known.made = []
+    find = {"name": "ReSpeaker Lite"}, {"name": "UACDemoV1.0"}
+    devices = SimpleNamespace(find=lambda mic, speaker: find, forget=lambda: None, monitor={"name": "monitor"})
+    host = Host(lambda data: None, devices, Known, Known)
+    names = "ReSpeaker Lite / UACDemoV1.0"
+    host._listen(None, None, delay=None, drift=0.0, loud=0.8, names=names, mic_gain=1.5)
+    listening = Known.made[-1]
+    assert listening.loudness.level == 0.8 and listening.mic_gain == 1.5
+    host.handle(b'J{"do": "turn_up", "mic_gain": 2.5}')
+    assert listening.mic_gain == 2.5
+    args = {"mic": None, "speaker": None, "settings": asdict(DuplexSettings(TalkOverSettings())), "delay": None,
+            "drift": 0.0, "usual_level": None, "volume": 1.0, "mic_gain": 1.0}
+    host._open(**args, loud=0.5, names="another microphone / UACDemoV1.0")  # measured with another one: worth nothing
+    assert Known.made[-1] is not listening and Known.made[-1].loudness.level == 0.8
+    host._open(**args, loud=0.5, names=names)
+    assert len(Known.made) == 2  # kept, with what it has learned since
+
+
+def test_how_loud_people_are_comes_back_from_the_process_for_the_next_time():
+    process = DuplexProcess(on_piece=lambda p: None, on_event=lambda what, info: None)
+    process._got(b'J{"what": "counts", "of": "listening", "counts": {"delay": 900, "drift_ppm": 10, "loud": 0.7}}')
+    assert process.listened["loud"] == 0.7 and process.loud is None
+    process._got(b'J{"what": "counts", "of": "call", "counts": {"delay": 800, "drift_ppm": 10, "loud": 0.6}}')
+    process._got(b'J{"what": "counts", "of": "call", "counts": {"delay": 800, "drift_ppm": 10, "loud": 0.0}}')
+    assert process.loud == 0.6  # nobody said anything in the last one
