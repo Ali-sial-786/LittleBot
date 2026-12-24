@@ -42,15 +42,14 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from littlebot.assistant import care, intents, people
 from littlebot.assistant import events as ev
-from littlebot.assistant import intents
-from littlebot.assistant import people
 from littlebot.assistant.agent import QUIET_TOOLS, card_clearer
 from littlebot.assistant.floor import Floor
 from littlebot.assistant.floor import profile as voice_profile
 from littlebot.assistant.meeting import TOOL as REMEMBER_PERSON
-from littlebot.assistant.meeting import Meeting, Strangers
-from littlebot.assistant.one_to_one import OneToOne, wake_phrase
+from littlebot.assistant.meeting import KNOWN, Meeting, Strangers
+from littlebot.assistant.one_to_one import NOT_US, OneToOne, wake_phrase
 from littlebot.assistant.stt.endpoint import pause_needed_ms
 from littlebot.assistant.sentences import Sentence
 from littlebot.assistant.speech import STT_RATE, STTEvent
@@ -77,7 +76,6 @@ IDENTIFY_TIMEOUT_S = 3.0
 IDENTIFY_WAIT_S = 2.5  # something meant for one person waits this long for the voice check of the turn just heard
 ASK_WAIT_S = 0.5  # "What's your name?" so long after the answer was written (it is still being said then)
 NOTICED_S = 1.0  # they talk: speech-to-text notices within this
-NOT_US = 0.7  # (assistant.listen_to: family) so likely nobody LittleBot knows: it gets no answer
 FAMILY_TURN_WAIT_S = 0.25  # an answer waits this long at most for "is this one of the family's voices?"
 CUE_ECHO_S = 0.6  # after the "listening" sound: its echo, and the speaker's own delay
 SPECULATION_MAX_S = 8.0  # an early answer whose turn is neither confirmed nor resumed by then is dropped
@@ -293,7 +291,7 @@ class VoiceSession:
         self.diary = people.Diary()
         self._met: dict[int, float] = {}  # person id -> when they were first recognised in this session
         # Who has the floor this round (floor.py): the first voice is the one answered
-        self._changed_hands = False  # somebody else has taken the conversation over: the brain is told once
+        self._hands = self._hands_told = 0  # so often somebody else has taken the conversation over, and the brain was told
         self.floor: Floor | None = Floor(level_db=float(getattr(self.cfg, "floor_level_db", 12.0))) \
             if getattr(self.cfg, "first_speaker", True) else None
         # Whose conversation it is (one_to_one.py): whoever started it; None: everybody's (assistant.listen_to)
@@ -303,9 +301,10 @@ class VoiceSession:
                                 on_partner=self._with_somebody_else)
         # Somebody new is asked for their name (meeting.py); None: never (assistant.ask_names)
         self.meeting: Meeting | None = None
-        if self.one is not None and getattr(self.cfg, "ask_names", True):
+        if str(getattr(self.cfg, "listen_to", "anyone")) == "starter" and getattr(self.cfg, "ask_names", True):
             self.meeting = Meeting(getattr(svc, "strangers", None) or Strangers(self._now),
-                                   robot_name=str(self.ctx.config.robot_name))
+                                   robot_name=str(self.ctx.config.robot_name), child=_child_name(self.ctx))
+        self._learned_first = ""  # somebody on the list has said who they are, and their voice is known from now on
         self._partial = ""  # the words so far in the turn being heard
         self._busy_end_at: float | None = None  # their turn was ended by the floor (others still talking) then
         # The microphone heard while speech-to-text can't take it yet (still opening, or opening again), 16 kHz
@@ -797,7 +796,7 @@ class VoiceSession:
                             self._set_phase("listening")
                         return
                     family_check = None  # theirs: nothing more to wait for
-            if self.one is not None and not await self.one.was_theirs() and text and not self._says_stop(text):
+            if self.one is not None and not await self.one.was_theirs(bool(text)) and text and not self._says_stop(text):
                 self._from_somebody_else(text)
                 return
             by_floor = self.one is None or not self.one.hears_one
@@ -854,11 +853,15 @@ class VoiceSession:
 
     def _voice_told(self, heard: Any) -> None:
         """Whose voice it is, as far as all that was heard of it can tell (``voices.service.Heard``)."""
-        tracker = self._tracker()
-        before = tracker.current()
-        who = tracker.voice(heard)
+        before = self._tracker().current()
+        self._log_who(before, self._tracker().voice(heard))
+
+    @staticmethod
+    def _log_who(before: Any, who: Any) -> None:
+        """Who is talking has changed: who that is (their number on Who's who, never their name)."""
         if who is not None and (before is None or before.person_id != who.person_id or before.sure != who.sure):
-            log.info("assistant: talking with %s%s (by %s)", "" if who.sure else "probably ", who.label, who.how)
+            log.info("assistant: talking with %sperson #%s of Who's who (by %s)", "" if who.sure else "probably ",
+                     who.person_id, who.how)
 
     def _with_somebody_else(self) -> None:
         """The conversation is somebody else's from now on: who that is is open again."""
@@ -868,7 +871,8 @@ class VoiceSession:
             self.floor.release("somebody else has the conversation now")
         if self.meeting is not None:
             self.meeting.begin()
-        self._changed_hands = True
+        self._learned_first = ""
+        self._hands += 1
         self._deadline = max(self._deadline, self._now() + self.cfg.first_words_seconds)
 
     def _from_somebody_else(self, text: str) -> None:
@@ -1057,7 +1061,7 @@ class VoiceSession:
         if intents.camera_asking(self.ctx):  # the answer to "whose phone?" sends a photo: never early
             return False
         meeting = self.meeting
-        if meeting is not None and meeting.waiting and (meeting.name_in(text) or meeting.declines(text)):
+        if meeting is not None and meeting.waiting and meeting.answer(text, people.rows(self.ctx)) is not None:
             return False  # "I'm Sam": LittleBot understands that by itself (_told_name)
         hub = getattr(self.ctx, "skills", None)
         games = hub.get("voice_games") if hub is not None and hasattr(hub, "get") else None
@@ -1142,6 +1146,7 @@ class VoiceSession:
         card_before = getattr(getattr(self.ctx, "screens", None), "current", None)
         voice = self._voice = self._new_voice(gate)
         done = self._answer_done = []
+        hands = self._hands
 
         def say(s: Sentence) -> None:
             if self._quiet_end:
@@ -1153,14 +1158,18 @@ class VoiceSession:
                 await gate.wait()
                 self.turns += 1
                 self.heard_user = True
+                self._hands_told = hands
                 t_heard[0] = self._confirmed_at or self._now()
 
         t_heard = [t0]
         waiter = self._spawn(opened()) if gate is not None else None
         said_by, words = "brain", ""
         result: Any = None
-        asked_before = self.meeting is not None and self.meeting.waiting  # (this turn answers "What's your name?")
-        question = ""
+        if self.meeting is not None and care.worrying(text):
+            self.meeting.not_now()
+        # (this turn answers "What's your name?")
+        asked_before = self.meeting.questions if self.meeting is not None and self.meeting.waiting else 0
+        after, asks = "", False
         try:
             # an early answer never takes a local path: those act at once (a game starts, an alarm snoozes)
             local = await self._local_answer(text, box) if gate is None else None
@@ -1178,8 +1187,8 @@ class VoiceSession:
                                                       extra=[*self.who_notes(), *self._turn_notes(gate),
                                                              self.svc.history.done_note(),
                                                              self.svc.history.cut_note(), self._jokes_note(text)],
-                                                      extra_tools=self._session_tools(gate), done=done,
-                                                      first_words=True)
+                                                      extra_tools=self._session_tools(gate), done=done, first_words=True,
+                                                      own_name=self.meeting is not None and bool(self.meeting.note()))
                 if result.error and not result.sentences:
                     for s in _sentences(SORRY.get(result.error, SORRY_DEFAULT)):
                         say(s)
@@ -1190,21 +1199,22 @@ class VoiceSession:
                 await waiter  # an early answer waits here until their turn really ended
             if self._card_missing(result, box, card_before):
                 self._spawn(self._card_after(text, result.text, box, card_before))
-            if asked_before and self.meeting is not None and result is not None:
-                self.meeting.waiting = False  # whatever they said to it: once is enough
-            question = await self._ask_a_stranger(said_by, words if result is None else result.text, box)
-            for s in _sentences(question):
+            if asked_before and self.meeting is not None and said_by != "meeting" and \
+                    self.meeting.questions == asked_before:  # (not when it has asked "are you the Ali I know?" since)
+                self.meeting.went_on(words if result is None else result.text)
+            after, asks = await self._ask_a_stranger(said_by, words if result is None else result.text, box)
+            for s in _sentences(after):
                 say(s)
             voice.close()
             await voice.done()
-            if question and self.meeting is not None and self.one is not None:
+            if asks and self.meeting is not None and self.one is not None:
                 self.meeting.was_asked(self.one.partner.voice)
             if voice.first_audio_at is None and getattr(self.audio, "interrupted", False):
                 with contextlib.suppress(Exception):
                     self.audio.drop_voice()  # nothing was said after they cut in: the call audio listens normally
         except asyncio.CancelledError:
-            if question and voice.heard and voice.heard[-1] in question and self.meeting is not None:
-                self.meeting.was_asked(self.one.partner.voice)  # type: ignore[union-attr] - "Sam!", over the question
+            if asks and voice.heard and voice.heard[-1] in after and self.meeting is not None and self.one is not None:
+                self.meeting.was_asked(self.one.partner.voice)  # "Sam!", over the question
             voice.cancel()
             if waiter is not None:
                 waiter.cancel()
@@ -1359,47 +1369,61 @@ class VoiceSession:
         return None
 
     # ------------------------------------------------------------ somebody new (meeting.py)
-    async def _ask_a_stranger(self, said_by: str, answer: str, box: Any) -> str:
-        """The answer has been given: what somebody LittleBot has never heard before is asked now, or "". Whoever has said
-        their name by themselves ("Hi, I'm Tom") is only told that it will remember them."""
+    async def _ask_a_stranger(self, said_by: str, answer: str, box: Any) -> tuple[str, bool]:
+        """The answer has been given: what LittleBot says next to somebody it doesn't know, or "", and whether that is the
+        question for their name (or, after "Hi, I'm Tom", whether it may remember their voice)."""
         meeting, one = self.meeting, self.one
-        if meeting is None or one is None or self._voices() is None or meeting.person is not None:
-            return ""
+        if meeting is None or one is None or self._voices() is None or meeting.person is not None or meeting.waiting:
+            return "", False
         busy = self._end_after or self._quiet_end or self._music_after or getattr(box, "pending", None) or \
             self._unsaid or self._game_waiting() or said_by in ("alarm", "game", "screen_game", "stop", "meeting")
         if busy or not answer.strip() or answer.rstrip().endswith("?") or getattr(self.audio, "interrupted", False):
-            return ""
+            return "", False
+        if self._identifying is not None and not self._identifying.done():
+            await asyncio.wait({self._identifying}, timeout=ASK_WAIT_S)
+        learned, self._learned_first = self._learned_first, ""
+        if learned:
+            return KNOWN.format(name=learned), False  # "I'm Kim", by somebody on the list without a voice so far
         who = self.speaker
         if who is not None and who.sure:
-            return ""
+            return "", False
         heard = await one.whose(ASK_WAIT_S)
-        if meeting.told and meeting.is_new(heard, one.partner.voice):
-            return await self._meet(meeting.told)
+        name = meeting.to_meet(heard, one.partner.voice, people.rows(self.ctx))
+        if name:
+            return await self._meet(name), False
         question = meeting.question(heard, one.partner.voice, self.turns)
         if question:
             log.info("assistant: a voice it has never heard before (%.1f s of it): asking for their name",
                      one.partner.voice.seconds)
-        return question
+        return question, bool(question)
 
     async def _told_name(self, text: str) -> str | None:
         """LittleBot has asked for their name: what it says to a turn that answers just that; None: the brain answers."""
         meeting = self.meeting
         if meeting is None or self.one is None or not meeting.waiting:
             return None
-        if meeting.declines(text):
+        what, name = meeting.answer(text, people.rows(self.ctx)) or ("", "")
+        if what == "no":
             log.info("assistant: they'd rather not say their name: it won't ask again")
             return meeting.said_no(self.one.partner.voice)
-        name = meeting.name_in(text)
-        return await self._meet(name) if name else None
+        if what == "else":
+            return meeting.not_them()
+        return await self._meet(name, sure=True if what == "yes" else None) if what else None
 
-    async def _meet(self, name: str, *, role: str = "", child: bool = False) -> str:
+    async def _meet(self, name: str, *, role: str = "", child: bool = False, sure: bool | None = None) -> str:
         """The person talking is called ``name``: they go on Who's who, and their voice with it. -> what to say."""
         meeting, one = self.meeting, self.one
         assert meeting is not None and one is not None
         await one.whose(IDENTIFY_TIMEOUT_S)  # (with what they have just said)
-        said = meeting.meet(self._voices(), one.partner.voice, name, role=role, child=child, turn=self.turns)
+        before = meeting.person
+        said = meeting.meet(self._voices(), one.partner.voice, name, role=role, child=child, sure=sure, turn=self.turns)
         one.met()
         person = meeting.person
+        if before is not None and person != before:  # LittleBot had misheard the name
+            self._tracker().reset()
+            self.diary.put_right(before, person)
+            if person is not None and person["id"] == before["id"]:
+                people.renamed(self.ctx, str(before["name"]), str(person["name"]))
         if person is not None:
             self._tracker().said(int(person["id"]), str(person["name"]), str(person.get("role") or ""))
         return said
@@ -1411,12 +1435,21 @@ class VoiceSession:
             return ("error: recognising voices is off (a grown-up can switch it on on the dashboard's Privacy page), so "
                     "you know their name in this conversation only")
         if args.get("declined"):
-            meeting.said_no(one.partner.voice)
-            return "ok: nothing is remembered, and you won't ask again"
+            who = self.speaker
+            if meeting.person is None and who is not None and who.sure:
+                return (f"error: {who.name} has been on your list since an earlier conversation. Only a grown-up can take them "
+                        "off it: Who's who, on the dashboard's Profile page. Say so in one short sentence")
+            if meeting.person is not None:
+                self._tracker().reset()
+                self.diary.put_right(meeting.person, None)
+            meeting.said_no(one.partner.voice, self._voices())
+            return "ok: nothing about them is remembered, and you won't ask again"
         name = " ".join(str(args.get("name") or "").split())
         if not name:
             return "error: no name"
-        said = await self._meet(name, role=str(args.get("role") or ""), child=bool(args.get("child")))
+        sure = args.get("sure")
+        said = await self._meet(name, role=str(args.get("role") or ""), child=bool(args.get("child")),
+                                sure=sure if isinstance(sure, bool) else None)
         return f'ok. Say it like this, in your own words: "{said}"'
 
     # ------------------------------------------------------------ who is talking, who is in view
@@ -1488,14 +1521,15 @@ class VoiceSession:
         if voices is None or not self._heard_audio:
             self._said_who(text)  # no voice to check it against: "I'm Sam" still says who is talking
             return
-        self._claim = _claim(self.ctx, voices, text) if text else None
+        claim = _claim(self.ctx, voices, text) if text else None
+        meeting = self.meeting
+        if meeting is not None and text and not self._game_waiting():  # ("It's Paris!" is an answer to the quiz)
+            meeting.heard(text, claim)
+        if meeting is not None and meeting.waiting:
+            claim = None  # (_told_name or the brain keeps it; if that forgets, _ask_a_stranger does)
+        self._claim = claim
         if self.one is not None and self.one.partner.known:
-            claim, self._claim = self._claim, None
-            if self.meeting is not None and claim is not None:
-                if claim.person is None and not self.meeting.waiting:
-                    self.meeting.told = claim.name  # "Hi, I'm Tom": nobody has to ask (_ask_a_stranger)
-                elif self.meeting.waiting:
-                    claim = None  # (_told_name keeps it)
+            self._claim = None
             self._identifying = self._spawn(self._whose_turn(text, claim))
             return
         audio = np.concatenate(list(self._heard_audio))
@@ -1521,9 +1555,7 @@ class VoiceSession:
                 and getattr(heard, "voiceprint", None) is not None:
             self.floor.set_voiceprint(heard.voiceprint)  # (the wake phrase's, or the floor holder's turn)
         before = self._tracker().current()
-        who = self._tracker().voice(heard)
-        if who is not None and (before is None or before.person_id != who.person_id or before.sure != who.sure):
-            log.info("assistant: talking with %s%s (by %s)", "" if who.sure else "probably ", who.label, who.how)
+        self._log_who(before, self._tracker().voice(heard))
         if learn:
             self._learn_voice(claim, heard)
 
@@ -1544,12 +1576,18 @@ class VoiceSession:
             return
         try:
             if claim is not None and claim.person is not None:
-                res = voices.keep_claimed(int(claim.person["id"]), heard)
+                res = voices.keep_claimed(int(claim.person["id"]), heard,
+                                          themselves=claim.themselves or self.meeting is None)
                 log.info("assistant: they said who they are; voiceprint %s (%s)",
                          "kept" if res.get("ok") else "not kept", res.get("reason"))
+                p = claim.person
                 if res.get("ok") or res.get("reason") in ("too_short", "nobody"):
-                    p = claim.person
                     self._tracker().said(int(p["id"]), str(p["name"]), str(p.get("role") or ""))
+                # What it says after its answer (_ask_a_stranger): their voice is known now, or "are you the Ali I know?"
+                if res.get("ok") and res.get("first"):
+                    self._learned_first = str(p["name"])
+                elif res.get("reason") == "different_voice" and claim.themselves and self.meeting is not None:
+                    self.meeting.another_voice(str(p["name"]))
             else:
                 voices.improve(heard)  # very sure: its voiceprint sharpens theirs (rate-limited by the service)
         except Exception:  # noqa: BLE001 - learning is a bonus
@@ -1562,14 +1600,14 @@ class VoiceSession:
         try:
             from littlebot.voices.naming import claimed  # noqa: PLC0415
 
-            claim = claimed(text, people.rows(self.ctx), robot_name=self.ctx.config.robot_name)
+            claim = claimed(text, people.rows(self.ctx), robot_name=self.ctx.config.robot_name, child=_child_name(self.ctx))
         except Exception:  # noqa: BLE001
             return
         if claim is not None and claim.person is not None:
             p = claim.person
             who = self._tracker().said(int(p["id"]), str(p["name"]), str(p.get("role") or ""), how="what they said")
             if who is not None:
-                log.info("assistant: they said who they are; talking with %s", who.label)
+                log.info("assistant: they said who they are: person #%s of Who's who", who.person_id)
 
     async def _talking_with(self, args: dict[str, Any]) -> str:
         """talking_with: the brain worked out who is talking from what was said ("Sam" to "who's this?")."""
@@ -1584,7 +1622,7 @@ class VoiceSession:
         who = self._tracker().said(int(p["id"]), str(p["name"]), str(p.get("role") or ""), how="what they said")
         if who is None:
             return "error: that is the little one, who doesn't talk yet"
-        log.info("assistant: told who is talking; talking with %s", who.label)
+        log.info("assistant: told who is talking: person #%s of Who's who", who.person_id)
         return f"ok: talking with {who.label}"
 
     def _watch_faces(self) -> None:
@@ -1625,7 +1663,8 @@ class VoiceSession:
             notes = [people.roster_note(self.ctx)]
             if who is not None and who.sure:
                 first = self._met.setdefault(int(who.person_id), self._now())
-                notes += people.talking_notes(self.ctx, who, fresh=self._now() - first < MET_FRESH_S)
+                notes += people.talking_notes(self.ctx, who, fresh=self._now() - first < MET_FRESH_S,
+                                              child_voice=self._child_voice())
             elif self._child_voice():
                 notes += people.child_voice_notes(self.ctx)
             return [n for n in notes if n]
@@ -1641,7 +1680,7 @@ class VoiceSession:
     def _talking_to_child(self) -> bool:
         who = self.speaker
         if who is not None and who.sure:
-            return bool((people.person(self.ctx, int(who.person_id)) or {}).get("child"))
+            return people.talks_as_a_child(self.ctx, who, self._child_voice())
         return self._child_voice()
 
     def _turn_notes(self, gate: asyncio.Event | None) -> list[str]:
@@ -1651,10 +1690,11 @@ class VoiceSession:
         notes = []
         if self.meeting is not None and self.meeting.note():
             notes.append(self.meeting.note())
-        if self._changed_hands:
+        if self._hands != self._hands_told:
             notes.append("somebody else has taken over the conversation: from now on you are talking with another person "
                          "than before (if your notes don't say who, you don't know them)")
-            self._changed_hands = gate is not None  # (an early answer may still be thrown away)
+            if gate is None:  # (an early answer may still be thrown away: _respond)
+                self._hands_told = self._hands
         cut_in = self._cut_in_at is not None and self._now() - self._cut_in_at < CUT_IN_NOTE_S
         if self.one is not None and not first and not cut_in and self.one.in_doubt():
             notes.append("there are several people in the room, and this didn't quite sound like the one you are talking "
@@ -1807,9 +1847,9 @@ class VoiceSession:
         tracker = self._tracker()
         tracker.faces(people)
         found = by_face(people, who, tracker._is_child)  # noqa: SLF001 - the tracker's own child test
-        log.info("assistant: %s", f"by a look with the camera, talking with {found.label} (by {found.how})"
-                 if found is not None else f"a look with the camera didn't settle who is talking ({len(people)} "
-                                           "known face(s) in view)")
+        log.info("assistant: %s", f"by a look with the camera, talking with person #{found.person_id} of Who's who (by "
+                                  f"{found.how})" if found is not None else
+                 f"a look with the camera didn't settle who is talking ({len(people)} known face(s) in view)")
         return found
 
     def _alarm_answer(self, text: str) -> str | None:
@@ -2563,7 +2603,7 @@ def _claim(ctx: Any, voices: Any, text: str) -> Any:
     try:
         from littlebot.voices.naming import claimed  # noqa: PLC0415
 
-        return claimed(text, voices.store.people.people(), robot_name=ctx.config.robot_name)
+        return claimed(text, voices.store.people.people(), robot_name=ctx.config.robot_name, child=_child_name(ctx))
     except Exception:  # noqa: BLE001
         return None
 

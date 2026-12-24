@@ -27,6 +27,7 @@ class Scripted:
         self.delay = delay
         self.questions: list[str] = []
         self.asked: list[str] = []  # the whole last message (with its context note)
+        self.results: list[Any] = []  # what its tools said
 
     async def reply(self, messages: list[dict[str, str]], *, system: str, max_tokens: int, timeout: float,
                     tools: Any = None, run_tool: Any = None, max_tool_rounds: int = 6, effort: Any = None,
@@ -38,7 +39,7 @@ class Scripted:
             await asyncio.sleep(self.delay)
         for step in script:
             if isinstance(step, tuple):
-                await run_tool(step[0], step[1])
+                self.results.append(await run_tool(step[0], step[1]))
             elif on_delta is not None:
                 on_delta(step)
         return ProviderReply(text="".join(s for s in script if isinstance(s, str)))
@@ -451,7 +452,7 @@ def test_the_brain_hears_which_words_may_be_misheard() -> None:
     from littlebot.assistant import session as S
 
     me = SimpleNamespace(turns=3, _cut_in_at=None, _now=lambda: 0.0, _unsure=("eighty",), meeting=None,
-                         _changed_hands=False, one=None)
+                         _hands=0, _hands_told=0, one=None)
     notes = S.VoiceSession._turn_notes(me, None)  # type: ignore[arg-type]
     assert len(notes) == 1 and '"eighty"' in notes[0] and "most likely said" in notes[0]
     me._unsure = ()
@@ -1184,9 +1185,9 @@ async def test_saying_who_you_are_teaches_littlebot_your_voice() -> None:
         async def analyse(self, samples: Any, rate: int, **kw: Any) -> Heard:
             return Heard("nobody", 2.2, one_voice=True)
 
-        def keep_claimed(self, person_id: int, heard: Heard) -> dict[str, Any]:
+        def keep_claimed(self, person_id: int, heard: Heard, *, themselves: bool = True) -> dict[str, Any]:
             self.claimed.append(person_id)
-            return {"ok": True, "reason": "claimed", "first": True}
+            return {"ok": themselves, "reason": "claimed", "first": True}
 
         def improve(self, heard: Heard) -> bool:
             return False

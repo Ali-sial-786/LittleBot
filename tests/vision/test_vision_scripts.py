@@ -146,20 +146,21 @@ def test_download_models_faces_fetches_both_face_models(dl, tmp_path, monkeypatc
     assert Path(faces.SFACE_MODEL).name == fetched[1] == Path(ctx.config.vision.sface_model).name
 
 
-def test_download_models_voices_fetches_the_speaker_model(dl, tmp_path, monkeypatch, ctx, capsys):
+def test_download_models_voices_fetches_both_speaker_models(dl, tmp_path, monkeypatch, ctx, capsys):
     fetched: list[str] = []
     monkeypatch.setattr(dl, "download", lambda m, dest, **kw: fetched.append(m.filename) or True)
     assert dl.main(["voices", "--dest", str(tmp_path)]) == 0
-    assert fetched == ["wespeaker_en_voxceleb_CAM++.onnx"]
+    assert fetched == ["wespeaker_en_voxceleb_CAM++.onnx", "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"]
     assert "pip install -e '.[voices]'" in capsys.readouterr().out
     m = dl.MODELS["speaker"]
     assert m.size == 29_281_675 and len(m.sha256) == 64 and "WeSpeaker" in m.license
     assert dl.MODELS["speaker_best"].size == 114_336_566  # the most accurate one, on request
     assert dl.MODELS["speaker_small"].size == 26_485_263  # the one before it, still listed
-    from littlebot.voices.service import MODEL, VoiceRecognition
+    from littlebot.voices.service import MODEL, SECOND_MODEL, VoiceRecognition
 
     assert VoiceRecognition(ctx).model_path().name == Path(MODEL).name == fetched[0]  # where voices look for it
     assert Path(ctx.config.voices.model).name == fetched[0]
+    assert Path(ctx.config.voices.second_model).name == Path(SECOND_MODEL).name == fetched[1]
 
 
 def test_synthetic_fixture_helpers_are_deterministic():

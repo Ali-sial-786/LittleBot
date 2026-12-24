@@ -59,7 +59,7 @@ class Call:
         return self.events[-1] if len(self.events) > before else None
 
     def speaker_notes(self) -> list[str]:
-        return [n for n in self.notes if n.startswith("By voice, the grown-up talking now")]
+        return [n for n in self.notes if n.startswith("By voice, the person talking now")]
 
 
 @pytest.fixture
@@ -90,7 +90,7 @@ async def test_who_woke_it_goes_into_the_instructions(voices, family):
     call.cv.start_from_wake(carry)
     await asyncio.wait_for(call.cv.checked.wait(), 2)
     intro = call.cv.intro()
-    assert C.VOICES_INTRO in intro and "The grown-up who woke you sounds like Ali (dad), by voice." in intro
+    assert C.VOICES_INTRO in intro and "The person who woke you sounds like Ali (dad), by voice." in intro
     assert call.events == [{"person_id": family.ali, "name": "Ali", "role": "dad", "is_child": False, "score": 1.0,
                             "speech_s": pytest.approx(2.0, abs=0.1), "source": "wake"}]
     assert len(carry.voice_audio()) == 0  # the wake word's copy is gone once looked at
@@ -124,7 +124,7 @@ async def test_who_woke_it_known_too_late_for_the_instructions_is_one_quiet_note
     assert call.cv.intro() == C.VOICES_INTRO  # connecting didn't wait long enough
     call.cv.start_from_wake(wake_carry(1))
     await call.settle()
-    assert call.speaker_notes() == ["By voice, the grown-up talking now is Sara (mum). Don't announce this; "
+    assert call.speaker_notes() == ["By voice, the person talking now is Sara (mum). Don't announce this; "
                                     "just know it."]
 
 
@@ -145,14 +145,14 @@ async def test_each_turn_is_published_and_the_voice_is_told_once_per_new_speaker
     ev = await call.turn(say(0, 2.0))
     assert ev == {"person_id": family.ali, "name": "Ali", "role": "dad", "is_child": False, "score": 1.0,
                   "speech_s": pytest.approx(2.0, abs=0.1), "source": "turn"}
-    assert call.speaker_notes() == ["By voice, the grown-up talking now is Ali (dad). Don't announce this; just "
+    assert call.speaker_notes() == ["By voice, the person talking now is Ali (dad). Don't announce this; just "
                                     "know it."]
     await call.turn(say(0, 1.5))
     await call.turn(say(0, 3.0))
     assert len(call.events) == 3 and len(call.speaker_notes()) == 1  # every turn published, told once
     await call.turn(say(1, 2.0))
     assert call.events[-1]["name"] == "Sara" and call.speaker_notes()[-1].startswith(
-        "By voice, the grown-up talking now is Sara (mum).")
+        "By voice, the person talking now is Sara (mum).")
     await call.turn(say(0, 2.0))  # Ali again: a change, so told again
     assert len(call.speaker_notes()) == 3 and "Ali (dad)" in call.speaker_notes()[-1]
 
@@ -291,7 +291,7 @@ async def test_the_childs_name_stays_on_the_robot(voices, vctx):
     await enrol(voices, gran, 3)
     call = Call(voices, hide="Amara")
     await call.turn(say(3, 2.0))
-    assert call.speaker_notes() == ["By voice, the grown-up talking now is Nadia (the little one's grandma). "
+    assert call.speaker_notes() == ["By voice, the person talking now is Nadia (the little one's grandma). "
                                     "Don't announce this; just know it."]
 
 

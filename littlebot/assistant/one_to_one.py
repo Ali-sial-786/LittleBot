@@ -9,7 +9,7 @@ their turn or talk over the voice. :class:`~littlebot.assistant.partner.Partner`
 * speech-to-text gets what they say and silence for everything else (:meth:`hear`), a moment later where it isn't clear
   at once who it is. A turn that turns out to be somebody else's all the same gets no answer (:meth:`was_theirs`);
 * nobody said "Hey LittleBot" (a button started it), or somebody was handed the conversation ("Sam wants to talk to
-  you"): everybody is heard, and whoever talks first has it from then on;
+  you"): everybody is heard, and whoever says something first has it from then on (the baby's babbling isn't words);
 * somebody else says "Hey LittleBot": now it is theirs (:meth:`named`);
 * a voice game is for everybody (:meth:`everybody`).
 
@@ -48,6 +48,7 @@ MOMENT_S = 6.0  # of their voice, kept for when the ears have to begin again
 TELL_EARS = 2.0  # odds from which on the ears are told that they are wrong about who is talking
 NAMED_AFTER_S = 0.25  # "Hey LittleBot" was over so long before the ears were sure of it
 EXPECT = 0.25  # ... and how likely it is that the next one is them, when that has changed by so much (odds)
+NOT_US = 0.7  # (assistant.listen_to: family) so likely nobody LittleBot knows: they get no answer
 
 
 class OneToOne:
@@ -74,7 +75,7 @@ class OneToOne:
     def _new_partner(self, others: Sequence[Any] = ()) -> None:
         voices = self._voices()
         self.partner = Partner(others, voices.saved() if voices is not None else None, voiceprints=voices is not None)
-        self.partner.on_learned = self._learned
+        self.partner.on_learned, self.partner.anybody = self._learned, not self.begun
 
     def met(self) -> None:
         """Somebody was put on Who's who, voice and all."""
@@ -105,6 +106,7 @@ class OneToOne:
         self.partner.company(company)
         x = np.zeros(0, dtype=np.float32) if moment is None else np.asarray(moment, dtype=np.float32).reshape(-1)
         self._moment = x if len(x) >= PHRASE_LEAST_S * RATE else None
+        self.partner.anybody = not self.begun
         if self._moment is not None and self._voices() is not None:
             self._check(self._know(self.partner, self._moment))
 
@@ -226,8 +228,8 @@ class OneToOne:
         """The conversation is with somebody else from here on (None: it will be seen with whom). -> who had it."""
         old = self.partner
         self._keep(old)
-        self._new_partner([*old.others, old.voice] if old.voice.seconds else old.others)
         self._moment = moment
+        self._new_partner([*old.others, old.voice] if old.voice.seconds else old.others)
         return old
 
     def _keep(self, partner: Partner) -> None:
@@ -281,8 +283,8 @@ class OneToOne:
         """A piece of the microphone was read: ``y`` (16 kHz float32) is what of it is meant for speech-to-text, ``talking``
         whether somebody talks there (None: how loud it is has to tell). -> what speech-to-text gets now (nothing as long as
         it isn't clear whose words they are, and then all of them at once), and whether they say something in it."""
-        if self._everybody or not self.hears_one and self._voices() is None:  # nothing to tell anybody apart by
-            return y, talking
+        if self._everybody or not getattr(self.audio, "follows", False) and self._voices() is None:
+            return y, talking  # (there is nothing to tell anybody apart by)
         piece = getattr(self.audio, "piece", None)
         if piece is None:  # the old call audio
             self._steps(np.concatenate([self._rest, y]), talking)
@@ -379,8 +381,15 @@ class OneToOne:
         """The turn that has just ended was nobody's (LittleBot's own voice, heard back)."""
         self.partner.turn_ended()
 
-    async def was_theirs(self, wait_s: float = WAIT_S) -> bool:
-        """A turn has just ended: True unless somebody else said it. Waits ``wait_s`` at most for the voiceprints."""
+    def turn_over(self, words: bool) -> None:
+        """A turn has just ended (``words``: with something said in it), and it is answered whoever said it (GPT-Live)."""
+        turn = self._turn = self.partner.turn_ended()
+        if words and not self.begun and not self._everybody:
+            self._check(self._adopt(turn))
+
+    async def was_theirs(self, words: bool = True, wait_s: float = WAIT_S) -> bool:
+        """A turn has just ended (``words``: with something said in it): True unless somebody else said it. Waits
+        ``wait_s`` at most for the voiceprints."""
         partner = self.partner
         turn = self._turn = partner.turn_ended()
         if self._everybody:
@@ -391,7 +400,8 @@ class OneToOne:
         if partner is not self.partner:
             return True  # ("Hey LittleBot" by somebody else came with it: what they say counts)
         if not self.begun:
-            await self._adopt(turn)
+            if words:
+                await self._adopt(turn)
             return True
         if was_theirs(turn):
             return True
@@ -404,16 +414,20 @@ class OneToOne:
                f"{self.turned_away} turn(s) of others got no answer, {p.voice.seconds:.0f} s of their voice known"
 
     async def _adopt(self, turn: list[Part]) -> None:
-        """Nobody said "Hey LittleBot": whoever said this turn has the conversation from now on."""
-        talk = sum(s.talk_s for s in turn)
-        sound = np.concatenate([s.sound() for s in turn]) if turn else np.zeros(0, dtype=np.float32)
-        if talk < ADOPT_S or len(sound) < ADOPT_S * RATE:
+        """Nobody said "Hey LittleBot": whoever said this turn has the conversation from now on. If several have, whoever
+        said most of it; and if that isn't clear, the next turn will tell."""
+        voices = [[p for p in turn if (p.odds >= 0) is first_one] for first_one in (True, False)]
+        less, talk = sorted(sum(p.talk_s for p in parts) for parts in voices)
+        parts = max(voices, key=lambda parts: sum(p.talk_s for p in parts))
+        sound = np.concatenate([p.sound() for p in parts]) if parts else np.zeros(0, dtype=np.float32)
+        if talk < ADOPT_S or talk < 2 * less or len(sound) < ADOPT_S * RATE:
             return
         voiceprint, seconds = await self._voiceprint(sound)
         if self.begun:
             return
         log.info("assistant: from now on it listens to the voice that has just talked")
         self._pass_on(sound[-int(MOMENT_S * RATE):])
+        self.partner.has_talked()
         if voiceprint is not None:
             self.partner.know(voiceprint, seconds)
         if self.following:

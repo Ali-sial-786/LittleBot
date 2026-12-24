@@ -163,10 +163,18 @@ class VoiceStore:
             self._version += 1
         return self.count(person_id)
 
-    def forget(self, person_id: int) -> int:
-        """Delete every voiceprint of ``person_id`` (any model); how many."""
+    def newest(self) -> int:
+        """The id of the voiceprint that was kept last (anybody's): what comes now has a higher one."""
+        row = self.db.query_one("SELECT COALESCE(MAX(id), 0) AS m FROM voice_samples")
+        return int(row["m"]) if row else 0
+
+    def forget(self, person_id: int, *, learned_after: int | None = None) -> int:
+        """Delete every voiceprint of ``person_id`` (any model), or only what was learned in a chat after the one with that id
+        (``newest``); how many."""
+        only = "" if learned_after is None else " AND source = ? AND id > ?"
         with self._lock:
-            cur = self.db.execute("DELETE FROM voice_samples WHERE person_id = ?", (int(person_id),))
+            cur = self.db.execute("DELETE FROM voice_samples WHERE person_id = ?" + only,
+                                  (int(person_id), *(() if learned_after is None else (LEARNED, int(learned_after)))))
             self._version += 1
         self.people._flush()  # noqa: SLF001 - the same database file: push overwritten pages out of the WAL
         return cur.rowcount

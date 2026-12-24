@@ -101,13 +101,11 @@ def person(ctx: Any, person_id: int) -> dict[str, Any] | None:
 
 
 def by_name(ctx: Any, name: Any) -> dict[str, Any] | None:
-    """The one person called ``name`` (any case; a first name is enough), or None (nobody, or two of them)."""
-    want = " ".join(str(name or "").split()).strip(" .!?,'\"").lower()
-    if not want:
-        return None
-    people = rows(ctx)
-    same = [p for p in people if str(p["name"]).lower() == want] or \
-        [p for p in people if str(p["name"]).lower().split()[0] == want.split()[0]]
+    """The one person called ``name`` (a first name, or "Dad", is enough: ``voices.naming.called``), or None (nobody, or two
+    of them)."""
+    from littlebot.voices.naming import called  # noqa: PLC0415
+
+    same = called(str(name or ""), rows(ctx))
     return same[0] if len(same) == 1 else None
 
 
@@ -180,9 +178,60 @@ def mark_talked(ctx: Any, person_id: int, at: float | None = None) -> None:
         ctx.db.kv_set(TALKED_KEY + str(int(person_id)), float(time.time() if at is None else at))
 
 
-def talking_notes(ctx: Any, who: Any, *, fresh: bool = False, now: Callable[[], float] = time.time) -> list[str]:
-    """For the brain, about the person talking (``assistant.who.Who``, sure): a child's way of talking, what it
-    remembers about them and, in a chat's first turns (``fresh``), when they last talked."""
+def _memories_of(ctx: Any, name: str) -> Any:
+    """The Memory skill (also while it is switched off), for what it holds about somebody who isn't on Who's who as ``name``
+    any more; None: there is none, or somebody else on the list has that name (then whose they are can't be told)."""
+    hub = getattr(ctx, "skills", None)
+    mem = hub.get("memory") if hub is not None and hasattr(hub, "get") else None
+    return None if any(str(p["name"]).lower() == name.lower() for p in _store(ctx).people()) else mem
+
+
+def renamed(ctx: Any, before: str, after: str) -> int:
+    """Somebody on Who's who is called ``after`` now, not ``before``: what is remembered about them goes with them. How many
+    memories."""
+    try:
+        mem = _memories_of(ctx, before)
+        return int(mem.renamed(before, after)) if mem is not None else 0
+    except Exception:  # noqa: BLE001
+        log.warning("people: the memories about somebody who was renamed couldn't be changed", exc_info=True)
+        return 0
+
+
+def forget(ctx: Any, person: dict[str, Any]) -> int:
+    """``person`` (a Who's who row) was taken off the list: what is remembered about them goes, too, and when they last
+    talked. How many memories."""
+    with contextlib.suppress(Exception):
+        ctx.db.kv_delete(TALKED_KEY + str(int(person["id"])))
+    try:
+        mem = _memories_of(ctx, str(person["name"]))
+        return int(mem.forget_about(str(person["name"]))) if mem is not None else 0
+    except Exception:  # noqa: BLE001 - the person is gone anyway
+        log.warning("people: the memories about somebody who was deleted couldn't be removed", exc_info=True)
+        return 0
+
+
+def may_ask_name(ctx: Any) -> bool:
+    """LittleBot may ask whoever is talking for their name: somebody new (meeting.py), or which of the children it knows this
+    is (``WHICH_CHILD``)."""
+    cfg = ctx.config.assistant
+    if getattr(cfg, "ask_names", False) and getattr(cfg, "listen_to", "") == "starter" and \
+            getattr(ctx.privacy, "voice_recognition_enabled", False):
+        return True
+    return any(p.get("child") for p in rows(ctx))
+
+
+def talks_as_a_child(ctx: Any, who: Any, child_voice: bool) -> bool:
+    """The person talking (``assistant.who.Who``, sure) is a child: a grown-up has said so on Who's who. Whoever LittleBot has
+    put there itself is judged by their voice (``child_voice``: it sounds like a child's) until a grown-up has looked."""
+    row = person(ctx, int(who.person_id)) or {}
+    return bool(row.get("child") or row.get("met") and child_voice)
+
+
+def talking_notes(ctx: Any, who: Any, *, fresh: bool = False, child_voice: bool = False,
+                  now: Callable[[], float] = time.time) -> list[str]:
+    """For the brain, about the person talking (``assistant.who.Who``, sure): a child's way of talking (``child_voice``: their
+    voice sounds like a child's), what it remembers about them and, in a chat's first turns (``fresh``), when they last
+    talked."""
     if who is None or not getattr(who, "sure", False):
         return []
     name = str(who.name)
@@ -190,6 +239,8 @@ def talking_notes(ctx: Any, who: Any, *, fresh: bool = False, now: Callable[[], 
     notes: list[str] = []
     if row.get("child"):
         notes.append(CHILD.format(name=name))
+    elif talks_as_a_child(ctx, who, child_voice):
+        notes.append(CHILD_VOICE)
     facts = remembered(ctx, name, now=now)
     if facts:
         notes.append(f"what you remember about {name}, to use naturally (never recite it): " + " | ".join(facts))
@@ -234,6 +285,16 @@ class Diary:
                 self.words += len(user.split())
         self.turns.append((name, user[:DIARY_CHARS], robot[:DIARY_CHARS]))
         del self.turns[:-DIARY_TURNS]
+
+    def put_right(self, before: dict[str, Any], person: dict[str, Any] | None) -> None:
+        """What was written down as said by ``before`` (a Who's who row) was said by ``person``, or by nobody it knows: a
+        name was misheard."""
+        old, new = str(before["name"]), str(person["name"]) if person is not None else SOMEONE
+        if self.sure.pop(int(before["id"]), None) is None:
+            return
+        if person is not None:
+            self.sure[int(person["id"])] = new
+        self.turns = [(new if who == old else who, user, robot) for who, user, robot in self.turns]
 
     def worth_reading(self) -> bool:
         return bool(self.sure) and self.words >= MIN_WORDS
@@ -332,10 +393,11 @@ async def keep(svc: Any, diary: Diary, *, now: Callable[[], float] = time.time) 
             continue
         if out.startswith("ok") and "already knew" not in out:
             kept += 1
-    # (who and how many only: the memories themselves are on the dashboard's Assistant page)
-    log.info("people: %d new memories kept after a chat with %s", kept, ", ".join(diary.sure.values()))
+    # (how many only: the memories themselves are on the dashboard's Assistant page)
+    log.info("people: %d new memories kept after a chat with %d person(s) on Who's who", kept, len(diary.sure))
     return kept
 
 
-__all__ = ["Diary", "ago", "by_name", "child_voice_notes", "enabled", "keep", "label", "last_talked",
-           "mark_talked", "parse", "person", "remembered", "roster_note", "rows", "talking_notes"]
+__all__ = ["Diary", "ago", "by_name", "child_voice_notes", "enabled", "forget", "keep", "label", "last_talked",
+           "mark_talked", "may_ask_name", "parse", "person", "remembered", "renamed", "roster_note", "rows",
+           "talking_notes", "talks_as_a_child"]

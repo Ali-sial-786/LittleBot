@@ -675,10 +675,11 @@ async def test_cloud_off_skips_the_cloud_providers(tmp_path):
         assert chain.name == "vosk"
 
 
-async def test_no_key_in_stt_logs_or_descriptions(caplog):
+async def test_no_key_in_stt_logs_or_descriptions(caplog, tmp_path):
     caplog.set_level(logging.DEBUG)
     conn = Connector(error=Rejected(401))
-    chain = build_stt(_ctx(assistant={"log_words": True}), ws_connect=conn, transport=NO_HTTP)
+    no_model = {"audio": {"stt": {"vosk_model_path": str(tmp_path / "none")}}, "wake": {"model_path": str(tmp_path / "none")}}
+    chain = build_stt(_ctx(assistant={"log_words": True}, **no_model), ws_connect=conn, transport=NO_HTTP)
     with pytest.raises(SpeechError):
         await chain.open(Events())  # both refused
     assert len(conn.calls) == 2

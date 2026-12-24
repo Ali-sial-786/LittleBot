@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -107,6 +108,21 @@ async def test_the_threshold_setting_is_used_and_kept_sensible(vctx):
     assert voices.threshold == 0.9
     vctx.config.voices.match_threshold = 0.0
     assert voices.threshold == 0.3
+
+
+def test_a_threshold_that_isnt_used_is_said_in_the_log(vctx, caplog):
+    engine = FakeSpeakerEngine(dim=512)
+    vctx.config.voices.match_threshold = 0.6
+    with caplog.at_level("INFO", "littlebot.voices"):
+        VoiceRecognition(vctx, engine=engine)
+        assert "match_threshold" not in caplog.text  # (another voice model: it goes by it)
+        engine.name = Path(S.MODEL).name
+        VoiceRecognition(vctx, engine=engine)
+        assert "voices.match_threshold is only for other voice models" in caplog.text and "voices.sure (0.90)" in caplog.text
+        caplog.clear()
+        vctx.config.voices.match_threshold = S.MATCH_THRESHOLD
+        VoiceRecognition(vctx, engine=engine)
+        assert "match_threshold" not in caplog.text
 
 
 async def test_identify_now_works_from_other_threads_at_once(voices):
@@ -209,6 +225,18 @@ async def test_learning_refuses_what_isnt_clearly_their_voice(voices, vctx):
     assert voices.store.counts()[ali]["learned"] == 0
 
 
+async def test_this_is_ali_counts_only_in_a_voice_that_is_rather_his(voices):
+    """Somebody else may be saying it: "LittleBot, this is Ali"."""
+    ali = add_person(voices, "Ali", "dad")
+    his = await voices.analyse(say(0, 3.0), 48000, one_voice=True)
+    assert voices.keep_claimed(ali, his, themselves=False)["reason"] == "unclear"  # no voice of his to compare it with
+    await enrol(voices, ali, 0)
+    hers = await voices.analyse(say(3, 3.0), 48000, one_voice=True)
+    assert not voices.keep_claimed(ali, hers, themselves=False)["ok"]
+    assert voices.store.counts()[ali]["learned"] == 0
+    assert voices.keep_claimed(ali, his, themselves=False)["ok"]
+
+
 async def test_learned_voiceprints_are_capped_and_never_push_out_the_recording(voices):
     ali = add_person(voices, "Ali", "dad")
     await enrol(voices, ali, 0)
@@ -257,6 +285,77 @@ async def test_a_name_that_is_taken_belongs_to_whoever_has_that_voice(voices):
     other, _ = await voices.voiceprint(say(1, 2.0), 48000)
     got = voices.meet("Tom", other, seconds)
     assert not got["ok"] and got["reason"] == "same_name" and len(voices.store.known()) == 1
+    assert got["person"]["id"] == tom
+    # LittleBot asks whether they are that Tom. They are (a cold, say): their voice is kept, too. Or they aren't:
+    assert voices.meet("Tom", other, seconds, not_them=[tom])["reason"] == "taken"
+    another = voices.meet("Tom Miller", other, seconds, not_them=[tom])
+    assert another["ok"] and another["new"] and another["person"]["name"] == "Tom Miller"
+    it_is = voices.meet("Tom", other, seconds, them=tom)
+    assert it_is["ok"] and not it_is["new"] and not it_is["first"] and it_is["person"]["id"] == tom
+
+
+async def test_somebody_on_the_list_isnt_put_there_twice_under_another_name(voices):
+    """"I'm Dad", "I'm Sara" (Sara Khan), "Sarah": all of them are on the list already."""
+    ali, sara = add_person(voices, "Ali", "dad"), add_person(voices, "Sara Khan", "Amara's mum")
+    v, seconds = await voices.voiceprint(say(0, 2.0), 48000)
+    got = voices.meet("Dad", v, seconds)
+    assert got["ok"] and not got["new"] and got["first"] and got["person"]["id"] == ali
+    w, seconds = await voices.voiceprint(say(1, 2.0), 48000)
+    assert voices.meet("Sarah", w, seconds)["person"]["id"] == sara
+    assert voices.meet("Mummy", v, seconds)["reason"] == "same_name"  # (that is Ali's voice)
+    add_person(voices, "Sara Miller", "a friend")
+    x, seconds = await voices.voiceprint(say(2, 2.0), 48000)
+    voices.forget(sara)
+    assert voices.meet("Sara", x, seconds)["reason"] == "several"  # which one?
+    assert voices.meet("Sara Khan", x, seconds)["person"]["id"] == sara
+    assert len(voices.store.people.people()) == 3
+
+
+async def test_a_misheard_name_leaves_nothing_behind(voices):
+    ali = add_person(voices, "Ali", "dad")
+    v, seconds = await voices.voiceprint(say(2, 2.0), 48000)
+    wrong = voices.meet("Ali", v, seconds)  # "I'm Ollie", as speech-to-text wrote it down
+    assert wrong["ok"] and wrong["person"]["id"] == ali and voices.store.count(ali) == 1
+    right = voices.meet("Ollie", v, seconds, wrong=wrong)
+    assert right["ok"] and right["new"] and right["person"]["name"] == "Ollie"
+    people = {p["name"]: p for p in voices.store.people.people()}
+    assert set(people) == {"Ali", "Ollie"} and people["Ali"]["role"] == "dad" and voices.store.count(ali) == 0
+
+    # somebody new whose name was misheard: it is changed, and the voice stays
+    again = voices.meet("Oliver", v, seconds, role="Ali's friend", wrong=right)
+    assert again["ok"] and again["reason"] == "renamed" and again["person"]["id"] == right["person"]["id"]
+    assert again["person"]["role"] == "Ali's friend" and voices.store.count(right["person"]["id"]) == 1
+
+    # ... or they are somebody on the list after all: what was put there for them goes
+    kim = add_person(voices, "Kim", "aunt")
+    it_is = voices.meet("Kim", v, seconds, wrong=again)
+    assert it_is["ok"] and not it_is["new"] and it_is["person"]["id"] == kim
+    assert [p["name"] for p in voices.store.people.people()] == ["Ali", "Kim"]
+    assert voices.meet("Ali", v, seconds, wrong=it_is)["person"]["id"] == ali  # (they changed their mind)
+    assert voices.store.count(kim) == 0 and voices.store.count(ali) == 1
+
+
+async def test_a_recording_stays_when_a_misheard_name_is_taken_back(voices):
+    ali = add_person(voices, "Ali", "dad")
+    await enrol(voices, ali, 0)
+    await voices.learn(ali, say(0, 3.0), 48000)
+    before = voices.store.count(ali)
+    v, seconds = await voices.voiceprint(say(2, 2.0), 48000)
+    wrong = voices.meet("Ali", v, seconds, them=ali)
+    assert voices.store.count(ali) == before + 1
+    voices.meet("Ollie", v, seconds, wrong=wrong)
+    assert voices.store.count(ali) == before and (await voices.identify(say(0, 2.0), 48000)).name == "Ali"
+
+
+async def test_who_was_met_in_a_conversation_is_marked_until_a_grown_up_looks(voices):
+    v, seconds = await voices.voiceprint(say(2, 2.0), 48000)
+    tom = voices.meet("Tom", v, seconds)["person"]
+    assert tom["met"] and not tom["child"] and not tom["role"]
+    assert voices.meet("Tom", v, seconds, role="the neighbour")["person"]["role"] == "the neighbour"  # said later
+    ali = add_person(voices, "Ali", "")
+    assert not voices.store.people.person(ali)["met"]
+    w, seconds = await voices.voiceprint(say(0, 2.0), 48000)
+    assert voices.meet("Ali", w, seconds, role="a pirate")["person"]["role"] == ""  # (a grown-up put them there)
 
 
 async def test_who_isnt_put_on_the_list(voices, vctx):

@@ -138,6 +138,11 @@ class WhoSaid:
             s.last = (0,)
         self.forget()
 
+    def has_begun(self) -> None:
+        """They have talked already: whoever talks next isn't likelier them because it has just begun."""
+        self._begun = True
+        self.forget()
+
     def expects(self, company: float) -> None:
         """How likely (0..1) it is that there are others who may talk: they did just before "Hey LittleBot"."""
         self.company = max(0.0, min(1.0, company))

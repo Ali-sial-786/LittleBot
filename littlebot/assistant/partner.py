@@ -178,6 +178,7 @@ class Partner:
         Without ``voiceprints`` the ears alone have to tell."""
         self._who = WhoSaid(family, others, voiceprints=voiceprints)
         self.known = False  # there is a voiceprint of theirs
+        self.anybody = False  # it is nobody's yet: whatever is said is handed over (whose it is, is worked out all the same)
         self.on_learned: Callable[[Part], None] | None = None  # that part told more about their voice
         self.theirs_s = self.others_s = 0.0  # seconds of talking so far that were theirs, and weren't
         self._steps: collections.deque[Step] = collections.deque(maxlen=round(KEEP_S / STEP_S))
@@ -203,6 +204,10 @@ class Partner:
         """This is their voice: "Hey LittleBot", as a voiceprint of so many seconds."""
         self._who.begins(voiceprint, seconds)
         self.known = True
+
+    def has_talked(self) -> None:
+        """They have said something to LittleBot before this began."""
+        self._who.has_begun()
 
     def know_family(self, family: Saved) -> None:
         """The voices LittleBot knows from before: they may be one of them, and so may everybody else in the room."""
@@ -348,9 +353,10 @@ class Partner:
         known = pause and not any(p.waits or not p.short and p.talk != p.asked for p in self._open)
         for part in self._open:
             enough = known or (self._number - part.first) * STEP_S >= DOUBT_S and part.over and not part.waits
-            if part.theirs is not True and (part.odds >= SURE and not part.blip or enough and part.odds >= IN_DOUBT):
+            odds = EARS_MOST if self.anybody else part.odds
+            if part.theirs is not True and (odds >= SURE and not part.blip or enough and odds >= IN_DOUBT):
                 self._hand_over(part)
-            elif part.theirs is None and (enough or part.odds <= SURELY_NOT and (part.over or not part.blip)):
+            elif part.theirs is None and (enough or odds <= SURELY_NOT and (part.over or not part.blip)):
                 part.theirs = False  # (the first moment of somebody's talking says nothing yet about who it is)
         while self._open and self._open[0].over and not self._open[0].waits and (
                 known and now is None or (self._number - self._open[0].first) * STEP_S >= DOUBT_S):
@@ -374,6 +380,8 @@ class Partner:
         if look is not None and look.seconds >= LEARN_LEAST_S and part.odds >= LEARN and not part.mixed \
                 and self.on_learned is not None:
             self.on_learned(part)
+        if not self.anybody:
+            part.steps = []  # (whoever has it from now on is known by the sound of their first turn)
 
     def believe(self) -> None:
         """All that is kept back is theirs."""

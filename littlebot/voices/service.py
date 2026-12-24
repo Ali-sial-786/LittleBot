@@ -39,10 +39,12 @@ Measured on an x86 dev machine (not the Pi): load ~0.3 s and ~75 MB, then ~50 ms
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import threading
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -93,7 +95,10 @@ CLAIM_MIN_SCORE = 0.30  # ...and, if Ali has voiceprints already, not clearly a 
 LEARN_SCORE = 0.62  # improve(): LittleBot is very sure (well above MATCH_THRESHOLD) ...
 LEARN_MARGIN = 0.20  # ...and nobody else comes close
 LEARN_SURE = 0.99  # ... or this sure, with the usual model
-CLAIM_ODDS = -2.0  # keep_claimed(): odds (voices/likeness.py) below this say it is clearly a different voice
+# "I'm Ali": odds (voices/likeness.py) below this say it is clearly a different voice. In made-up conversations of 110
+# people everybody on the list who was asked for their name by mistake came out between -2.2 and -0.6; of people who only
+# share the name, 14 % would be believed.
+CLAIM_ODDS = -3.0
 OTHER_ODDS = 3.0  # enrol(): from here up a recording is somebody else's voice
 LEARN_MIN_SPEECH_S = 2.0
 LEARN_GAP_S = 120.0  # at most one learned voiceprint per person this often
@@ -209,6 +214,9 @@ class VoiceRecognition(Service):
         else:
             names = str(getattr(engine, "name", "test")), str(getattr(getattr(engine, "second", None), "name", ""))
         self.store = vstore.VoiceStore(ctx.db, *names)
+        if self.weighs and self.threshold != MATCH_THRESHOLD:
+            log.info("voice recognition: voices.match_threshold is only for other voice models. How sure it has to be with "
+                     "this one: voices.sure (%.2f)", self.sure)
         self._lock = threading.Lock()
         self._load_error: str | None = None
         self._package: tuple[bool, float] | None = None  # (installed, when checked)
@@ -293,8 +301,10 @@ class VoiceRecognition(Service):
         "") or there is no room for it."""
         if not hasattr(self, "_second_chosen"):
             wanted = str(getattr(getattr(self.ctx.config, "voices", None), "second_model", SECOND_MODEL) or "")
-            file = self._file(wanted) if wanted and Path(self._model_setting()).name == Path(MODEL).name else None
-            self._second_chosen = file if file is not None and file.is_file() and memory.roomy_for(self.ctx) else None
+            usual = Path(self._model_setting()).name == Path(MODEL).name
+            file = self._file(wanted) if wanted and usual and memory.roomy_for(self.ctx) else None
+            self._second_missing = file is not None and not file.is_file()
+            self._second_chosen = None if self._second_missing else file
         return self._second_chosen  # (for this run, as the first one)
 
     def _file(self, setting: str) -> Path:
@@ -341,6 +351,8 @@ class VoiceRecognition(Service):
                 "models_ready": problem is None, "models_detail": ERRORS.get(problem) if problem else None,
                 "loaded": self._engine is not None, "threshold": round(self.threshold, 3),
                 "both_models": bool(self.store.second),
+                # The second model would be used, but it wasn't on the robot when LittleBot started.
+                "second_missing": bool(getattr(self, "_second_missing", False)),
                 "people_with_voices": len(self.store.known())}
 
     def view(self) -> dict[str, Any]:
@@ -652,8 +664,9 @@ class VoiceRecognition(Service):
         heard = await self.analyse(samples, rate, min_speech_s=CLAIM_MIN_SPEECH_S, one_voice=True)
         return self.keep_claimed(person_id, heard)
 
-    def keep_claimed(self, person_id: int, heard: Heard) -> dict[str, Any]:
-        """``learn`` for sound already analysed (``analyse(..., one_voice=True)``)."""
+    def keep_claimed(self, person_id: int, heard: Heard, *, themselves: bool = True) -> dict[str, Any]:
+        """``learn`` for sound already analysed (``analyse(..., one_voice=True)``). ``themselves``: False when somebody else
+        may have said it of them ("this is Ali"): then it counts only in a voice that is rather theirs."""
         person = self.store.people.person(person_id)
         if person is None:
             return {"ok": False, "reason": "unknown_person"}
@@ -672,6 +685,8 @@ class VoiceRecognition(Service):
         own = next((k for k in self.store.known() if k.id == person["id"]), None)
         if self._someone_else(heard.voiceprint, heard.speech_s, own):
             return {"ok": False, "reason": "different_voice"}
+        if not themselves and not self._rather_theirs(heard.voiceprint, heard.speech_s, own):
+            return {"ok": False, "reason": "unclear"}
         count = self.store.add(person["id"], heard.voiceprint, vstore.LEARNED, min(heard.speech_s, MAX_EMBED_S))
         self._learned_at[person["id"]] = time.monotonic()
         log.info("voice recognition: learned a voiceprint in a chat (they said who they are; %d for that person)",
@@ -693,13 +708,34 @@ class VoiceRecognition(Service):
         like = likeness.alike(voiceprint, voice.centre) if voice is not None else None
         return like is not None and like < CLAIM_MIN_SCORE
 
-    def meet(self, name: str, voiceprint: np.ndarray, seconds: float, *, role: str = "",
-             child: bool = False) -> dict[str, Any]:
-        """Somebody LittleBot didn't know has told it their name: they go on Who's who, and their voice with it. ``{ok,
-        reason, person, new}``. Somebody of that name is on the list already: it is them, unless their voice is another
-        one (``same_name``). ``full``: the list has no room; ``child``: that is the little one's name; ``name``: that
-        isn't one."""
+    def another_voice(self, person_id: int, heard: Heard) -> bool:
+        """LittleBot knows that person's voice, and this clearly isn't it."""
+        own = next((k for k in self.store.known() if k.id == int(person_id)), None)
+        return heard.voiceprint is not None and self._someone_else(heard.voiceprint, heard.speech_s, own)
+
+    def _rather_theirs(self, voiceprint: np.ndarray, seconds: float, voice: vstore.Voice | None) -> bool:
+        """It is rather the voice LittleBot knows as theirs than anybody else's."""
+        odds = self._odds(voiceprint, seconds, voice)
+        if odds is not None:
+            return odds > 0.0
+        like = likeness.alike(voiceprint, voice.centre) if voice is not None else None
+        return like is not None and like >= self.threshold
+
+    def meet(self, name: str, voiceprint: np.ndarray, seconds: float, *, role: str = "", child: bool = False,
+             them: int | None = None, not_them: Collection[int] = (), wrong: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Somebody LittleBot didn't know has told it their name: they go on Who's who, and their voice with it. Whoever on
+        the list may call themselves that (``naming.called``) is them, unless their voice is another one.
+
+        ``them``: the one on the list they say they are, whatever their voice sounds like today; ``not_them``: those they
+        say they aren't. ``wrong``: what this gave for the name LittleBot had misheard a moment ago; that is taken back.
+
+        ``{ok, reason, person, new, first, since}``: ``new``: they weren't on the list; ``first``: LittleBot knew no voice of
+        theirs; ``since``: for ``wrong``. Not ok, by ``reason``: ``same_name``: ``person`` is called that, with another
+        voice; ``several``: more than one on the list is; ``taken``: somebody they aren't has just that name; ``full``: the
+        list has no room; ``child``: that is the little one's name; ``name``: that isn't one; or why no voice is recognised
+        now."""
         from littlebot.vision.faces import MAX_PEOPLE, clean_label, is_child  # noqa: PLC0415
+        from littlebot.voices.naming import called  # noqa: PLC0415
 
         reason = self.blocked_reason()
         if reason is not None:
@@ -708,23 +744,49 @@ class VoiceRecognition(Service):
             name, role = clean_label(name, field="name"), clean_label(role, field="role", required=False)
         except ValueError:
             return {"ok": False, "reason": "name"}
-        if is_child(name, role, self._child()):
+        everybody, others, little_one = self.store.people, set(not_them), is_child(name, role, self._child())
+        if wrong is not None:
+            before = wrong["person"]
+            others.add(before["id"])
+            if wrong["new"]:
+                role, child = role or before["role"], child or before["child"]
+                if not little_one and not called(name, [p for p in everybody.people() if p["id"] not in others]):
+                    with contextlib.suppress(KeyError, ValueError):  # (they were deleted meanwhile; somebody is called that)
+                        person = everybody.update_person(before["id"], name=name, role=role, child=child)
+                        log.info("voice recognition: somebody new put their name right")
+                        return {**wrong, "reason": "renamed", "person": person}
+            self.take_back(wrong)
+        if little_one:
             return {"ok": False, "reason": "child"}
-        people = self.store.people.people()
+        people = everybody.people()
         known = {k.id: k for k in self.store.known()}
-        same = [p for p in people if p["name"].lower() == name.lower()]
-        theirs = [p for p in same if not self._someone_else(voiceprint, seconds, known.get(p["id"]))]
+        same = [p for p in called(name, people) if p["id"] not in others]
+        theirs = [p for p in people if p["id"] == them] or \
+            [p for p in same if not self._someone_else(voiceprint, seconds, known.get(p["id"]))]
         if len(theirs) != 1 and same:
-            return {"ok": False, "reason": "same_name", "person": same[0]}
+            return {"ok": False, "reason": "several" if theirs else "same_name", "person": same[0]}
+        if not theirs and any(p["name"].lower() == name.lower() for p in people):
+            return {"ok": False, "reason": "taken"}
         if not theirs and len(people) >= MAX_PEOPLE:
             return {"ok": False, "reason": "full"}
-        new = not theirs
-        person = self.store.people.add_person(name, role, child=child) if new else theirs[0]
+        new, since = not theirs, self.store.newest()
+        person = everybody.add_person(name, role, child=child, met=True) if new else theirs[0]
+        if role and not person["role"] and person["met"]:
+            person = everybody.update_person(person["id"], role=role)
         count = self.store.add(person["id"], voiceprint, vstore.LEARNED, seconds)
         self._learned_at[person["id"]] = time.monotonic()
         log.info("voice recognition: %s told LittleBot their name; their voice is remembered (%.1f s of it, %d "
                  "voiceprint(s))", "somebody new" if new else "somebody on the list", seconds, count)
-        return {"ok": True, "reason": "met", "person": person, "new": new}
+        return {"ok": True, "reason": "met", "person": person, "new": new, "first": person["id"] not in known, "since": since}
+
+    def take_back(self, met: dict[str, Any]) -> None:
+        """``meet`` kept somebody (``met``: what it gave) who isn't called that, or doesn't want to be remembered: whoever
+        was new is off the list again; somebody who was on it before keeps what LittleBot knew of their voice then."""
+        if met["new"]:
+            self.store.people.delete_person(met["person"]["id"])
+        else:
+            self.store.forget(met["person"]["id"], learned_after=met["since"])
+        log.info("voice recognition: what was kept for somebody a moment ago is taken back")
 
     def improve(self, heard: Heard) -> bool:
         """LittleBot was very sure who was talking (LEARN_SURE, or LEARN_SCORE and LEARN_MARGIN; one voice, enough

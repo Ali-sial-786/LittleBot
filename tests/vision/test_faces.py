@@ -198,7 +198,8 @@ def test_people_and_samples_are_kept_without_any_photo(ctx):
     assert store.add_sample(ali["id"], face((0, 1.0))) == 1
     assert store.add_sample(ali["id"], face((0, 1.0), (4, 0.2))) == 2
     cols = {t: {r["name"] for r in ctx.db.query(f"PRAGMA table_info({t})")} for t in ("face_people", "face_samples")}
-    assert cols == {"face_people": {"id", "name", "role", "child", "added_at"},  # (child: a child who talks)
+    # (child: a child who talks; met: LittleBot put them there itself, in a conversation)
+    assert cols == {"face_people": {"id", "name", "role", "child", "met", "added_at"},
                     "face_samples": {"id", "person_id", "features", "taken_at"}}
     blobs = [r["features"] for r in ctx.db.query("SELECT features FROM face_samples")]
     assert [len(b) for b in blobs] == [512, 512]  # 128 numbers, nothing else

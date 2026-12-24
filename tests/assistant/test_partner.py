@@ -263,6 +263,31 @@ def test_what_a_turn_was_made_of() -> None:
     assert not was_theirs([part])
 
 
+def test_as_long_as_it_is_nobodys_everybody_is_heard_at_once() -> None:
+    p = Partner()
+    p.anybody = True
+    got: list[int | None] = []
+    for who, seconds in ((KIM, 2.0), (QUIET, 0.6), (THEM, 2.0), (QUIET, 1.0)):
+        for _ in range(round(seconds / STEP_S)):
+            due = p.hear(sound(who), float(who is not None), None, sound(who))  # (the ears follow nobody)
+            while due is not None:
+                due = p.judged(due, voiceprint(whose(due.sound())), due.talk_s)
+            got += [whose(b) for b in p.take()[0].reshape(-1, STEP)]
+        assert got.count(who) * STEP_S == pytest.approx(seconds, abs=1.0 if who is QUIET else 0.01)
+    turn = p.turn_ended()
+    assert [part.odds > 0 for part in turn] == [True, True, False, False]  # (whose it was is worked out all the same)
+    assert all(len(part.sound()) for part in turn)  # (whoever has it from now on will be known by that)
+
+
+def test_no_sound_is_kept_of_what_is_over() -> None:
+    """A call may go on for an hour, and nobody asks what its turns were made of."""
+    room = Room()
+    for _ in range(3):
+        room.says(THEM, 2.0)
+        room.says(QUIET, 1.0)
+    assert len(room.p.turn) == 6 and not any(p.steps for p in room.p.turn)
+
+
 def test_everything_kept_back_can_be_let_go() -> None:
     """A voice game begins: everybody may talk."""
     room = Room()

@@ -314,15 +314,19 @@ class PeopleStore:
         db.executescript(_SCHEMA)
         # ``child``: a child who talks to LittleBot (a visiting nephew), ticked on Who's who: it talks to them as to
         # a child and asks about their day (littlebot/assistant/people.py). Not the little one of the profile.
-        if not any(r["name"] == "child" for r in db.query("PRAGMA table_info(face_people)")):
-            db.execute("ALTER TABLE face_people ADD COLUMN child INTEGER NOT NULL DEFAULT 0")
+        # ``met``: LittleBot put them there itself, in a conversation (littlebot/assistant/meeting.py), and no grown-up has
+        # looked at what it wrote yet: whether they are a child, say, only their voice can tell.
+        have = {r["name"] for r in db.query("PRAGMA table_info(face_people)")}
+        for column in ("child", "met"):
+            if column not in have:
+                db.execute(f"ALTER TABLE face_people ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         db.execute("PRAGMA secure_delete = ON")  # deleted samples are overwritten, not just unlinked
 
     # -- reads
     def people(self) -> list[dict[str, Any]]:
         """Names, roles and sample counts (never the numbers), oldest first."""
         rows = self.db.query(
-            "SELECT p.id, p.name, p.role, p.child, p.added_at, COUNT(s.id) AS samples, "
+            "SELECT p.id, p.name, p.role, p.child, p.met, p.added_at, COUNT(s.id) AS samples, "
             "MAX(s.taken_at) AS last_sample_at "
             "FROM face_people p LEFT JOIN face_samples s ON s.person_id = p.id GROUP BY p.id ORDER BY p.id")
         return [self._row(r) for r in rows]
@@ -346,30 +350,42 @@ class PeopleStore:
         return self.db.query_one("SELECT 1 AS x FROM face_samples LIMIT 1") is not None
 
     # -- writes
-    def add_person(self, name: object, role: object = "", *, child: bool = False) -> dict[str, Any]:
+    def add_person(self, name: object, role: object = "", *, child: bool = False, met: bool = False) -> dict[str, Any]:
         name = clean_label(name, field="name")
         role = clean_label(role, field="role", required=False)
         people = self.people()
         if len(people) >= MAX_PEOPLE:
             raise ValueError(f"LittleBot can know at most {MAX_PEOPLE} people. Remove someone first.")
-        if any(p["name"].lower() == name.lower() and p["role"].lower() == role.lower() for p in people):
-            raise ValueError(f"{name} is already on the list.")
-        cur = self.db.execute("INSERT INTO face_people (name, role, child, added_at) VALUES (?, ?, ?, ?)",
-                              (name, role, int(bool(child)), _utc_now()))
+        self._refuse_twice(people, name, role)
+        cur = self.db.execute("INSERT INTO face_people (name, role, child, met, added_at) VALUES (?, ?, ?, ?, ?)",
+                              (name, role, int(bool(child)), int(bool(met)), _utc_now()))
         return self.person(int(cur.lastrowid)) or {}
 
     def update_person(self, person_id: int, *, name: object = None, role: object = None,
-                      child: bool | None = None) -> dict[str, Any]:
-        if self.person(person_id) is None:
+                      child: bool | None = None, met: bool | None = None) -> dict[str, Any]:
+        """What is given is changed. ValueError: somebody else has that name and role."""
+        before = self.person(person_id)
+        if before is None:
             raise KeyError("That person isn't on the list.")
+        new: dict[str, Any] = {}
         if name is not None:
-            self.db.execute("UPDATE face_people SET name = ? WHERE id = ?", (clean_label(name), int(person_id)))
+            new["name"] = clean_label(name)
         if role is not None:
-            self.db.execute("UPDATE face_people SET role = ? WHERE id = ?",
-                            (clean_label(role, field="role", required=False), int(person_id)))
-        if child is not None:
-            self.db.execute("UPDATE face_people SET child = ? WHERE id = ?", (int(bool(child)), int(person_id)))
+            new["role"] = clean_label(role, field="role", required=False)
+        if new:
+            self._refuse_twice([p for p in self.people() if p["id"] != before["id"]], new.get("name", before["name"]),
+                               new.get("role", before["role"]))
+        new.update({k: int(bool(v)) for k, v in (("child", child), ("met", met)) if v is not None})
+        if new:
+            self.db.execute(f"UPDATE face_people SET {', '.join(f'{k} = ?' for k in new)} WHERE id = ?",
+                            (*new.values(), int(person_id)))
         return self.person(person_id) or {}
+
+    @staticmethod
+    def _refuse_twice(others: Sequence[dict[str, Any]], name: str, role: str) -> None:
+        """Two people of one name need something to tell them apart by."""
+        if any(p["name"].lower() == name.lower() and p["role"].lower() == role.lower() for p in others):
+            raise ValueError(f"{name} is already on the list.")
 
     def delete_person(self, person_id: int) -> bool:
         cur = self.db.execute("DELETE FROM face_people WHERE id = ?", (int(person_id),))  # samples cascade
@@ -419,6 +435,7 @@ class PeopleStore:
             except ValueError:
                 days = None
         return {"id": int(r["id"]), "name": r["name"], "role": r["role"] or "", "child": bool(r.get("child")),
+                "met": bool(r.get("met")),
                 "samples": int(r["samples"] or 0),
                 "added_at": r["added_at"], "last_sample_at": last, "last_sample_days": days,
                 "needs_new_samples": days is not None and days >= RETAKE_DAYS}

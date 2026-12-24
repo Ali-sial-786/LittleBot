@@ -196,6 +196,12 @@ async def test_voice_check_with_the_measured_odds_says_how_likely(authed, dctx):
     assert d["ok"] and d["who"] == "Sara (mum)" and d["new"] < 0.05
     assert [s["name"] for s in d["scores"]] == ["Sara (mum)", "Ali (dad)"]
     assert d["scores"][0]["sure"] > 0.9 and d["scores"][1]["sure"] < 0.05
+    # (it goes by the 3 s that made the voiceprint, however long they talked)
+    longer = speaker_tone(1, 5.0, 48000, int16=True)
+    for clip in (longer, longer[:3 * 48000]):
+        dctx.audio.clip = (clip, 48000)
+        last, d = d, (await authed.post("/api/people/voice-check")).json()
+    assert last["scores"] == d["scores"]
     dctx.audio.clip = (speaker_tone(5, 4.0, 48000, int16=True), 48000)  # nobody LittleBot knows
     d = (await authed.post("/api/people/voice-check")).json()
     assert d["who"] is None and d["new"] > 0.7

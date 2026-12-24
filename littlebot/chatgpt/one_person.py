@@ -27,9 +27,10 @@ from littlebot.chatgpt.live_audio import FRAME, RATE
 log = logging.getLogger("littlebot.chatgpt.live")
 
 EARS_RATE = 16000
-INTRO = ("LITTLEBOT LISTENS TO ONE PERSON AT A TIME: whoever started this chat by saying \"Hey LittleBot\". It leaves out "
-         "what anybody else in the room says, so all you hear is them. Somebody else who wants to talk with you says "
-         "\"Hey LittleBot\" too; from then on you hear only them, and a note tells you.")
+INTRO = ("LITTLEBOT LISTENS TO ONE PERSON AT A TIME: whoever started this chat by saying \"Hey LittleBot\" (or, if nobody "
+         "did, whoever talks first). It leaves out what anybody else in the room says, so all you hear is them. Somebody "
+         "else who wants to talk with you says \"Hey LittleBot\" too; from then on you hear only them, and a note tells "
+         "you.")
 SOMEBODY_ELSE = ("Somebody else has said \"Hey LittleBot\": it is them you are talking with from now on, not the one before. "
                  "What was said before was the other one's. Don't announce this; just know it.")
 CALLED = ("They said \"Hey LittleBot\" while you were talking: they want to say something. Drop what you were saying and "

@@ -146,6 +146,19 @@ async def test_forget_the_exact_words_or_all_that_match(mem: Memory) -> None:
     assert mem.facts() == []
 
 
+async def test_somebody_is_called_something_else_or_is_gone(mem: Memory) -> None:
+    for name, fact in (("Tom", "Tom has a loose tooth"), ("Tom", "Tomatoes make tom sneeze"), ("Kim", "Kim and Tom play chess")):
+        assert mem.keep_about(name, fact).startswith("ok")
+    version = mem.version
+    assert mem.renamed("Tom", "Tomas") == 2 and mem.version != version
+    assert sorted(f for f, _ in mem.about("Tomas", 9)) == ["Tomas has a loose tooth", "Tomatoes make Tomas sneeze"]
+    assert mem.renamed("Tom", "Tomas") == 0 == mem.forget_about("Tom") == mem.forget_about("")
+    mem.keep_about("Tom", "Tom has a loose tooth")
+    assert mem.renamed("Tom", "Tomas") == 1  # (remembered about Tomas already: once is enough)
+    assert mem.forget_about("tomas") >= 2 and mem.about("Tomas", 9) == []
+    assert [f for f, _ in mem.about("Kim", 9)] == ["Kim and Tom play chess"]
+
+
 async def test_list_memories_and_limits(mem: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
     assert await run(mem, "list_memories") == "ok: nothing remembered yet"
     assert await run(mem, "recall") == "ok: nothing remembered yet"

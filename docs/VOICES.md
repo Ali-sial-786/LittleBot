@@ -34,32 +34,41 @@ LittleBot a recording makes it surer:
    **Voice: set up (4 samples)**. Recording again adds samples (at most 8 from recordings; the oldest go first).
 
 Until the package and the models are installed, Who's who says what to run instead of a Record button that can't work.
-"LittleBot can tell voices apart better" there means that one of the two models is missing: it works, with about twice as
-many mistakes.
+"LittleBot can tell voices apart better" there means that the second of the two models isn't on the robot: it works, with
+about twice as many mistakes. The download above brings it, and it counts from the next start of LittleBot. (On a Pi with
+2 GB there is no room for it, and Who's who doesn't mention it.) Voices recorded before it came still count; recorded again
+they count in full.
 
 **Somebody new.** "Hey LittleBot, what's the weather tomorrow?" in a voice it has never heard: it answers. Then: "By the way,
-I don't think we've met, and I'd like to remember your voice for next time. What's your name?" "I'm Tom." "Nice to meet you,
-Tom! I'll know your voice next time." Tom is on Who's who from then on, together with one voiceprint of what was said in this
+I don't know your voice yet, and I'd like to remember it for next time. What's your name?" "I'm Tom." "Nice to meet you, Tom!
+I'll know your voice next time." Tom is on Who's who from then on, together with one voiceprint of what was said in this
 conversation. In detail:
 
 * It asks once, after an answer, when it is at least 80 % sure that it is nobody it knows, and has heard at least 2 s of
   their voice ("Hey LittleBot" and a short question). Not while a game, a video or music is about to start, nor after an
-  answer that ends in a question.
+  answer that ends in a question, and never in a conversation in which somebody may need help.
 * "I'm Tom" is understood on the robot. "Tom, and that's my sister over there", "guess!" or "why?" goes to the brain, which
   knows that LittleBot has asked.
 * Speech recognition writes names down wrong now and then. LittleBot says the name, so it can be put right at once ("no, it's
   Tomas"), or later with the pencil on Who's who.
 * "I'd rather not say": nothing is kept, and that voice isn't asked again until LittleBot is restarted. Whoever doesn't answer
   the question is asked again an hour later at the earliest.
-* Who says "Hi, I'm Tom" unasked isn't asked, but remembered as well, and told so.
-* A name that is on Who's who already, without a voice: it is them, and now it knows their voice. With a clearly different
-  voice: "I already know another Tom, with a different voice. What else can I call you?"
+* Whoever says "Hi, I'm Tom" by themselves is asked as well, after their answer: "By the way, Tom, I don't know your voice
+  yet. Shall I remember it for next time?" Nothing is kept before they say yes.
+* Whoever changes their mind in the same conversation ("no, please don't remember me") is taken off the list again.
+* A name that is on Who's who already, without a voice: it is them, and now it knows their voice. With another voice than
+  that person's, LittleBot asks whether they are the Tom it knows. If not: "What else can I call you?"
 * The little one's name is never put on the list this way. The list holds 24 people; when it is full, LittleBot says so.
+* Who's who shows whom LittleBot met by itself ("LittleBot met Mia in a conversation on 24 December"). If Mia is a child, tick
+  the box there. Until a grown-up has looked, LittleBot goes by the voice: it talks with a voice as high as a child's as
+  with a child.
 * Don't want it? Who's who → **Ask new people for their name** (`assistant.ask_names`).
 
-**Learning in a chat.** Somebody on the list can also just say who they are: "I'm Ali", "it's Ali", "this is her dad".
-LittleBot then keeps a voiceprint of what they said, if it was clearly one voice and, when Ali already has voiceprints, not
-clearly someone else's voice. When LittleBot is very sure who is talking, it keeps that voiceprint too, so it gets better
+**Learning in a chat.** Somebody on the list can also just say who they are: "I'm Ali", "I'm her dad". LittleBot then keeps a
+voiceprint of what they said, if it was clearly one voice and, when Ali already has voiceprints, not clearly somebody
+else's: then it asks first. "This is Ali" may be said about somebody else, so it only counts in a voice that is rather
+Ali's; otherwise LittleBot asks "Am I talking with Ali?" "I'm Leo's mum" isn't the mum on the list, unless Leo is the
+little one. When LittleBot is very sure who is talking, it keeps that voiceprint too, so it gets better
 over time (at most one every 2 minutes per person, at most 8 learned per person, the oldest go first; recordings are never
 pushed out by these). The little one's voice is never learned in a chat.
 
@@ -81,14 +90,15 @@ The conversation belongs to whoever said "Hey LittleBot", known or not, until it
 * Somebody else says "Hey LittleBot": from then on it is their conversation. "Sam wants to talk to you" works too.
 * "Stop", "wait", "hold on" and "be quiet" work for everybody.
 * In a voice game everybody may answer.
-* A conversation that a button started belongs to whoever talks first.
+* A conversation that a button started, or that was handed over, belongs to whoever says something first. Until then
+  everybody is heard.
 
 Who's who → **Who LittleBot listens to in a conversation** (`assistant.listen_to`):
 
 | | |
 |---|---|
 | Whoever started the conversation (`starter`, the default) | as above |
-| Only the people on this list (`family`) | as above, and nobody else gets an answer at all: no guests, nobody new, no TV |
+| Only the people on this list (`family`) | as above, and nobody else gets an answer at all: no guests, nobody new, no TV. So nobody is asked for a name either, and a [GPT-Live](CHATGPT.md) call that somebody else has started ends |
 | Everybody who talks (`anyone`) | everything that is said in the room counts |
 
 It works with the switch off as well, by the sound of "Hey LittleBot" alone, but less well (see the numbers): then no
@@ -96,24 +106,44 @@ voiceprints are made, nobody is recognised, nothing is saved and nobody is asked
 
 **How it tells people apart.** Two things listen. LittleBot's ears follow the voice of the wake phrase, fifty times a second
 and also while two people talk at once ([EARS.md](EARS.md#one-voice-among-several)). And every second of talking gets a
-voiceprint, by two models. Each of them is wrong about one second in ten, so neither decides alone: LittleBot weighs all
-that was said in the conversation, by whom it may have been, and gets to know the others' voices as well as the one it is
-talking with (`who_said.py`). What is clear goes to speech recognition while it is being said. What isn't is kept for the
+voiceprint, by two models. Each of them takes somebody for somebody else in about one second out of twenty, so neither
+decides alone: LittleBot weighs all that was said in the conversation, by whom it may have been, and gets to know the
+others' voices as well as the one it is talking with (`who_said.py`). What is clear goes to speech recognition while it is being said. What isn't is kept for the
 moment it takes to be clear, then handed over all at once or left out. In doubt it is handed over, because an assistant that
 doesn't hear you is worse than one that hears a word too many, and the brain is told that it may not have been meant for it.
 
-@@NUMBERS@@
+**How well that works.** Measured on a computer, **not on the robot yet**: 160 conversations made of recordings of 40 people
+whom no part of LittleBot had ever heard, in simulated rooms with echo, noise and cheap microphones, through the whole
+program. Speech recognition then wrote down what was handed to it. In each field: how much of what *the one who started it*
+said was understood, and how much of *the others'* words came through.
+
+| | Everybody is heard (`anyone`) | Switch off | Switch on, nobody on Who's who | Switch on, all of them on it |
+|---|---|---|---|---|
+| Nobody else talks | 88 % | 88 % | 88 % | 88 % |
+| Somebody says something after each of their sentences | 93 % / 97 % | 90 % / 41 % | 90 % / 20 % | 91 % / 19 % |
+| Two others talk with each other in between | 87 % / 100 % | 83 % / 26 % | 87 % / 15 % | 86 % / 10 % |
+| Somebody talks on and on, also at the same time | 30 % / 60 % | 28 % / 23 % | 26 % / 9 % | 26 % / 6 % |
+| **All together** | 74 % / 84 % | 72 % / 27 % | 73 % / **13 %** | 73 % / **10 %** |
+| A television is on all the time (60 more conversations) | 53 % / 62 % | 45 % / 15 % | 45 % / 14 % | 44 % / 13 % |
+
+So it costs the one it listens to next to nothing, and with the switch on about nine out of ten words of the others stay
+out. Two things are still hard:
+
+* **Two people at exactly the same time.** Speech recognition understands less than a third of that, with or without this. What
+  is gained is that the other one's words don't end up in the question.
+* **Voices that are very alike, or a "Hey LittleBot" that went under in noise.** When it is wrong, it is so for a whole
+  conversation rather than a word here and there. Say "Hey LittleBot" again, then it gets to know the voice anew.
 
 ## 3. Knowing who is talking
 
 * **Who woke it.** With the switch on, the wake word keeps "Hey LittleBot" itself (and at most 5 s
   of what followed) in memory; while the call connects, LittleBot works out whose voice it was.
-  If it is sure in time (1.5 s), the call's instructions say "The grown-up who woke you sounds like
+  If it is sure in time (1.5 s), the call's instructions say "The person who woke you sounds like
   Ali (dad), by voice."; if it is sure a little later, the voice gets that as one quiet note.
 * **Who is talking now.** The call keeps a copy of what the microphone sends since the last turn
   (at most 20 s, in memory). When ChatGPT's transcript says their turn has ended, LittleBot
-  identifies that stretch. When it is a grown-up the voice wasn't told about yet, ONE quiet note
-  goes to the voice, at a moment when nobody is talking: "By voice, the grown-up talking now is
+  identifies that stretch. When it is somebody the voice wasn't told about yet, ONE quiet note
+  goes to the voice, at a moment when nobody is talking: "By voice, the person talking now is
   Ali (dad). Don't announce this; just know it." Nothing is said for the same person again, for
   someone it isn't sure about, or for the little one. (The assistant's brain gets it with each question.)
 * **"Do you know who I am?"** The answer puts together face recognition (if it is on and can look)
@@ -165,13 +195,42 @@ someone has recorded a voice. `is_child` follows the same rule as faces (the rol
   that said "Hey LittleBot" (`assistant.listen_to: starter`): for that, the sound of the phrase stays in memory until the
   conversation is over. It says nothing about who that is, and isn't compared with anything saved.
 * **How to delete:** Profile → Who's who: **Forget voice** next to a person deletes their
-  voiceprints; the bin deletes the person with their face samples and voiceprints; **Forget all
-  faces** deletes everyone, faces and voices. Deleted rows are overwritten in the database file
-  (`secure_delete`).
+  voiceprints; the bin deletes the person with their face samples and voiceprints, what LittleBot
+  remembers about them, their own calendar's sign-in and the link to their phone; **Forget all faces** does
+  that for everyone on the list. Deleted rows are overwritten in the database file (`secure_delete`).
 
 ## 5. Who it is: how well that works, and what it costs
 
-@@WHO@@
+Measured with the same 40 people and two sets of rooms, each with a voice that was saved on another day (about 9 s of it).
+LittleBot says a name when it is at least 90 % sure, and asks for one when it is at least 80 % sure that it is somebody new:
+
+| How much it has heard of the voice in this conversation | "Hey LittleBot" alone | 2.5 s | 4.4 s | 8.3 s |
+|---|---|---|---|---|
+| Recognised, one person on Who's who | 74 % | 90 % | 96 % | 100 % |
+| Recognised, three people on it | 56 % | 82 % | 89 % | 100 % |
+| Recognised, five people on it | 49 % | 76 % | 84 % | 100 % |
+| Taken for somebody else on it | 0 % (0.3 % with five) | 0 % | 0 % | 0 % |
+| Somebody new is asked for their name (three on it) | too short | 71 % | 84 % | |
+| Somebody on it is asked for their name by mistake (three on it) | too short | 1.7 % | 0 % | |
+| Somebody new is taken for one of the three | 1.6 % | 0.7 % | 1.1 % | 1.9 % |
+
+Until it is sure, it says no name. That costs nothing but the name: whose words count in the conversation doesn't depend on it.
+
+What it costs, on an x86 development machine (2 threads), **not on the Pi**, where it is slower (expect two to three times):
+
+| | First model | Second model | Both together |
+|---|---|---|---|
+| Loading | 0.9 s, 61 MB | 0.4 s, 38 MB | 1.3 s, about 100 MB (up to 125 MB while it works) |
+| A voiceprint of 1 s / 2 s / 3 s of talking | 20 / 29 / 40 ms | 16 / 28 / 40 ms | 34 / 55 / 80 ms |
+
+They work in the background, about once a second while somebody talks; no answer waits for them longer than a moment.
+
+The models load when they are first needed ("Hey LittleBot" loads them straight away). A 4 GB Pi keeps them loaded while the
+switch is on; a 2 GB one uses only the first, and drops it after 2 minutes unused (`system.memory`,
+[PERFORMANCE.md](PERFORMANCE.md#memory-profile)). Switched off, they are always dropped.
+
+**Not verified:** the family's real voices on the robot's microphone across a room, children's voices, a cold or a whisper,
+and the Pi's timing and memory.
 
 ## 6. Troubleshooting
 
@@ -190,6 +249,7 @@ someone has recorded a voice. `is_child` follows the same rule as faces (the rol
 | It doesn't answer somebody it should | Only the voice that said "Hey LittleBot" is heard: say it yourself, also in the middle of somebody else's conversation. With **Only the people on this list** nobody new gets an answer |
 | It lost me in the middle of the conversation | Say "Hey LittleBot" again. Please tell us, with the line `the one it talked with: ...` from the log (below): it says how much was yours and how much was left out |
 | It asked somebody for their name whom it should know | It wasn't sure enough yet: say the name again. It is them (their voice is compared), and now it knows them better |
+| It doesn't ask somebody new for their name | It only does with **Recognise family voices** and **Ask new people for their name** on and LittleBot listening to "Whoever started the conversation"; once in a conversation, after about 2 s of their voice; and not again when they'd rather not say (until LittleBot is restarted) |
 
 What the log says about it (`grep -a -E "the one it talked with|somebody else|never heard before" data/logs/littlebot.log | tail`): numbers and
 what was decided, never a word or a name.

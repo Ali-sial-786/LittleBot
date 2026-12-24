@@ -15,6 +15,7 @@ The notes the live voice kept before (``profile.remembered``, littlebot/brain/re
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import logging
 import re
@@ -251,6 +252,27 @@ class Memory(Skill):
         if not self.available():
             return err("memory is switched off")
         return self._remember(fact, name, None)
+
+    def forget_about(self, name: str) -> int:
+        """Forget everything that was kept as about ``name`` (they were taken off Who's who). How many facts."""
+        gone = [int(r["id"]) for r in self._about(name)]
+        self._delete(gone)
+        return len(gone)
+
+    def renamed(self, old: str, new: str) -> int:
+        """Somebody is called ``new`` now, not ``old``: what was kept as about them says so. How many facts."""
+        word, rows = re.compile(rf"\b{re.escape(old.strip())}\b", re.I), self._about(old)
+        for r in rows:
+            fact = word.sub(lambda _m: new.strip(), str(r["fact"]))
+            with contextlib.suppress(Exception):  # (the same fact is there already: it stays as it is)
+                self._db().execute(f"UPDATE {TABLE} SET fact=?, about=?, norm=? WHERE id=?",
+                                   (fact, clean_about(new), norm(fact), r["id"]))
+        self.version += bool(rows)
+        return len(rows)
+
+    def _about(self, name: str) -> list[dict[str, Any]]:
+        want = clean_about(name).lower()
+        return [r for r in self._rows() if want and str(r.get("about") or "").strip().lower() == want]
 
     def delete(self, fact_id: int) -> None:
         """Forget one fact by its id (the dashboard)."""

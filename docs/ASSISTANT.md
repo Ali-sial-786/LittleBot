@@ -101,7 +101,8 @@ that is, until the conversation is over (`assistant.listen_to: starter`, `little
   LittleBot".
 * **Somebody else's turn:** they say "Hey LittleBot", also in the middle of the conversation, and it is theirs. "Sam wants
   to talk to you" works too: then it listens to whoever talks next.
-* In a voice game everybody may answer. A conversation that a button started belongs to whoever talks first.
+* In a voice game everybody may answer. A conversation that a button started, or that was handed over, belongs to whoever says
+  something first; until then everybody is heard.
 * When it isn't sure whose words those were, it takes them, and the brain is told that they may not have been meant for it: it
   then answers only what is clearly said to LittleBot.
 
@@ -115,7 +116,8 @@ end how it went (`assistant: the one it talked with: 21 s of talking were theirs
 ### Somebody new
 
 Somebody whose voice LittleBot has never heard gets their answer like anybody else. After it LittleBot asks for their name, and
-from then on it knows them (`assistant.ask_names`, `littlebot/assistant/meeting.py`). Only with **Recognise family voices** on.
+from then on it knows them (`assistant.ask_names`, `littlebot/assistant/meeting.py`). Only with **Recognise family voices** on,
+and while LittleBot listens to whoever started the conversation (`listen_to: starter`).
 How it goes, what is kept and what isn't: [VOICES.md](VOICES.md#1-set-it-up).
 
 ### When everybody is heard: whoever asked first is answered
@@ -218,7 +220,7 @@ Both are opt-in and run on the robot only (only a name reaches the brain, never 
   clearly sounds like someone else switches at once.)
 * **Voice and face together**: a voice that isn't clear on its own but is closest to the one grown-up in front of
   the camera is them. With face recognition on and no voice to go on, the one grown-up in view is "probably" them.
-* **Learning by talking**: say "I'm Ali" (or "it's her dad") and that turn's voiceprint is kept for you; turns it is
+* **Learning by talking**: say "I'm Ali" (or "I'm her dad") and that turn's voiceprint is kept for you; turns it is
   very sure about sharpen your voiceprint over time (a few at most, oldest first: recordings are never pushed out).
 * **Faces**: blurred and turned-away faces are no longer compared (that's where most wrong or missed matches came
   from); new samples must be sharp and facing the camera too.

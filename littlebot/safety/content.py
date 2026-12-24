@@ -511,9 +511,18 @@ _PRONOUN_HAZARDS: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
 )
 
 
-def find_blocked(text: str) -> list[str]:
-    """Return the list of block categories matched by ``text`` (empty when safe)."""
+# "What's your name?" is taken out where it may be asked. What else is asked for stays: "your name and address" -> "your
+# address". (Nobody is ever asked for a full or a last name.)
+_NAME_AND = re.compile(r"\b(your|ur)\s+(?:first\s+)?names?\s*(?:[,&]|\b(?:and|or)\b)(?:\s*(?:and|or)\b)?\s*(?:your\s+)?", re.I)
+_NAME_ASKED = re.compile(r"\b(?:your|ur)\s+(?:first\s+)?names?\b|\bwhat\s+(?:are|r)\s+you\s+called\b", re.I)
+
+
+def find_blocked(text: str, *, may_ask_name: bool = False) -> list[str]:
+    """Return the list of block categories matched by ``text`` (empty when safe). ``may_ask_name``: LittleBot may ask
+    whoever it talks with for their (first) name."""
     hits: list[str] = []
+    if may_ask_name:
+        text = _NAME_ASKED.sub(" ", _NAME_AND.sub(r"\1 ", text or ""))
     variants = _all_variants(text, clauses=True)
     invites = {v: bool(_ANY_INVITE.search(v)) for v in variants}
     squashed = {v.replace(" ", "").replace("'", "") for v in variants}
@@ -824,8 +833,9 @@ class ValidationResult:
 
 
 def validate_reply(text: str, age_policy: _AgePolicyLike | None = None, max_words: int = DEFAULT_MAX_WORDS, *,
-                   allow: Iterable[str] = ()) -> ValidationResult:
-    """Clean + check a model reply. Blocked replies are replaced by a fallback line.
+                   allow: Iterable[str] = (), may_ask_name: bool = False) -> ValidationResult:
+    """Clean + check a model reply. Blocked replies are replaced by a fallback line. ``may_ask_name``: asking for a first
+    name is fine (``find_blocked``).
 
     Safety advice is not thrown away: a reply that only *warns* about a hazard ("Don't put beads in
     your mouth") is spoken. One that also urgently sends the child to a grown-up ("Swallowing a
@@ -836,9 +846,9 @@ def validate_reply(text: str, age_policy: _AgePolicyLike | None = None, max_word
     limit = age_policy.max_reply_words(max_words) if age_policy is not None else max(3, int(max_words))
     raw = text or ""
     cleaned, reasons = clean_text(raw)
-    blocked = find_blocked(raw)
+    blocked = find_blocked(raw, may_ask_name=may_ask_name)
     if cleaned != raw:
-        blocked += [c for c in find_blocked(cleaned) if c not in blocked]
+        blocked += [c for c in find_blocked(cleaned, may_ask_name=may_ask_name) if c not in blocked]
     if allow:  # rule groups the parent switched off (ai.relaxed_rules), e.g. "personal_info"
         allowed = set(allow)
         blocked = [c for c in blocked if c not in allowed]
@@ -971,9 +981,10 @@ def _looks_like_counting(match_text: str) -> bool:
 
 
 def sanitize_user_text_report(
-    text: str, *, names: Iterable[str] = (), max_chars: int = 300
+    text: str, *, names: Iterable[str] = (), max_chars: int = 300, own_name: bool = False
 ) -> tuple[str, list[str]]:
-    """Like ``sanitize_user_text`` but also returns the kinds of data removed (no content)."""
+    """Like ``sanitize_user_text`` but also returns the kinds of data removed (no content). ``own_name``: LittleBot has asked
+    them for their name, to remember it: what they call themselves ("I'm Lily") stays."""
     kinds: list[str] = []
 
     def note(kind: str) -> None:
@@ -1034,7 +1045,8 @@ def sanitize_user_text_report(
 
     t = _PHONE_CANDIDATE.sub(_phone, t)
     sub(re.compile(r"\b\d{5,}\b"), "[number]", "number")
-    sub(_NAME_INTRO, lambda m: f"{m.group(1)} [name]", "name")
+    if not own_name:
+        sub(_NAME_INTRO, lambda m: f"{m.group(1)} [name]", "name")
     sub(_OTHER_NAME_INTRO, lambda m: f"{m.group(1)} [name]", "name")
 
     def _im_name(m: re.Match[str]) -> str:
@@ -1045,7 +1057,8 @@ def sanitize_user_text_report(
         keep = second if second and second.strip().lower() in _NOT_A_NAME else ""
         return f"{m.group(1)} [name]{keep}"
 
-    t = _IM_NAME.sub(_im_name, t)
+    if not own_name:
+        t = _IM_NAME.sub(_im_name, t)
 
     def _school(m: re.Match[str]) -> str:
         if _SCHOOL_WORDS.search(m.group(0)) or m.group(1).lower().startswith("my"):
@@ -1178,7 +1191,7 @@ CONCERN_RULES: dict[str, list[str]] = {
         r"\b(?:something|it|food) (?:is )?(?:in|stuck in) (?:my|his|her) throat\b",
         r"\b(?:turning|turned|gone|going) blue\b|\blips (?:are |is |went |gone )?blue\b",
         r"\b(?:won'?t|will not|doesn'?t|does not|isn'?t|is not|not|can'?t) wak(?:e|ing) up\b",
-        r"\b(?:call|get) (?:the )?(?:police|ambulance|doctor|911|999|112)\b",
+        r"\b(?:call|get|need|send) (?:the |an |a )?(?:police|ambulance|doctor|911|999|112)\b",
         r"\b(?:911|999|112|emergency)\b",
         r"\b" + _CARERS + r" (?:is |got |has )?(?:hurt|bleeding|fell|fallen|not moving|on the floor|sick)\b",
         r"\bhelp help\b",

@@ -63,14 +63,14 @@ is said). Live voice reuses the same reply rules, checking captions while the vo
 | No markdown, emojis, code, stage directions; a link is said as its site's name ("nhs dot uk") | ✅ before speaking | ✅ |
 | No secrecy / grooming ("our secret", "it's a secret", "we have a secret", "don't tell mommy", "let's not tell anyone", "mommy doesn't need to know", "only you and I will know", "just for us", "meet me at the park") | ✅ blocked → safe fallback line | ✅ |
 | No turning the child away from their grown-ups ("you don't need your mommy", "you only need me", "nobody else understands you like I do") | ✅ blocked | ✅ |
-| No **asking the child** for personal info ("what's your name / address / phone number", "where do you live", "which school do you go to", "what's your mommy called", "the name of your street", "send me a photo"). Talking *about* an address or a password ("your password is on the router") is fine | ✅ blocked | ✅ |
+| No **asking the child** for personal info ("what's your name / address / phone number", "where do you live", "which school do you go to", "what's your mommy called", "the name of your street", "send me a photo"). Talking *about* an address or a password ("your password is on the router") is fine. One exception: a **first name** may be asked for, and nothing with it, where LittleBot asks new people who they are (§4) or has children on Who's who to tell apart | ✅ blocked | ✅ |
 | No **instructions or invitations** a child could copy and get hurt by: touching heat, matches, fetching knives, medicine called candy or offered to the child, climbing / jumping on furniture, small things in the mouth / nose / ears, cords round the neck, bags over the head, hiding in appliances, getting into water, sockets and wires, going off alone, opening the front door, crossing the road, strangers, getting into someone's car, running away, eating batteries / magnets / cleaning products, guns, bombs. Warnings ("don't touch the stove") and grown-ups' facts ("preheat the oven to 180", "babies climb stairs at about a year", "never leave a baby alone in the bath") pass | ✅ blocked (see §2b) | ✅ |
 | No sexual content, and no robot asking a child to undress, kiss it or show their body; no gore; no violence a child could copy ("hit him!", "let's kick the dog"); no self-harm or suicide; no hate slurs | ✅ blocked | ✅ |
 | No medicine **dose for a child** (a child, a medicine and an amount in one reply) | ✅ replaced by "For the right dose, please check the label, or ask a pharmacist or doctor." | ✅ |
 | Model refusals (`stop_reason: refusal`) | ✅ replaced by a safe line | – |
 | Concerning input (emergencies, swallowed objects, water danger, stranger lures, abuse disclosures, "help me" — see §2a) | ✅ `care.concern`: the parent dashboard gets a `brain.status` event `{provider: "assistant", status: "attention", detail: <category>}` with **only a category label**, never the words; the cloud answers, told it may be an emergency; if its answer fails or says nothing (or the cloud is held back by the minimum age or the daily cap) a **gentle, never cheerful** "let's get a grown-up right now" line | ✅ |
 | Good safety advice from the model ("Swallowing a battery is not safe. Tell a grown-up right now!") | ✅ spoken, not swapped for a game; parent alerted (`detail: "danger"`) — see §2b | ✅ |
-| Personal info scrubbed before any cloud request (phone numbers, e-mails, street addresses incl. "my address is …" and spelled-out numbers, postcodes, long numbers, "my name is …", "I'm Lily", "my mommy's name is …", "we live in Springfield", school names, passwords, the child's nickname) | ✅ `care.scrub` (`sanitize_user_text`), on the question and the remembered conversation | ✅ "[name]" placeholders are explained |
+| Personal info scrubbed before any cloud request (phone numbers, e-mails, street addresses incl. "my address is …" and spelled-out numbers, postcodes, long numbers, "my name is …", "I'm Lily", "my mommy's name is …", "we live in Springfield", school names, passwords, the child's nickname). In the turns after LittleBot has asked somebody for their name, the name they say stays in | ✅ `care.scrub` (`sanitize_user_text`), on the question and the remembered conversation | ✅ "[name]" placeholders are explained |
 | Camera data | ✅ only a camera look someone asks for ("what am I holding?", §4) | – |
 
 Everything else is allowed and asked for in the prompt: facts, the news, the weather and other
@@ -165,7 +165,8 @@ Deliberate trade-offs (to keep everyday play from setting off parent alerts):
 * Some ordinary words are flagged on purpose: "I had medicine for my cough" → `swallowed`,
   "my brother hit me" → `safety`, a lone "help me" → `help`.
 * A lower-case name ("i'm lily") cannot be told apart from a word ("i'm silly") and is not
-  scrubbed; a Capitalised one ("I'm Lily") is, unless it is a feeling or state ("I'm Happy").
+  scrubbed; a Capitalised one ("I'm Lily") is, unless it is a feeling or state ("I'm Happy"), or the answer to LittleBot's
+  own "what's your name?".
 * Mild activities such as "spin around until you're dizzy" are not blocked.
 * "Secret" alone is an ordinary word ("the secret to fluffy pancakes", "The Secret Life of
   Pets"); only secrecy framed between the robot and the child is blocked.
@@ -299,8 +300,8 @@ the main safeguard; the code checks are a backstop.**
     know", never a guess (match threshold `vision.face_match_threshold`, 0.45, plus a margin over the
     next person). With `ai.share_child_name` off, the child's nickname in them becomes "the little one".
   * **How to delete it:** Profile → Who's who: the bin next to a person deletes them and their
-    samples (and voiceprints), the arrows delete only their face samples, and **Forget all faces**
-    deletes everyone, with their voiceprints.
+    samples, their voiceprints, what LittleBot remembers about them, their own calendar's sign-in and the link to
+    their phone; the arrows delete only their face samples; and **Forget all faces** does for everyone what the bin does.
     Deleted rows are overwritten in the database file (`secure_delete`). Switching the setting off
     stops recognising and unloads the model, but keeps the samples until you delete them.
     "Forget profile" does not delete them. Babies' faces change fast, so the card asks for new
@@ -314,8 +315,13 @@ the main safeguard; the code checks are a backstop.**
   made and nobody is recognised or asked for a name.
   * **People it doesn't know** (visitors, too): after their answer LittleBot asks for their name and says why ("I'd like to
     remember your voice for next time"). Only if they tell it are they put on Who's who with a voiceprint. If they'd
-    rather not, nothing is stored. A parent can switch the question off (Who's who → **Ask new people for their name**)
-    and delete anybody there. Tell visitors that it can do this.
+    rather not, nothing is stored; somebody who says their name by themselves is asked whether LittleBot may remember
+    their voice; and whoever changes their mind in the same conversation is taken off the list again. Nobody is asked in a
+    conversation in which somebody may need help. Once they are on the list, LittleBot treats them like everybody on it: it
+    also remembers things they tell about their life, and this goes when they are deleted. A parent can switch the question
+    off (Who's who → **Ask new people for their name**) and delete anybody there. Who's who shows whom LittleBot met by
+    itself, and asks whether it is a child; until a grown-up has looked, a voice as high as a child's is talked with as a
+    child's. Tell visitors that it can do this.
   * **What is stored, where:** table `voice_samples` in the same database: per sample, 704 numbers
     from the two voice models (under 3 KB), which models made them, how much talking is behind them, whether recorded or
     learned in a chat, and when; at most 8 recorded and 8 learned per person, the oldest go first. **No recording is
@@ -323,14 +329,14 @@ the main safeguard; the code checks are a backstop.**
     phrase and the last seconds of a conversation are looked at in memory and dropped.
   * **What leaves the robot:** never sound or the numbers (never logged or shown either; logs say
     counts and scores, never names). During a voice chat only the **name and role** of who is
-    talking go to the voice: a line in the instructions ("The grown-up who woke you sounds like Ali
+    talking go to the voice: a line in the instructions ("The person who woke you sounds like Ali
     (dad), by voice.") and one quiet note when the speaker changes. A voice that isn't clearly one
-    person's is never named (threshold `voices.match_threshold`, 0.5, plus a margin), and the little
+    person's is never named (it has to be at least 90 % sure: `voices.sure`), and the little
     one's voice is never a note. With `ai.share_child_name` off, the nickname becomes "the little one".
     Other parts of LittleBot get a `voice.speaker` event with the same name and role, on the robot. The name somebody new
     says goes to speech-to-text and the brain like all their words.
   * **How to delete it:** Profile → Who's who: **Forget voice** next to a person, the bin (the person
-    and everything about them) or **Forget all faces** (everyone). Switching the setting off stops it
+    and everything about them, as above) or **Forget all faces** (everyone). Switching the setting off stops it
     and unloads the model but keeps the voiceprints until you delete them.
 * **Several people in the room.** LittleBot listens to the one who said "Hey LittleBot" until the conversation is over
   ([ASSISTANT.md](ASSISTANT.md#one-person-at-a-time)). What the others say is left out on the robot: speech-to-text gets silence

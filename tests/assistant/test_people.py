@@ -97,6 +97,58 @@ def test_what_the_brain_is_told_about_the_child_talking() -> None:
     assert people.talking_notes(ctx, _who(sam, sure=False), now=lambda: clock[0]) == []
 
 
+def test_whoever_it_met_by_itself_is_a_child_if_their_voice_says_so_until_a_grown_up_has_looked() -> None:
+    ctx, _, ali, sam = _ctx()
+    store = PeopleStore(ctx.db)
+    mia = store.add_person("Mia", met=True)
+    for who, voice, child in ((mia, True, True), (mia, False, False), (ali, True, False), (sam, False, True)):
+        assert people.talks_as_a_child(ctx, _who(who), voice) is child
+    assert people.CHILD_VOICE in people.talking_notes(ctx, _who(mia), child_voice=True)
+    assert not any("child" in n for n in people.talking_notes(ctx, _who(mia), child_voice=False))
+    assert not any("child" in n for n in people.talking_notes(ctx, _who(ali), child_voice=True))  # (a high voice)
+    store.update_person(mia["id"], met=False)  # (Who's who was changed on the dashboard, and "a child" isn't ticked)
+    assert not people.talks_as_a_child(ctx, _who(mia), True)
+
+
+def test_whom_it_may_ask_for_a_name() -> None:
+    ctx, _, _, sam = _ctx()
+    cfg = ctx.config
+    assert people.may_ask_name(ctx)  # Sam is a child who talks to it: "which of the children are you?"
+    PeopleStore(ctx.db).delete_person(sam["id"])
+    assert not people.may_ask_name(ctx)
+    ctx.privacy.set(voice_recognition_enabled=True)
+    assert people.may_ask_name(ctx)  # somebody new is asked who they are ...
+    for name, value in (("ask_names", False), ("listen_to", "family")):  # ... unless that is off
+        before = getattr(cfg.assistant, name)
+        setattr(cfg.assistant, name, value)
+        assert not people.may_ask_name(ctx)
+        setattr(cfg.assistant, name, before)
+
+
+def test_what_is_remembered_about_somebody_goes_with_them() -> None:
+    ctx, mem, ali, _ = _ctx()
+    store = PeopleStore(ctx.db)
+    tom = store.add_person("Tom")
+    mem.keep_about("Tom", "Tom has a loose tooth")
+    mem.keep_about("Ali", "Ali takes his coffee black")
+    people.mark_talked(ctx, tom["id"], 5.0)
+    tomas = store.update_person(tom["id"], name="Tomas")
+    assert people.renamed(ctx, "Tom", "Tomas") == 1
+    assert [f for f, _ in mem.about("Tomas", 5)] == ["Tomas has a loose tooth"] and mem.about("Tom", 5) == []
+    other = store.add_person("tomas", "a neighbour")
+    store.delete_person(tom["id"])
+    assert people.forget(ctx, tomas) == 0 and mem.about("Tomas", 5)  # another Tomas is on the list: whose are they?
+    assert people.last_talked(ctx, tom["id"]) is None
+    assert people.renamed(ctx, "Tomas", "Tom") == 0
+    store.delete_person(other["id"])
+    assert people.forget(ctx, other) == 1 and mem.about("Tomas", 5) == []
+    store.delete_person(ali["id"])
+    ctx.config.skills.memory = False
+    assert people.forget(ctx, ali) == 1 and mem.about("Ali", 5) == []  # (also while remembering is switched off)
+    ctx.skills = None
+    assert people.forget(ctx, ali) == people.renamed(ctx, "Ali", "Alan") == 0
+
+
 def test_a_childs_voice_it_cant_name_is_asked_who_it_is() -> None:
     ctx, _, _, _ = _ctx()
     PeopleStore(ctx.db).add_person("Mia", "Ali's nephew", child=True)
@@ -141,6 +193,20 @@ def test_the_diary_keeps_only_sessions_with_someone_recognised() -> None:
     assert not d.worth_reading() and d.turns[1][0] == "Sam?"
     d.add(Who(2, "Sam", "nephew", "voice", True), "we saw a tiger and a bear", "A tiger!")
     assert d.worth_reading() and d.sure == {2: "Sam"}
+
+
+def test_a_name_it_misheard_is_put_right_in_the_diary() -> None:
+    d = people.Diary()
+    for who, words in ((_who({"id": 3, "name": "Tom", "role": ""}), "I went to the zoo"), (None, "is it raining"),
+                       (_who({"id": 1, "name": "Ali", "role": "dad"}), "set a timer")):
+        d.add(who, words, "OK.")
+    tom = {"id": 3, "name": "Tom"}
+    d.put_right(tom, {"id": 3, "name": "Tomas"})
+    assert d.sure == {3: "Tomas", 1: "Ali"} and [t[0] for t in d.turns] == ["Tomas", "Someone", "Ali"]
+    d.put_right({"id": 3, "name": "Tomas"}, None)  # "no, I'd rather not be remembered"
+    assert d.sure == {1: "Ali"} and [t[0] for t in d.turns] == ["Someone", "Someone", "Ali"]
+    d.put_right(tom, {"id": 9, "name": "Kim"})  # (nothing of the kind was written down)
+    assert d.sure == {1: "Ali"}
 
 
 async def test_a_chat_with_a_child_who_says_their_name_is_remembered(monkeypatch: Any) -> None:

@@ -311,8 +311,10 @@ def test_whos_who_shows_the_live_camera_to_line_people_up(phone):
 
 def test_whom_littlebot_listens_to_and_correcting_a_name(phone):
     """Somebody LittleBot met by itself may be called something else than it understood."""
+    from littlebot.vision.faces import PeopleStore
+
     phone.open("home")
-    kim = phone.api("POST", "/people", {"name": "Kym"})["person"]
+    kim = PeopleStore(phone.bot.ctx.db).add_person("Kym", met=True)
     page = phone.open("profile")
     card = page.locator("section.card", has=page.get_by_role("heading", name="Who's who"))
     listen, ask = card.get_by_label("Who LittleBot listens to in a conversation"), card.get_by_role("switch")
@@ -326,11 +328,17 @@ def test_whom_littlebot_listens_to_and_correcting_a_name(phone):
         expect(card.get_by_text("Everything that is said in the room counts", exact=False)).to_be_visible()
         expect(ask).to_be_disabled()  # (nobody is told apart then)
         assert (v := phone.api("GET", "/people")["voices"])["listen_to"] == "anyone" and v["ask_names"] is False
+        met = card.get_by_text("LittleBot met Kym in a conversation on", exact=False)
+        expect(met).to_contain_text("Is this a child? Then tick the box:")
         card.get_by_role("button", name="Change Kym's name").click()
         page.get_by_role("dialog").get_by_label("Name").fill("Kim")
         page.get_by_role("dialog").get_by_role("button", name="Save").click()
         expect(card.get_by_role("button", name="Remove Kim")).to_be_visible()
+        expect(card.get_by_text("in a conversation on", exact=False)).to_have_count(0)  # (a grown-up has looked)
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")  # no sideways scroll
+        card.get_by_role("button", name="Remove Kim").click()
+        expect(page.get_by_role("dialog")).to_contain_text("and what it remembers about them")
+        page.get_by_role("dialog").get_by_role("button", name="Cancel").click()
     finally:  # leave the shared robot as it was
         phone.api("DELETE", f"/people/{kim['id']}")
         phone.api("PUT", "/people/settings", {"listen_to": "starter", "ask_names": True})

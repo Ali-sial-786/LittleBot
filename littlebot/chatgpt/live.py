@@ -341,7 +341,7 @@ LOOKUP_MAX_WORDS = 60  # a hand-off's answer: room for two to four sentences for
 # Rule hits that don't end the call (the words were already said; ending it wouldn't take them back):
 # the voice is told not to do it again instead. Every other rule hit ends the call.
 RULE_NOTES = {
-    "personal_info": "LittleBot's safety rules: don't ask the child for personal details such as their name, "
+    "personal_info": "LittleBot's safety rules: don't ask the child for personal details such as their full name, "
                      "address or school. Carry on with something else.",
     "medicine_dose": "LittleBot's safety rules: don't give medicine doses for a child. Say to follow the label "
                      "or ask a pharmacist or doctor.",
@@ -1080,7 +1080,7 @@ class LiveCall:
             text += "\n" + seen
         if self._director is not None:
             text += SCREEN_INSTRUCTIONS
-        heard = self._voices.intro() if self._voices is not None else ""  # "The grown-up who woke you sounds like Ali"
+        heard = self._voices.intro() if self._voices is not None else ""  # "The person who woke you sounds like Ali"
         if heard:
             text += "\n" + heard
         text += self._browser_instructions()
@@ -1266,6 +1266,8 @@ class LiveCall:
                 text = self._assistant_turn
                 if self._director is not None:
                     self._director.saying(text)  # a card while it talks, not after its turn ends
+            if self._voices is not None:
+                self._voices.said(text)  # "... and what's your name?"
             self._check_reply(text, event.final)
             if not self._voice_face_this_turn and not self._ended.is_set():
                 action = _voice_face(text)
@@ -1282,6 +1284,8 @@ class LiveCall:
             else:
                 self._heard_partial = ""
                 self._caption("heard", event.text)
+                if self.one is not None:
+                    self.one.turn_over(bool(event.text.strip()))
                 if event.text.strip():  # in words: a grown-up; babbling: the little one (the voice may use her name)
                     self._grown_up_spoke_at = now if len(_plain_words(event.text).split()) >= NAMING_MIN_WORDS \
                         else None
@@ -1411,7 +1415,8 @@ class LiveCall:
             return
         from littlebot.assistant.one_to_one import OneToOne, wake_phrase  # noqa: PLC0415
 
-        self.one = OneToOne(voices=self._voices_on, spawn=self._spawn, on_partner=self._with_somebody_else)
+        self.one = OneToOne(voices=self._voices_on, spawn=self._spawn, on_voice=self._whose_voice,
+                            on_partner=self._with_somebody_else)
         self.one.begin(wake_phrase(self.carry), getattr(self.carry, "company", None))
         self.audio.burst_preroll = True  # (OnePersonMic hands it on as fast as the call takes it)
         self.audio.anybody_stops = str(getattr(cfg, "interrupt_voices", "starter")) == "anyone"
@@ -1447,6 +1452,20 @@ class LiveCall:
             return voices if voices is not None and voices.blocked_reason() is None else None
         except Exception:  # noqa: BLE001
             return None
+
+    def _whose_voice(self, heard: Any) -> None:
+        """Whose voice the call is with, as far as all that was heard of it tells (``voices.service.Heard``). When only the
+        people on Who's who get an answer (``assistant.listen_to: family``) and it is surely none of them, the call is
+        over: the voice would answer them."""
+        from littlebot.assistant.meeting import ENOUGH_S  # noqa: PLC0415
+        from littlebot.assistant.one_to_one import NOT_US  # noqa: PLC0415
+
+        if str(getattr(self.ctx.config.assistant, "listen_to", "anyone")) != "family" or self._voice_game_on():
+            return
+        if heard.reason == "unsure" and heard.new is not None and heard.new >= NOT_US and heard.speech_s >= ENOUGH_S:
+            log.info("live voice: whoever is talking isn't on Who's who, and only those are answered "
+                     "(assistant.listen_to: family)")
+            self.end("not one of the family")
 
     def _with_somebody_else(self) -> None:
         """Somebody else said "Hey LittleBot": the conversation is theirs."""
@@ -1778,7 +1797,12 @@ class LiveCall:
             text = text[cut + 2:] if cut >= 0 else text[-CHECK_WINDOW:]
         if not text.strip(" .!?,"):
             return
-        result = validate_reply(text, max_words=10_000, allow=self.ctx.config.ai.relaxed_rules)
+        from littlebot.assistant.people import may_ask_name  # noqa: PLC0415
+
+        checks = {"max_words": 10_000, "allow": self.ctx.config.ai.relaxed_rules}
+        result = validate_reply(text, **checks)
+        if result.blocked and may_ask_name(self.ctx):  # (LittleBot itself tells it to ask somebody new)
+            result = validate_reply(text, **checks, may_ask_name=True)
         rules = [r for r in result.reasons if r in BLOCK_RULES or r == "grownup_redirect"]
         if result.blocked and rules and all(r in RULE_NOTES for r in rules):
             for rule in rules:  # once per turn: the same words are checked again as more arrive
@@ -2599,14 +2623,16 @@ class LiveCall:
             log.debug("live voice: voice recognition failed", exc_info=True)
 
     def _meeting(self) -> Any:
-        """Somebody new is asked for their name (littlebot/assistant/meeting.py), unless that is switched off."""
+        """Somebody new is asked for their name (littlebot/assistant/meeting.py), unless that is switched off, or only the
+        people on Who's who are answered."""
         cfg = self.ctx.config.assistant
-        if not getattr(cfg, "ask_names", False) or str(getattr(cfg, "listen_to", "anyone")) == "anyone":
+        if not getattr(cfg, "ask_names", False) or str(getattr(cfg, "listen_to", "anyone")) != "starter":
             return None
         from littlebot.assistant.meeting import Meeting, Strangers  # noqa: PLC0415
 
         strangers = getattr(getattr(self.ctx, "assistant", None), "strangers", None) or Strangers(self.svc._now)
-        return Meeting(strangers, robot_name=str(self.ctx.config.robot_name))
+        return Meeting(strangers, robot_name=str(self.ctx.config.robot_name),
+                       child=self.ctx.voices._child())  # noqa: SLF001 - the little one's nickname
 
     def _decider_sensors(self, on: bool) -> None:
         """While the call runs, each logged decision (littlebot/decide) also says who face and voice recognition

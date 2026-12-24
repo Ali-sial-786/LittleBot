@@ -7,8 +7,10 @@ import asyncio
 from typing import Any
 
 import pytest
-from talkers import Room, begin, until_over  # tests/assistant is on the path, as for test_lipsync
+from talkers import HearingSTT, Room, begin, until_over  # tests/assistant is on the path, as for test_lipsync
 from test_session import Scripted, _wait
+
+from littlebot.assistant.speech import STTEvent
 
 SAM, KIM, TV = 0, 1, 2
 
@@ -148,9 +150,10 @@ async def test_their_own_hey_littlebot_changes_nothing() -> None:
     assert "taken over" not in brain.asked[1]
 
 
-async def test_started_with_a_button_whoever_talks_first_has_it() -> None:
+@pytest.mark.parametrize("voices", [True, False])
+async def test_started_with_a_button_whoever_talks_first_has_it(voices: bool) -> None:
     room, brain = Room(), Scripted(["Sunny."], ["Rain."])
-    svc, _tts = room.robot(brain)
+    svc, _tts = room.robot(brain, voices=voices)
     room.says(KIM, "what is the weather today", then=1.5)
     room.says(SAM, "did you feed the cat this morning", then=1.5)
     room.says(KIM, "and what about tomorrow", then=1.0)
@@ -159,14 +162,69 @@ async def test_started_with_a_button_whoever_talks_first_has_it() -> None:
     assert room.audio.followed[0] == (KIM, False)
 
 
-async def test_somebody_is_handed_the_conversation() -> None:
-    room = Room()
-    brain = Scripted([("talking_with", '{"name": "Kim", "next": true}'), "Hi Kim!"], ["Seven."])
+@pytest.mark.parametrize("apart_s", [1.5, 0.3])
+async def test_the_babys_babbling_doesnt_take_a_conversation_started_with_a_button(apart_s: float) -> None:
+    """... neither in a turn of its own nor right before what Kim says."""
+    room, brain = Room(), Scripted(*[["OK."]] * 4)
     svc, _tts = room.robot(brain)
+    room.says(TV, "", seconds=1.4, then=apart_s)
+    said = ["what is the weather like today", "and how will it be tomorrow", "can you hear me now", "tell me a joke"]
+    for words in said:
+        room.says(KIM, words, then=1.5)
+    await _talk(svc, room, None)
+    assert brain.questions == said
+    if apart_s > 1:  # (else there is a moment of both in what is known of her voice)
+        assert room.audio.whom == KIM
+
+
+@pytest.mark.parametrize("voices", [True, False])
+async def test_somebody_is_handed_the_conversation(voices: bool) -> None:
+    room = Room()
+    brain = Scripted([("talking_with", '{"name": "Kim", "next": true}'), "Hi Kim!"], ["Seven."], ["Twelve."])
+    svc, _tts = room.robot(brain, voices=voices)
     room.says(SAM, "Kim wants to talk to you", then=1.5)
-    room.says(KIM, "how many days has a week", then=1.0)
+    room.says(KIM, "how many days has a week", then=1.5)
+    room.says(SAM, "did you feed the cat this morning", then=1.5)
+    room.says(KIM, "and how many months has a year", then=1.0)
     await _talk(svc, room)
-    assert brain.questions == ["Kim wants to talk to you", "how many days has a week"]
+    assert brain.questions == ["Kim wants to talk to you", "how many days has a week", "and how many months has a year"]
+
+
+class _Eager(HearingSTT):
+    """Speech-to-text that first says "they are probably done" (Deepgram, Cartesia)."""
+
+    async def open(self, on_event: Any) -> Any:
+        stream = await super().open(on_event)
+        told = stream.on_event
+
+        def early(event: STTEvent) -> None:
+            if event.kind == "end_of_turn" and event.text:
+                told(STTEvent("eager_end_of_turn", text=event.text))
+                asyncio.get_running_loop().call_later(0.05, told, event)
+            else:
+                told(event)
+
+        stream.on_event = early
+        return stream
+
+
+@pytest.mark.parametrize("eager", [True, False])
+async def test_the_brain_is_told_once_that_somebody_else_has_it_now(eager: bool) -> None:
+    room, brain = Room(), Scripted(*[["OK."]] * 4)
+    if eager:
+        room.stt = _Eager(room)
+    svc, _tts = room.robot(brain)
+    await svc.start()
+    room.says(SAM, "what is the weather today", then=1.5)
+    await begin(svc, room, SAM)
+    await _wait(lambda: len(svc.history) == 1 and not svc._session._busy(), timeout=10)  # noqa: SLF001
+    room.audio.named(KIM)
+    said = ["tell me a joke please", "and another one if you can", "how tall is the Eiffel Tower"]
+    for words in said:
+        room.says(KIM, words, then=1.5)
+    await until_over(svc, room)
+    assert brain.questions == ["what is the weather today", *said]
+    assert ["somebody else has taken over" in asked for asked in brain.asked] == [False, True, False, False]
 
 
 async def test_a_voice_game_is_for_everybody(monkeypatch: Any) -> None:

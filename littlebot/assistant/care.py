@@ -105,15 +105,16 @@ def _share_name(ctx: Any) -> bool:
     return bool(True if value is None else value)
 
 
-def scrub(ctx: Any, text: str) -> str:
+def scrub(ctx: Any, text: str, *, own_name: bool = False) -> str:
     """``text`` without personal details (``sanitize_user_text_report``) before it goes to the cloud; the child's
-    nickname too unless ``ai.share_child_name``. Logs only the kinds removed."""
+    nickname too unless ``ai.share_child_name``. ``own_name``: LittleBot has just asked them for their name, so what they
+    call themselves stays. Logs only the kinds removed."""
     try:
         from littlebot.safety.content import sanitize_user_text_report  # noqa: PLC0415
 
         name = _nickname(ctx)
         out, kinds = sanitize_user_text_report(text, names=[] if _share_name(ctx) or not name else [name],
-                                               max_chars=SCRUB_MAX_CHARS)
+                                               max_chars=SCRUB_MAX_CHARS, own_name=own_name)
     except Exception:  # noqa: BLE001 - never send the words unchecked: drop them instead
         log.warning("assistant: the privacy scrub failed; the words were not sent", exc_info=True)
         return ""

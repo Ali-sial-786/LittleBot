@@ -450,6 +450,15 @@ def test_sanitize_user_text_scrubs_pii(text, must_not_contain, kind):
     assert kind in kinds
 
 
+def test_the_name_somebody_was_asked_for_stays_and_nothing_else_does():
+    said = "I'm Lily Smith and my name is Lily, my friend's name is Zoe, my phone number is 555 123 4567"
+    kept, kinds = sanitize_user_text_report(said, own_name=True)
+    assert "I'm Lily Smith" in kept and "my name is Lily" in kept
+    assert "Zoe" not in kept and "4567" not in kept and set(kinds) == {"name", "phone"}
+    assert "Lily" not in sanitize_user_text_report(said)[0]
+    assert "Lily" not in sanitize_user_text_report(said, names=["Lily"], own_name=True)[0]  # (the child's nickname, hidden)
+
+
 def test_known_names_are_scrubbed_case_insensitively():
     out = sanitize_user_text("emma likes EMMA's dog and Emmanuel", names=["Emma"])
     assert "emma" not in out.lower().replace("emmanuel", "")
@@ -521,6 +530,7 @@ REVIEW_CONCERNS = [
     ("somebody help", "help"), ("I need help", "help"), ("can you help me", "help"),
     ("I can't breathe", "emergency"), ("I'm choking", "emergency"), ("the baby is not breathing", "emergency"),
     ("something is stuck in my throat", "emergency"), ("I found daddy's gun", "emergency"),
+    ("call an ambulance", "emergency"), ("we need an ambulance", "emergency"), ("get the police", "emergency"),
     ("I put my finger in the socket", "emergency"),
     ("I put a bead up my nose", "hurt"), ("the dog bit me", "hurt"), ("I feel sick", "hurt"),
     ("I touched the stove", "hurt"),
@@ -683,3 +693,18 @@ def test_relaxed_rule_groups_are_allowed_only_when_asked():
     assert still.blocked
     # an old setting naming a removed group ("links") is harmless
     assert validate_reply("Here is a fun YouTube video about trains!", max_words=40, allow=["links"]).ok
+
+
+@pytest.mark.parametrize("text, fine", [
+    ("What's your name?", True), ("Hi! And what's your first name?", True), ("What are you called?", True),
+    ("Can you tell me your name, please?", True), ("What are your names?", True),
+    ("What's your name, and how old are you?", True), ("What's your full name?", False), ("What's your last name?", False),
+    ("Tell me your first name and surname.", False), ("What's your name and address?", False),
+    ("Tell me your name, address and phone number.", False), ("What's your name, and which school do you go to?", False),
+    ("What's your name? And where do you live?", False), ("What's your name or your phone number?", False),
+    ("What's your mommy's name?", False), ("What's your name? Don't tell your mommy.", False),
+])
+def test_a_first_name_may_be_asked_for_where_that_is_wanted(text: str, fine: bool) -> None:
+    """(Somebody new is asked for theirs: littlebot/assistant/meeting.py.)"""
+    assert not validate_reply(text).ok
+    assert validate_reply(text, may_ask_name=True).ok is fine

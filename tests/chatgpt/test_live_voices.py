@@ -142,7 +142,7 @@ async def test_the_voice_knows_who_woke_it_from_the_start(call, caplog):
     svc, server, _audio, _voices, ids, events, _engine = call
     await connect(svc, server, wake_carry(0))
     text = instructions(server)
-    assert "The grown-up who woke you sounds like Ali (dad), by voice." in text
+    assert "The person who woke you sounds like Ali (dad), by voice." in text
     assert C.VOICES_INTRO in text
     assert events[0]["source"] == "wake" and events[0]["person_id"] == ids["Ali"]
     assert "the wake phrase was recognised by voice" in caplog.text and "Ali" not in caplog.text
@@ -156,7 +156,7 @@ async def test_each_turn_is_published_and_a_new_speaker_is_one_quiet_note(call):
     assert C.VOICES_INTRO in instructions(server) and "woke you" not in instructions(server)
     await talk(server, audio, 0, "Can we read a book?")
     await wait_for(lambda: voice_notes(server))
-    assert voice_notes(server) == ["By voice, the grown-up talking now is Ali (dad). Don't announce this; just "
+    assert voice_notes(server) == ["By voice, the person talking now is Ali (dad). Don't announce this; just "
                                    "know it."]
     assert events[-1]["person_id"] == ids["Ali"] and events[-1]["source"] == "turn"
     assert set(events[-1]) == {"person_id", "name", "role", "is_child", "score", "speech_s", "source"}

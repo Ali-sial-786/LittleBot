@@ -489,6 +489,39 @@ async def test_the_voice_it_follows_is_kept_when_the_devices_are_opened_again(ma
     a.close()
 
 
+@pytest.mark.parametrize("fails", [0, 1])
+async def test_what_is_learned_of_the_voice_while_the_devices_open_reaches_the_ears(make, fails: int):
+    """The voiceprint of "Hey LittleBot" is often there before the devices are open. The ears kept it for the next
+    conversation, which then followed somebody who may not even be in the room."""
+    moment, voiceprint = np.full(12000, 0.1, dtype=np.float32), np.ones(512, dtype=np.float32) / np.sqrt(512)
+    told: list[Any] = []
+
+    def prepare(audio: FullDuplexAudio) -> None:
+        opens, tries = audio.engine.open, iter(range(9))
+
+        def slow(*a: Any) -> None:
+            told.append("opening")
+            if next(tries) < fails:
+                raise AudioDeviceError("busy")
+            audio.follow(moment, voiceprint, more=True)
+            opens(*a)
+            told.append("open")
+
+        audio.engine.open = slow
+        audio.engine.follow = lambda moment, voiceprint=None, *, more=False: told.append(
+            (len(moment), voiceprint is not None, more))
+        audio.follow(moment)
+
+    t = make(prepare=prepare)
+    assert told == [*[(12000, False, False), "opening"] * (fails + 1), "open", (24000, True, False)]
+    t.audio.follow(moment, more=True)
+    assert told[-1] == (12000, False, True)
+    t.audio.close()
+    n = len(told)
+    t.audio.follow(moment, more=True)  # a voiceprint that comes when it is over
+    assert len(told) == n
+
+
 async def test_somebody_who_says_its_name_is_the_one_it_follows_then(make, caplog):
     t = make()
     t.hooks()

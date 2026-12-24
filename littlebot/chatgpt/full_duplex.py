@@ -108,6 +108,7 @@ class FullDuplexAudio(la.LiveAudio):
         self.frame_talking: bool | None = None
         self.piece: Piece | None = None  # ... and all there is to know about it
         self._whom: tuple[np.ndarray, np.ndarray | None] | None = None  # the voice it follows: a moment, a voiceprint
+        self._listens = False  # the ears are open: they can be told whom to follow
         self.ducks = 0
 
     # ------------------------------------------------------------ lifecycle
@@ -127,12 +128,13 @@ class FullDuplexAudio(la.LiveAudio):
         e.on_piece, e.on_event = self._from_engine(self._piece), self._from_engine(self._event)
         e.volume, e.mic_gain = self._now_volume(), self._now_gain()
         self.frame_rate, self.heard_since = e.settings.send_rate, None
-        if self._whom is not None:
-            e.follow(*self._whom)
         deadline = time.monotonic() + max(0.0, self.open_retry_s if retry_s is None else retry_s)
         tries = 0
         while True:
             tries += 1
+            whom = self._whom
+            if whom is not None:
+                e.follow(*whom)  # (every time: whoever can't be opened forgets it)
             try:
                 e.open(self.mic_spec, self.speaker_spec, self)
                 break
@@ -142,6 +144,9 @@ class FullDuplexAudio(la.LiveAudio):
                 if tries == 1:
                     log.info("live audio: the speaker or microphone isn't free yet (%s); trying again", err)
                 time.sleep(la.OPEN_RETRY_STEP_S)
+        self._listens = True
+        if self._whom is not whom:  # more is known of the voice than when it began to open (follow(), meanwhile)
+            e.follow(*(self._whom or (None,)))
         if self._muted:
             e.mute()
         self._gone = self._deaf = False
@@ -188,7 +193,8 @@ class FullDuplexAudio(la.LiveAudio):
             self._whom = known, voiceprint if voiceprint is not None else self._whom[1]
         else:
             self._whom = np.array(moment, dtype=np.float32), voiceprint
-        self.engine.follow(moment, voiceprint, more=more)
+        if self._listens:  # (else _open_streams tells them: ears that aren't open keep it for whoever opens them next)
+            self.engine.follow(moment, voiceprint, more=more)
 
     def told(self, theirs: bool) -> None:
         """Whoever is talking now is the one it follows, or isn't (their voiceprint says so): the ears were wrong."""
@@ -208,6 +214,7 @@ class FullDuplexAudio(la.LiveAudio):
 
     def _close_streams(self) -> None:
         e = self.engine
+        self._listens = False
         try:
             e.close(self)
         except Exception:  # noqa: BLE001 - it is closed either way

@@ -547,12 +547,13 @@ class Brain:
                       images: list[bytes] | None = None, mark_day: bool = True,
                       extra: list[str] | None = None,
                       extra_tools: dict[str, tuple[dict[str, Any], Callable[[dict[str, Any]], Any]]] | None = None,
-                      done: list[str] | None = None, first_words: bool = False) -> TurnResult:
+                      done: list[str] | None = None, first_words: bool = False, own_name: bool = False) -> TurnResult:
         """Answer ``text``: sentences go to ``on_sentence`` as they are ready (checked for safety first). Never
         raises (except cancellation); a failure is ``result.error``. ``done``: ``result.done`` is this list, so the
         caller still has what the tools did when the turn is cancelled (they cut in). ``first_words`` (a voice): a
         tool called before anything was said gets a few words of LittleBot's own first (LOOKUP_WORDS), which the
-        model is told it said; they are not in ``result.text``."""
+        model is told it said; they are not in ``result.text``. ``own_name``: what they call themselves isn't taken out
+        of their words (it has asked them for their name: meeting.py)."""
         result = TurnResult()
         if done is not None:
             result.done = done
@@ -570,7 +571,7 @@ class Brain:
             return result
         if worry is not None:
             extra = [*(extra or []), care.emergency_note(worry.category)]
-        sent = care.scrub(self.ctx, text)  # what the cloud sees of their words (the raw words stay on the robot)
+        sent = care.scrub(self.ctx, text, own_name=own_name)  # what the cloud sees of their words (the raw ones stay here)
         history = care.scrub_history(self.ctx, history)
         greeting = _greeting(self.ctx) if first_words and self.first_today() else ""
         splitter = SentenceSplitter()
@@ -972,9 +973,13 @@ def _checked(ctx: Any, text: str) -> tuple[str, bool, str | None]:
     ``concern``: the sentence urged a grown-up about a hazard ("Tell a grown-up right now!"), so the parents are
     alerted (``validate_reply``'s concern category), or None."""
     try:
+        from littlebot.assistant.people import may_ask_name  # noqa: PLC0415
         from littlebot.safety.content import validate_reply  # noqa: PLC0415
 
-        res = validate_reply(text, max_words=10_000, allow=getattr(ctx.config.ai, "relaxed_rules", ()))
+        rules = {"max_words": 10_000, "allow": getattr(ctx.config.ai, "relaxed_rules", ())}
+        res = validate_reply(text, **rules)
+        if not getattr(res, "ok", True) and may_ask_name(ctx):
+            res = validate_reply(text, **rules, may_ask_name=True)
     except Exception:  # noqa: BLE001 - the checker itself failing must not silence LittleBot
         log.debug("assistant: safety check failed to run", exc_info=True)
         return text, True, None

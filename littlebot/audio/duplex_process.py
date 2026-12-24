@@ -725,11 +725,11 @@ class DuplexProcess:
         self._say("understood", level=level)
 
     def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False) -> None:
-        """:meth:`Duplex.follow` (before :meth:`open`: for the conversation it opens)."""
+        """:meth:`Duplex.follow`; right before :meth:`open`: for the conversation it opens."""
         whom = _whom(moment, voiceprint, more)
         with self._out_lock:
             if not self._call.is_open:
-                self._whom = whom
+                self._whom = [] if more else whom  # (more of whom? of nobody the next conversation knows)
                 return
             self._outgoing.extend(("word", m) for m in whom)
             self._send_on()

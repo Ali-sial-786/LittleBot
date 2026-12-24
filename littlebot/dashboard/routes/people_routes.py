@@ -13,6 +13,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import Field
 
+from littlebot.assistant import people as known
 from littlebot.dashboard.deps import DashState, get_dash, log
 from littlebot.dashboard.models import Body, PersonBody, PersonUpdateBody
 from littlebot.vision.faces import (
@@ -105,18 +106,25 @@ async def settings(body: PeopleSettingsBody, dash: DashState = Depends(get_dash)
 @router.put("/{person_id}")
 async def update_person(body: PersonUpdateBody, person_id: int = Path(ge=1),
                         dash: DashState = Depends(get_dash)) -> dict[str, Any]:
-    changes = body.model_dump(exclude_unset=True)
-    person = _faces(dash).store.update_person(person_id, name=changes.get("name"), role=changes.get("role"),
-                                              child=changes.get("child"))
+    changes, store = body.model_dump(exclude_unset=True), _faces(dash).store
+    before = store.person(person_id)
+    person = store.update_person(person_id, name=changes.get("name"), role=changes.get("role"), child=changes.get("child"),
+                                 met=False)  # (a grown-up has looked at what LittleBot wrote down itself)
+    if before is not None and person["name"] != before["name"]:
+        known.renamed(dash.ctx, before["name"], person["name"])  # what it remembers about them goes with them
     return {"ok": True, "person": person, **_view(dash)}
 
 
 @router.delete("/{person_id}")
 async def delete_person(person_id: int = Path(ge=1), dash: DashState = Depends(get_dash)) -> dict[str, Any]:
-    if not _faces(dash).store.delete_person(person_id):
+    store = _faces(dash).store
+    person = store.person(person_id)
+    if person is None or not store.delete_person(person_id):
         raise HTTPException(status_code=404, detail="That person isn't on the list.")
     _forget_calendar(dash, person_id)
-    log.info("who's who: a person and their face samples and voiceprints were deleted from the dashboard")
+    gone = known.forget(dash.ctx, person)
+    log.info("who's who: a person was deleted from the dashboard, with their face samples, their voiceprints and %d "
+             "memories about them", gone)
     return {"ok": True, **_view(dash)}
 
 
@@ -167,8 +175,13 @@ async def check(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
 
 @router.post("/forget-all")
 async def forget_all(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
-    gone = _faces(dash).store.forget_all()
-    log.info("who's who: every face and voice was forgotten from the dashboard (%d people)", gone)
+    store = _faces(dash).store
+    people = store.people()
+    gone = store.forget_all()
+    for person in people:
+        _forget_calendar(dash, person["id"])
+        known.forget(dash.ctx, person)
+    log.info("who's who: everybody was forgotten from the dashboard (%d people)", gone)
     return {"ok": True, "forgotten": gone, **_view(dash)}
 
 
@@ -216,7 +229,7 @@ async def record_voice(body: VoiceRecordBody | None = None, person_id: int = Pat
 async def voice_check(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
     """Who LittleBot thinks is talking: 5 s from its microphone (in memory, dropped), with how close each person's
     voice is, to see that recognition works and how sure it is. Nothing is kept or learned."""
-    from littlebot.voices.engine import EngineUnavailable  # noqa: PLC0415
+    from littlebot.voices.engine import MAX_EMBED_S, EngineUnavailable  # noqa: PLC0415
 
     voices = _voices(dash)
     reason = voices.blocked_reason()
@@ -240,7 +253,8 @@ async def voice_check(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
             "who": match.label if match is not None else None, "threshold": round(float(voices.threshold), 2),
             "sure": None if heard.sure is None else round(heard.sure, 2),
             "new": None if heard.new is None else round(heard.new, 2),
-            "scores": [] if heard.voiceprint is None else voices.compare(heard.voiceprint, heard.speech_s)}
+            "scores": [] if heard.voiceprint is None else
+            voices.compare(heard.voiceprint, min(heard.speech_s, MAX_EMBED_S))}  # (so much of it made the voiceprint)
 
 
 @router.delete("/{person_id}/voice")

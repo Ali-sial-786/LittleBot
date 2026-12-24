@@ -9,6 +9,9 @@ import pytest
 
 from dashboard_fakes import FakeVision, make_client
 
+from littlebot.assistant import people
+from littlebot.skills.hub import SkillHub
+from littlebot.skills.memory import Memory
 from littlebot.vision import faces as F
 from littlebot.vision.imaging import get_cv2
 
@@ -47,6 +50,7 @@ def engine(dctx):
     dctx.vision = PhotoVision()
     eng = FakeEngine()
     dctx.extras["faces"] = F.FaceRecognition(dctx, engine=eng)
+    eng.store = dctx.extras["faces"].store
     return eng
 
 
@@ -112,6 +116,31 @@ async def test_a_child_who_talks_can_be_ticked_and_unticked(authed, engine):
     assert d["person"]["child"] is True and d["person"]["role"] == "nephew"  # (only what was sent changes)
     d = (await authed.put(f"/api/people/{sam['id']}", json={"child": False})).json()
     assert d["person"]["child"] is False
+
+
+async def test_whoever_littlebot_met_by_itself_is_shown_until_a_grown_up_has_looked(authed, engine):
+    mia = engine.store.add_person("Mia", met=True)
+    assert (await authed.get("/api/people")).json()["people"][0]["met"] is True
+    d = (await authed.put(f"/api/people/{mia['id']}", json={"child": True})).json()
+    assert d["person"]["child"] is True and d["person"]["met"] is False
+    assert (await authed.post("/api/people", json={"name": "Ali"})).json()["person"]["met"] is False
+
+
+async def test_what_is_remembered_about_somebody_goes_with_them(authed, engine, dctx):
+    mem = Memory(dctx)
+    dctx.skills = SkillHub(dctx, [mem])
+    ids = {n: (await authed.post("/api/people", json={"name": n})).json()["person"]["id"] for n in ("Tom", "Ali", "Kim")}
+    for name in ids:
+        mem.keep_about(name, f"{name} likes swimming")
+        people.mark_talked(dctx, ids[name], 5.0)
+    await authed.put(f"/api/people/{ids['Tom']}", json={"name": "Tomas"})
+    assert sorted(mem.facts(9)) == ["Ali likes swimming", "Kim likes swimming", "Tomas likes swimming"]
+    await authed.put(f"/api/people/{ids['Ali']}", json={"role": "dad"})
+    await authed.delete(f"/api/people/{ids['Tom']}")
+    assert sorted(mem.facts(9)) == ["Ali likes swimming", "Kim likes swimming"]
+    assert people.last_talked(dctx, ids["Tom"]) is None and people.last_talked(dctx, ids["Ali"]) == 5.0
+    await authed.post("/api/people/forget-all", json={})
+    assert mem.facts(9) == [] and people.last_talked(dctx, ids["Ali"]) is None
 
 
 async def test_the_same_person_twice_is_refused(authed, engine):

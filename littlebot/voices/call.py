@@ -2,13 +2,13 @@
 
 * From the beginning: the wake word keeps what was said with "Hey LittleBot" in memory
   (littlebot/audio/carry.py, ``SpeechCarry.voice_audio``). ``start_from_wake(carry)`` identifies it while
-  the call connects; ``intro()`` then gives the call's instructions "The grown-up who woke you sounds like
+  the call connects; ``intro()`` then gives the call's instructions "The person who woke you sounds like
   Ali (dad), by voice." (or, when it comes too late for them, one quiet note).
 * Each of their turns: ``tap(mic)`` wraps the call's microphone and keeps a copy of what it sends in a small
   in-memory buffer (at most ``TURN_MAX_S``); ``turn_ended(text)`` (their final words, from ChatGPT's
   transcript) cuts it there and identifies it. Every identified turn publishes ``Topics.VOICE_SPEAKER``;
-  when the grown-up talking is someone the voice wasn't told about yet, ONE quiet note goes through
-  ``tell`` ("By voice, the grown-up talking now is Ali (dad). Don't announce this; just know it."). The
+  when the person talking is someone the voice wasn't told about yet, ONE quiet note goes through
+  ``tell`` ("By voice, the person talking now is Ali (dad). Don't announce this; just know it."). The
   little one's voice is never a note.
 * "I'm Ali" (``littlebot.voices.naming``): their voiceprint is learned from that turn when it is one clear
   voice (or from their next turn, when "I'm Ali" alone was too short). When very sure who is talking, the
@@ -61,8 +61,8 @@ QUIET = "Don't announce this; just know it."
 VOICES_INTRO = ("LittleBot also recognises the family's voices, on the robot, and tells you who is talking when it is "
                 "sure. Use only the names LittleBot gives you; never guess who someone is from their voice. When "
                 "someone asks who they are, delegate it to the client as \"who is here\" and wait.")
-WOKE = "The grown-up who woke you sounds like {who}, by voice."
-SPEAKER_NOTE = "By voice, the grown-up talking now is {who}. " + QUIET
+WOKE = "The person who woke you sounds like {who}, by voice."
+SPEAKER_NOTE = "By voice, the person talking now is {who}. " + QUIET
 STOPPED = "LittleBot has stopped recognising voices, so you don't know who is talking by voice any more. " + QUIET
 LEARNED_FIRST = ("LittleBot will now recognise {name}'s voice: it keeps only a voiceprint on the robot, never a "
                  "recording. You may say so in a few words.")
@@ -70,12 +70,19 @@ UNKNOWN_NAME = ("Nobody called {name} is on LittleBot's Who's who list yet, so L
                 "fits, say briefly that a grown-up can add them under Who's who on the Profile page of the dashboard.")
 
 
-ASK = ("You have never heard this person's voice before. When you have answered what they said, ask for their name in one "
-       "short, friendly question, and say why: you would like to remember their voice for next time. When they tell you, "
+ASK = ("You don't know this person's voice. When you have answered what they said, ask {what} in one short, friendly "
+       "question, and say why: you would like to remember their voice for next time. When they tell you their name, "
        "delegate \"their name is: <name>\" to the client at once and wait for what it says. If they'd rather not say, tell "
        "them that's fine. Ask only once.")
-MET = "They told you their name, and LittleBot knows their voice from now on. Say it like this, in your own words: \"{say}\""
+FOR_NAME, WHETHER = "for their name", "whether you are talking with {name}"
+MAY_I = ("They say that they are {name}, and you don't know their voice yet. When you have answered what they said, ask "
+         "in one short, friendly question whether you may remember their voice for next time. If they say yes, delegate "
+         "\"their name is: {name}\" to the client at once and wait for what it says. If they'd rather not, tell them that's "
+         "fine. Ask only once.")
+MET = "They told you their name. Say it like this, in your own words: \"{say}\""
+AND_THEN = " When they answer, delegate \"their name is: <name>\" to the client at once and wait for what it says."
 NOT_MET = "They'd rather not say their name. Say it like this, in your own words: \"{say}\" Don't ask again."
+NOT_THEM = "They aren't who you took them for. Say it like this, in your own words: \"{say}\""
 NAME_IS = re.compile(r"\s*(?:their|the person's|his|her) (?:right |correct )?name is\s*:?\s*[\"“]?(?P<name>[^\n\"”.!?]{1,60})",
                      re.IGNORECASE)
 WHOSE_WAIT_S = 1.0  # for the voiceprints of what they have just said
@@ -129,6 +136,7 @@ class CallVoices:
         self._claim: tuple[int, np.ndarray | None, float] | None = None  # "I'm Ali" too short: (id, voiceprint, until)
         self._claims = 0
         self._named: set[str] = set()
+        self._asking = False  # the voice was told to ask for their name, and hasn't yet
         self.turns = 0
         self.closed = False
 
@@ -140,7 +148,10 @@ class CallVoices:
             return False
 
     def _label(self, m: VoiceMatch) -> str:
-        return _hidden(m.label, self.hide)
+        from littlebot.assistant.people import label  # noqa: PLC0415
+
+        person = self.voices.store.people.person(m.person_id)
+        return _hidden(label(person) if person else m.label, self.hide)  # "Sam (Ali's nephew, a child)"
 
     def summary(self) -> str:
         """For the decision log (littlebot/decide): who the last turn's voice was ("Ali (dad), 0.82")."""
@@ -248,7 +259,7 @@ class CallVoices:
         pcm = np.concatenate(frames) if frames else np.zeros(0, dtype=np.int16)
         del frames
         people = self.voices.store.people.people()
-        claim = naming.claimed(text, people)
+        claim = naming.claimed(text, people, child=self.voices._child())  # noqa: SLF001 - (the little one's nickname)
         heard = await self.voices.analyse(pcm, CALL_RATE, min_speech_s=SHORT_MIN_SPEECH_S, take="last")
         if heard.reason not in ("ok", "unsure", "too_short", "nobody"):
             return  # switched off or no model meanwhile: nothing looked at
@@ -269,7 +280,7 @@ class CallVoices:
             self._pending = [p for p in self._pending if p[2] is None]  # only the newest speaker matters
             self._queue(SPEAKER_NOTE.format(who=self._label(m)), m.person_id)
         log.debug("live voice: turn %d by voice: %s (%.1f s of speech)", turn, heard.reason, heard.speech_s)
-        if await self._somebody_new(text, claim):
+        if await self._somebody_new(text, claim, people):
             return
         if claim is not None:
             self._claimed(claim, heard, now)
@@ -279,43 +290,68 @@ class CallVoices:
             self.voices.improve(heard)
 
     # ------------------------------------------------------------ somebody new (littlebot/assistant/meeting.py)
-    async def _somebody_new(self, text: str, claim: naming.Claim | None) -> bool:
+    async def _somebody_new(self, text: str, claim: naming.Claim | None, people: list[dict[str, Any]]) -> bool:
         """Nobody LittleBot knows is talking: the voice is told to ask who they are; or this turn says it, or that they'd
         rather not (True: there is nothing more to it)."""
+        from littlebot.assistant.care import worrying  # noqa: PLC0415
+
         meeting, one = self.meeting, self.one
         if meeting is None or one is None or not self.active:
             return False
+        if worrying(text):
+            meeting.not_now()
+            self._asking = False
+            return False
         heard, voice = await one.whose(WHOSE_WAIT_S), one.partner.voice
+        meeting.heard(text, claim)
         if meeting.waiting:
-            if meeting.declines(text):
+            what, name = meeting.answer(text, people) or ("name" if meeting.told else "", meeting.told)
+            if what == "no":
                 log.info("live voice: they'd rather not say their name: it won't be asked again")
                 self._queue(NOT_MET.format(say=meeting.said_no(voice)), None)
-                return True
-            name = meeting.name_in(text)
-            if name:
-                self._queue(MET.format(say=self._meet(name)), None)
-            return bool(name)
-        if claim is not None and claim.person is None:
-            meeting.told = claim.name
-        if meeting.told and meeting.is_new(heard, voice):
-            self._queue(MET.format(say=self._meet(meeting.told)), None)
+            elif what == "else":
+                self._queue(self._note(NOT_THEM, meeting.not_them()), None)
+            elif what:
+                self._queue(self._meet(name, sure=True if what == "yes" else None), None)
+            else:  # "why do you ask?" is for the voice, which may ask once more (said)
+                meeting.waiting, self._asking = False, True
+            return bool(what)
+        if claim is not None and claim.themselves and claim.person is not None and heard is not None \
+                and self.voices.another_voice(claim.person["id"], heard):
+            meeting.another_voice(claim.name)
+        name = meeting.to_meet(heard, voice, people)
+        if name:
+            self._queue(self._meet(name), None)
             return True
-        if meeting.question(heard, voice):
+        if not self._asking and meeting.question(heard, voice):
             log.info("live voice: a voice it has never heard before (%.1f s of it): the voice asks for their name",
                      voice.seconds)
-            self._queue(ASK, None)
-            meeting.was_asked(voice)
+            self._asking = True
+            name = _hidden(meeting.about.name, self.hide) if meeting.about is not None else ""
+            self._queue(MAY_I.format(name=name) if name and meeting.about.may_i else
+                        ASK.format(what=WHETHER.format(name=name) if name else FOR_NAME), None)
         return claim is not None and claim.person is None
 
-    def _meet(self, name: str) -> str:
-        """The person talking is called ``name``. -> what to say."""
-        said = self.meeting.meet(self.voices, self.one.partner.voice, name, turn=self.turns)
+    def said(self, text: str) -> None:
+        """What the voice is saying (its turn so far): once it has asked for their name, what they say next is the answer."""
+        if self._asking and self.meeting is not None and self.one is not None and self.meeting.asks(text):
+            self._asking = False
+            self.meeting.was_asked(self.one.partner.voice)
+
+    def _meet(self, name: str, sure: bool | None = None) -> str:
+        """The person talking is called ``name`` (``sure``: as for ``Meeting.meet``). -> what to tell the voice."""
+        said = self.meeting.meet(self.voices, self.one.partner.voice, name, sure=sure, turn=self.turns)
         self.one.met()
+        self._asking = False
         person = self.meeting.person
         if person is not None:
             self.told_id = int(person["id"])
             self._pending = [p for p in self._pending if p[2] is None]
-        return _hidden(said, self.hide)
+        return self._note(MET, said)
+
+    def _note(self, note: str, say: str) -> str:
+        """For the voice: ``say``, and what to do with their answer if that is a question."""
+        return note.format(say=_hidden(say, self.hide)) + (AND_THEN if self.meeting.waiting else "")
 
     async def told_name(self, words: str) -> str | None:
         """The voice hands over a name ("their name is: Tom"): what to answer it; None: that isn't one."""
@@ -324,13 +360,13 @@ class CallVoices:
             return None
         name = " ".join(m.group("name").split()[:3])
         await self.one.whose(WHOSE_WAIT_S)
-        if self.meeting.person is not None and str(self.meeting.person["name"]).lower() == name.lower():
+        if self.meeting.person is not None and naming.same_words(self.meeting.person["name"], name):
             return "Done already: LittleBot knows them now."  # (their own words said it as well)
-        return MET.format(say=self._meet(name))
+        return self._meet(name)
 
     def somebody_else(self) -> None:
         """Somebody else has the conversation from now on."""
-        self.latest, self.told_id, self._claim = None, None, None
+        self.latest, self.told_id, self._claim, self._asking = None, None, None, False
         self._pending = [p for p in self._pending if p[2] is None]
         if self.meeting is not None:
             self.meeting.begin()
@@ -365,8 +401,9 @@ class CallVoices:
         self._pending = [p for p in self._pending if p[2] is None]
         if self._claims >= CLAIMS_PER_CALL:
             return
-        result = self.voices.keep_claimed(pid, heard)
-        if result.get("reason") == "too_short":
+        themselves = claim.themselves or self.meeting is None
+        result = self.voices.keep_claimed(pid, heard, themselves=themselves)
+        if result.get("reason") == "too_short" and themselves:
             self._claim = (pid, heard.voiceprint, now + CLAIM_WAIT_S)
             log.info("live voice: they said who they are, too briefly to learn their voice; trying their next turn")
             return

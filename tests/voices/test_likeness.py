@@ -222,8 +222,14 @@ def test_the_second_model_is_used_when_it_is_there_wanted_and_there_is_room(tmp_
         ctx.config.system.memory = "roomy"
         v = service()
         assert v.store.second == "" and v.engine().name == FIRST_NAME and made == [FIRST_NAME]  # not downloaded yet
+        assert v.status()["second_missing"] and not service(second_model="").status()["second_missing"]
+        ctx.config.system.memory = "small"
+        assert not service().status()["second_missing"]  # (it wouldn't be used)
+        ctx.config.system.memory = "roomy"
         (tmp_path / SECOND_NAME).write_bytes(b"model")
+        assert v.status()["second_missing"]  # (as before until LittleBot is restarted)
         v = service()
+        assert not v.status()["second_missing"]
         assert v.store.second == SECOND_NAME and isinstance(v.engine(), Together) and made == [FIRST_NAME, SECOND_NAME]
         assert v.status()["both_models"]
         assert isinstance(service(second_model="").engine(), Engine) and made == [FIRST_NAME]  # not wanted

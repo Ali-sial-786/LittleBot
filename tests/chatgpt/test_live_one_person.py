@@ -211,6 +211,26 @@ async def test_only_the_one_who_started_the_call_is_passed_on(call) -> None:
     assert whose(server.heard, 2).get(KIM, 0.0) < 0.1
 
 
+async def test_a_call_started_with_a_button_is_with_whoever_says_something_first(call) -> None:
+    svc, server, audio, _voices = call
+    server.voice_quiet = True
+    await connect(svc, server, None)
+    one = svc._call.one  # noqa: SLF001
+    await _talk(audio, SAM, 1.2)
+    await asyncio.sleep(0.5)
+    hear(server, "")  # (as the baby's babbling would)
+    await asyncio.sleep(0.2)
+    assert not one.begun and not one.partner.turn
+    await _talk(audio, KIM, 1.5)
+    hear(server, "What's a big cat with stripes?")
+    await wait_for(lambda: audio.whom == KIM and one.partner.known)
+    await _talk(audio, SAM, 1.5)
+    await asyncio.sleep(0.6)
+    await _talk(audio, KIM, 1.2)
+    await wait_for(lambda: whose(server.heard, 2).get(KIM, 0) > 2.3)
+    assert whose(server.heard, 2).get(SAM, 0.0) < 1.4  # (only what was said before)
+
+
 async def test_somebody_elses_hey_littlebot_hands_it_over(call) -> None:
     svc, server, audio, _voices = call
     await connect(svc, server, called_by(SAM))
@@ -232,17 +252,94 @@ async def test_its_name_over_the_voice_makes_it_listen_not_go_quiet_for_good(cal
     assert audio.dropped == 1 and svc._call._quiet_at is None  # noqa: SLF001
 
 
+def _says(server: FakeOpenAI, text: str) -> None:
+    """The voice says it."""
+    server.send({"type": "turn.done", "turn": {"role": "assistant", "transcript": text}})
+
+
 async def test_somebody_new_is_asked_for_their_name_and_remembered(call) -> None:
     svc, server, audio, voices = call
     await connect(svc, server, called_by(KIM))
     await _talk(audio, KIM, 2.0)
     hear(server, "What's a big cat with stripes?")
     await wait_for(lambda: any("ask for their name" in n for n in notes(server)))
+    _says(server, "That's a tiger! By the way, I'd love to remember your voice. What's your name?")
     await _talk(audio, KIM, 1.0)
     hear(server, "I'm Kim.")
-    await wait_for(lambda: any("LittleBot knows their voice from now on" in n and "Kim" in n for n in notes(server)))
+    await wait_for(lambda: any("They told you their name" in n and "Kim" in n for n in notes(server)))
     kim = next(v for v in voices.store.known() if v.name == "Kim")
     assert np.dot(kim.centre, voiceprint(KIM)) > 0.99
+
+
+async def test_no_is_only_an_answer_to_what_the_voice_has_asked(call) -> None:
+    svc, server, audio, voices = call
+    await connect(svc, server, called_by(KIM))
+    meeting = svc._call._voices.meeting  # noqa: SLF001
+    await _talk(audio, KIM, 2.0)
+    hear(server, "What's a big cat with stripes?")
+    await wait_for(lambda: any("ask for their name" in n for n in notes(server)))
+    _says(server, "That's a tiger! Do you want to hear more about tigers?")
+    await _talk(audio, KIM, 1.0)
+    hear(server, "No.")
+    await wait_for(lambda: svc._call._voices.turns == 2)  # noqa: SLF001
+    await asyncio.sleep(0.5)
+    assert not any("rather not say" in n for n in notes(server)[1:] if "ask for their name" not in n) and not meeting.asked
+    _says(server, "All right. And what's your name? I'd like to know your voice next time.")
+    await wait_for(lambda: meeting.waiting)
+    await _talk(audio, KIM, 1.0)
+    hear(server, "Why do you want to know that?")
+    await wait_for(lambda: not meeting.waiting)  # (the voice explains, and may ask once more)
+    _says(server, "So that I know who I'm talking with. Who are you, then?")
+    await wait_for(lambda: meeting.waiting)
+    await _talk(audio, KIM, 1.0)
+    hear(server, "No thanks.")
+    await wait_for(lambda: any(n.startswith("They'd rather not say their name") for n in notes(server)))
+    assert sum("ask for their name" in n for n in notes(server)) == 1
+    assert {v.name for v in voices.store.known()} == {"Sam"}
+
+
+@pytest.mark.parametrize(("answer", "sams"), [("Yes, that's me.", 2), ("No.", 1)])
+async def test_a_name_on_the_list_in_another_voice_is_checked(call, answer: str, sams: int) -> None:
+    svc, server, audio, voices = call
+    await connect(svc, server, called_by(KIM))
+    await _talk(audio, KIM, 2.0)
+    hear(server, "I'm Sam.")
+    await wait_for(lambda: any("Are you the Sam I know?" in n and "their name is: <name>" in n for n in notes(server)))
+    await _talk(audio, KIM, 1.0)
+    hear(server, answer)
+    await wait_for(lambda: any(("I'll know your voice better" if sams == 2 else "What else can I call you") in n
+                               for n in notes(server)))
+    (sam,) = voices.store.people.people()
+    assert voices.store.count(sam["id"]) == sams
+
+
+@pytest.mark.parametrize(("answer", "known"), [("Yes, please.", {"Sam", "Kim"}), ("No thanks.", {"Sam"})])
+async def test_whoever_says_their_name_unasked_is_asked_whether_to_remember_their_voice(call, answer: str,
+                                                                                        known: set[str]) -> None:
+    svc, server, audio, voices = call
+    await connect(svc, server, called_by(KIM))
+    await _talk(audio, KIM, 2.0)
+    hear(server, "Hi, I'm Kim! What's a big cat with stripes?")
+    await wait_for(lambda: any("whether you may remember their voice" in n and "Kim" in n for n in notes(server)))
+    assert {v.name for v in voices.store.known()} == {"Sam"}
+    _says(server, "Hi Kim! That's a tiger. Would it be all right if I remember your voice for next time?")
+    await wait_for(lambda: svc._call._voices.meeting.waiting)  # noqa: SLF001
+    await _talk(audio, KIM, 1.0)
+    hear(server, answer)
+    await wait_for(lambda: any(n.startswith(("They told you their name", "They'd rather not")) for n in notes(server)))
+    assert {v.name for v in voices.store.known()} == known
+
+
+async def test_nobody_is_asked_for_a_name_when_somebody_may_need_help(call) -> None:
+    svc, server, audio, _voices = call
+    await connect(svc, server, called_by(KIM))
+    await _talk(audio, KIM, 2.0)
+    hear(server, "My grandma fell down the stairs and she's not breathing!")
+    await _talk(audio, KIM, 1.0)
+    hear(server, "What do I do now?")
+    await wait_for(lambda: svc._call._voices.turns == 2)  # noqa: SLF001
+    await asyncio.sleep(0.5)
+    assert not any("ask for their name" in n for n in notes(server))
 
 
 async def test_a_name_the_voice_understood_is_handed_over(call) -> None:
@@ -254,6 +351,45 @@ async def test_a_name_the_voice_understood_is_handed_over(call) -> None:
     answer = await svc._call._voices.told_name("their name is: Kim")  # noqa: SLF001
     assert "Kim" in answer and {v.name for v in voices.store.known()} == {"Sam", "Kim"}
     assert await svc._call._voices.told_name("remember: Kim likes tea") is None  # noqa: SLF001
+
+
+async def test_a_call_for_the_family_only_isnt_with_anybody_else(call) -> None:
+    """(assistant.listen_to: family. The voice answers by itself, so the call has to end.)"""
+    svc, server, audio, voices = call
+    svc.ctx.config.assistant.listen_to = "family"
+    await connect(svc, server, called_by(SAM))
+    await _talk(audio, SAM, 2.5)
+    hear(server, "What's a big cat with stripes?")
+    await asyncio.sleep(0.5)
+    ending = svc._call  # noqa: SLF001
+    assert ending.end_reason is None and ending._voices.meeting is None  # noqa: SLF001
+    await svc.stop_session("test")
+    server.channel_ready.clear()
+    await connect(svc, server, called_by(KIM))
+    ending = svc._call  # noqa: SLF001
+    audio.speaker = KIM
+    await wait_for(lambda: ending.end_reason is not None)
+    assert ending.end_reason == "not one of the family"
+    assert {v.name for v in voices.store.known()} == {"Sam"}
+
+
+@pytest.mark.parametrize("ask_names", [True, False])
+async def test_the_voice_may_ask_for_a_name_if_littlebot_may(call, ask_names: bool) -> None:
+    svc, server, _audio, _voices = call
+    svc.ctx.config.assistant.ask_names = ask_names
+    await connect(svc, server, called_by(KIM))
+    _says(server, "Hi there! What's your name?")
+    await asyncio.sleep(0.3)
+    assert any("safety rules" in n for n in notes(server)) is not ask_names
+    _says(server, "And what's your address?")
+    await wait_for(lambda: any("safety rules" in n for n in notes(server)))
+
+
+async def test_a_child_on_the_list_is_no_grown_up(call) -> None:
+    svc, server, _audio, voices = call
+    voices.store.people.update_person(voices.store.known()[0].id, role="Ali's nephew", child=True)
+    await connect(svc, server, called_by(SAM))
+    assert "The person who woke you sounds like Sam (Ali's nephew, a child), by voice." in instructions(server)
 
 
 async def test_somebody_known_isnt_asked(call) -> None:

@@ -12,7 +12,7 @@ import pytest
 from room import EARS, Room, db, rms, voices
 
 from littlebot.audio.duplex import HEY, DuplexSettings, Piece
-from littlebot.audio.duplex_process import Host, Report, _whom, pack_report, unpack_report
+from littlebot.audio.duplex_process import DuplexProcess, Host, Report, _whom, pack_report, unpack_report
 from littlebot.audio.ears.attention import OPEN, SHUT, STEP_S, WAITING, Attention
 from littlebot.audio.ears.follow import BANDS, HOP, LEAST_S, Follower, FollowNet, powers
 from littlebot.audio.ears.one_voice import BLOCKS, LATE, OneVoice, only_theirs
@@ -338,6 +338,14 @@ def test_what_the_ears_think_of_a_piece_survives_the_trip() -> None:
     piece.left_out, piece.held_back = False, True
     p = unpack_report(pack_report(Report(piece, 0.0, 0.0))).piece
     assert (p.left_out, p.held_back) == (False, True)
+
+
+def test_what_is_only_more_of_a_voice_isnt_kept_for_a_conversation_that_doesnt_know_it() -> None:
+    process, moment = DuplexProcess(on_piece=lambda p: None, on_event=lambda what, info: None), np.ones(3200, np.float32)
+    process.follow(moment, more=True)
+    assert process._whom == []
+    process.follow(moment)
+    assert len(process._whom) == 2  # (the moment, and the order: for the one that is opened right after)
 
 
 class Engine:

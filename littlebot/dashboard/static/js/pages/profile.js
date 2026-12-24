@@ -279,6 +279,8 @@ function whosWho(app) {
   });
 
   const label = (p) => (p.role ? `${p.name} (${p.role})` : p.name);
+  const day = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : ` on ${d.toLocaleDateString([], { day: 'numeric', month: 'long' })}`; };
+  const metText = (p) => `LittleBot met ${p.name} in a conversation${day(p.added_at)}. Is this a child? Then tick the box:`;
   const samplesText = (p) => {
     if (!p.samples) return `No samples yet: take about ${state.suggested_samples}.`;
     const when = p.last_sample_days == null ? '' : p.last_sample_days < 1 ? ', newest today' : `, newest ${p.last_sample_days} day${p.last_sample_days === 1 ? '' : 's'} ago`;
@@ -314,7 +316,7 @@ function whosWho(app) {
     const remove = button('', {
       kind: 'danger-outline', small: true, iconName: 'trash', title: 'Remove', ariaLabel: `Remove ${p.name}`,
       onClick: async () => {
-        if (await confirmDialog({ title: `Remove ${p.name}?`, body: 'LittleBot forgets their name, face samples and voiceprints.', confirm: 'Remove', danger: true })) {
+        if (await confirmDialog({ title: `Remove ${p.name}?`, body: 'LittleBot forgets their name, face samples, voiceprints, their own calendar and what it remembers about them.', confirm: 'Remove', danger: true })) {
           const res = await app.act(() => del(`/people/${p.id}`), `${p.name} removed.`);
           if (res) fill(res);
         }
@@ -355,6 +357,7 @@ function whosWho(app) {
         h('div', { class: 'title', text: label(p) }),
         h('div', { class: 'muted', text: samplesText(p) }),
         h('div', { class: 'muted', text: voiceText(p) }),
+        p.met && !p.child ? h('div', { class: 'muted', text: metText(p) }) : null,
         h('label', { class: 'muted' }, isChild, ' A child who talks to LittleBot'),
         p.needs_new_samples ? h('span', { class: 'badge warn mt-1' }, icon('clock'), 'Time for new samples') : null),
       h('div', { class: 'actions' }, take, again, record, forgetVoice, rename, remove));
@@ -368,7 +371,7 @@ function whosWho(app) {
     const v = res.voices;
     if (v && v.blocked === 'off') banners.push(banner('info', 'info', 'Recognising family voices is off', 'Turn on "Recognise family voices" on the Privacy page to record voices and let the voice chat know who is talking.'));
     else if (v && v.blocked) banners.push(banner('warn', 'alert', 'LittleBot can\'t recognise voices right now', v.blocked_detail || ''));
-    else if (v && !v.both_models) banners.push(banner('info', 'info', 'LittleBot can tell voices apart better', 'One of its two voice models is missing on the robot. "scripts/update.py", or "python scripts/download_models.py voices", brings it.'));
+    else if (v && v.second_missing) banners.push(banner('info', 'info', 'LittleBot can tell voices apart better', 'One of its two voice models isn\'t on the robot yet. ".venv/bin/python scripts/download_models.py voices" brings it; then restart LittleBot.'));
     listening.hidden = !v;
     if (v) {
       listenTo.value = v.listen_to;
@@ -409,7 +412,7 @@ function whosWho(app) {
   const forget = button('Forget all faces', {
     kind: 'danger-outline', iconName: 'trash',
     onClick: async () => {
-      if (await confirmDialog({ title: 'Forget every face and voice?', body: 'This deletes everyone on this list, all their face samples and all their voiceprints. It cannot be undone.', confirm: 'Forget all faces', danger: true })) {
+      if (await confirmDialog({ title: 'Forget every face and voice?', body: 'This deletes everyone on this list, with their face samples, voiceprints, own calendars and what LittleBot remembers about them. It cannot be undone.', confirm: 'Forget all faces', danger: true })) {
         const res = await app.act(() => post('/people/forget-all'), 'All faces forgotten.');
         if (res) { fill(res); showShot(null); }
       }
