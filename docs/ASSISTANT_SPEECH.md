@@ -96,6 +96,11 @@ heard differently, names hidden, and counts which you say was right. `--voices 5
 say LittleBot's last 5 answers, times them and saves them in `data/speech_test/` to listen to (a few credits with
 each service; the answers' words go to all of them).
 
+**A test by itself.** `scripts/speech_autotest.py` needs nobody to talk and plays nothing: every voice says the same
+sentences (timed), then ten known sentences go to every listening service at once, half of them with room noise, and
+the words each got wrong are counted. About two minutes and a few credits with each service. A made voice is clearer
+than a child across the room, so check its winner with the comparison above.
+
 **From the dashboard.** The Assistant page's "Voices and models" card changes the same things without
 editing a file: what the wake word starts (`pipeline`), what listens first (`stt`: the others stay behind it
 as backups), what also listens to compare (`stt_shadow`, with `log_words`), the brain (`claude.model`) and the
