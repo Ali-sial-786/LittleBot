@@ -698,7 +698,7 @@ async def test_a_call_already_listening_gets_the_microphone_at_once(rig, caplog)
     r.live.start_session = listening_start
     r.rec.say("hey little bot what is the weather", wake_ended_ago=0.6)
     await until(lambda: r.live.carries and not r.live.carries[0].is_open, what="the microphone handed over")
-    assert "at once (the call's microphone was open already)" in caplog.text
+    await until(lambda: "at once (the call's microphone was open already)" in caplog.text, what="how it was handed over")
 
 
 async def test_without_word_times_the_whole_sentence_is_carried(rig):

@@ -23,7 +23,9 @@ def test_check_audio_help_and_list():
     res = _run(str(SCRIPTS / "check_audio.py"), "--list")
     assert res.returncode == 0, res.stderr[-2000:]
     out = res.stdout
-    assert "PortAudio devices" in out and "Outputs (speakers)" in out and "Result" in out
+    assert "PortAudio devices" in out and "Result" in out
+    # (a computer without any sound hardware, GitHub's for example, may not be able to start PortAudio at all)
+    assert "Outputs (speakers)" in out or "sounddevice/PortAudio unavailable: " in out, out
     assert "Traceback" not in res.stderr
 
 

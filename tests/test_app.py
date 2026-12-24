@@ -212,7 +212,7 @@ def _program(tmp_path: Path, bot: str) -> subprocess.CompletedProcess[str]:
             def start(self): pass
             def broken(self): return []
             def request_shutdown(self, reason, restart=False): self.shutdown_event.set()
-            def shutdown(self, reason): print("stopped")
+            def shutdown(self, reason): print("stopped", flush=True)
         """) + textwrap.dedent(bot) + textwrap.dedent(f"""
         robot.LittleBot.create = classmethod(lambda cls, cfg: Bot2())
         import sys
