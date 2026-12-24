@@ -199,6 +199,8 @@ code, pre, .mono { font-family: var(--mono); font-size: .88em; }
 }
 .stack { display: flex; flex-direction: column; gap: 14px; }
 .stack-sm { display: flex; flex-direction: column; gap: 8px; }
+.big-step { margin: 0; padding: 18px; border-radius: var(--radius-sm); background: var(--surface-2); font-size: 1.25rem; font-weight: 600; text-align: center; }
+.big-step.now { background: var(--brand-soft); color: var(--brand); }
 .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .row.between { justify-content: space-between; }
 .row.nowrap { flex-wrap: nowrap; }

@@ -9,6 +9,9 @@ function statusBadge(value) {
   return h('span', { class: `badge ${cls}`, text: ds.label });
 }
 
+const HEARING_LOOK = { good: ['ok', 'check', 'LittleBot hears you well while it talks'], fair: ['warn', 'info', 'LittleBot hears you, but not every time'],
+  poor: ['danger', 'alert', 'LittleBot has trouble hearing you'], failed: ['danger', 'alert', "The test didn't work"] };
+
 function kv(dl, rows) {
   clear(dl);
   for (const [k, v] of rows) {
@@ -31,6 +34,13 @@ export default {
     const micNote = h('div', { hidden: true });
     const camNote = h('div', { hidden: true });
     const sounds = h('div', { class: 'chips' });
+    const hearNow = h('p', { class: 'big-step', role: 'status', hidden: true });
+    const hearResult = h('div', { class: 'stack-sm' });
+    const hearGo = button('Start the hearing test', { kind: 'primary', iconName: 'mic', onClick: startHearing });
+    const hearStop = button('Stop', { kind: 'ghost', iconName: 'square', onClick: () => app.act(() => post('/audio/hearing-test/stop')) });
+    hearStop.hidden = true;
+    let hearTimer = null;
+    let gone = false;
     const pct = (v) => `${Math.round(v * 100)}%`;
     const volNote = h('p', { class: 'muted', text: 'Volume is capped for little ears.' });
 
@@ -83,6 +93,11 @@ export default {
           h('div', { class: 'card-head' }, h('h2', {}, icon('camera'), 'Camera'), camBadge),
           h('div', { class: 'stack' }, camNote, camKv, follow.el,
             h('div', { class: 'btn-row' }, h('a', { href: '#/camera', class: 'btn soft small' }, icon('camera'), h('span', { text: 'Watch live' }))))),
+        h('section', { class: 'card span-2', id: 'hearing-test' },
+          h('div', { class: 'card-head' }, h('h2', {}, icon('mic'), 'Does it hear you while it talks?')),
+          h('div', { class: 'stack' },
+            h('p', { class: 'muted', text: 'LittleBot talks for a moment, then you talk over it three times. It measures how much of its own voice its ears take out, whether it stops for you and how quickly, and says what would help. About a minute; nothing is recorded.' }),
+            hearNow, h('div', { class: 'btn-row' }, hearGo, hearStop), hearResult)),
         h('section', { class: 'card span-2' },
           h('div', { class: 'card-head' }, h('h2', {}, icon('cpu'), 'Audio devices'),
             button('Scan devices', { kind: 'soft small', iconName: 'refresh', onClick: loadDevices })),
@@ -100,6 +115,36 @@ export default {
       micResult.append(
         res.ok ? banner('ok', 'check', 'Microphone works', res.detail || '') : banner('danger', 'alert', 'Microphone problem', res.detail || ''),
         h('div', { class: 'limit-line' }, h('div', { class: 'row' }, h('span', { text: 'Loudest sound' }), h('span', { class: 'tnum', text: `${Math.round(level * 100)}%` })), h('div', { class: 'progress' }, bar)));
+    }
+
+    async function startHearing() {
+      const r = await app.act(() => post('/audio/hearing-test'));
+      if (r) { clear(hearResult); showHearing(r); }
+    }
+
+    // While it runs, what to do now is asked for again every half second.
+    function showHearing(d) {
+      clearTimeout(hearTimer);
+      hearGo.hidden = d.running;
+      hearStop.hidden = !d.running;
+      hearNow.hidden = !d.running;
+      hearNow.className = `big-step ${d.step === 'talk' ? 'now' : ''}`;
+      setText(hearNow, d.text);
+      if (d.running) { hearTimer = setTimeout(pollHearing, 500); return; }
+      clear(hearResult);
+      const res = d.result;
+      if (!res) return;
+      const [kind, iconName, title] = HEARING_LOOK[res.verdict] || HEARING_LOOK.fair;
+      const list = (items) => h('ul', { style: { margin: 0, paddingLeft: '18px' } }, items.map((t) => h('li', { text: t })));
+      hearResult.append(banner(kind, iconName, title, ''), list(res.found || []));
+      if (res.tips?.length) hearResult.append(h('p', { style: { margin: 0 } }, h('strong', { text: 'What could help' })), list(res.tips));
+    }
+
+    async function pollHearing() {
+      let d;
+      try { d = await get('/audio/hearing-test'); } catch { /* asked again below */ }
+      if (gone) return;
+      if (d) showHearing(d); else hearTimer = setTimeout(pollHearing, 2000);
     }
 
     async function loadDevices() {
@@ -156,8 +201,10 @@ export default {
       if (!d.available) spkResult.append(banner('warn', 'alert', 'Audio unavailable', 'LittleBot has no working audio system right now.'));
     }).catch(() => {});
     get('/vision').then((d) => follow.set(d.follow_faces)).catch(() => {});
+    pollHearing();
 
     return {
+      destroy() { gone = true; clearTimeout(hearTimer); },
       update(st) {
         renderAudio(st.audio || {}, st.privacy);
         renderVision(st.vision || {}, st.privacy);

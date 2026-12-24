@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from littlebot.audio.hearing_test import of as hearing_tests
 from littlebot.core.interfaces import SOUND_NAMES
 from littlebot.dashboard.deps import DashState, get_dash
 from littlebot.dashboard.models import AudioSettingsBody, FaceSimBody, MicTestBody, SayBody, SoundBody, VisionSettingsBody
@@ -67,6 +68,29 @@ async def test_microphone(body: MicTestBody | None = None, dash: DashState = Dep
     seconds = body.seconds if body is not None else 2.0
     result = await audio.test_microphone(seconds)
     return {"ok": True, "result": scrub(dict(result or {}))}
+
+
+# Does it hear you while it talks? About a minute, with what to do now in ``text`` (littlebot/audio/hearing_test.py).
+@router.get("/audio/hearing-test")
+async def hearing_test(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    tests = hearing_tests(dash.ctx)
+    return {**tests.state(), "why_not": None if tests.running else tests.why_not()}
+
+
+@router.post("/audio/hearing-test")
+async def start_hearing_test(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    tests = hearing_tests(dash.ctx)
+    reason = tests.start()
+    if reason is not None:
+        raise HTTPException(status_code=409, detail=reason)
+    return tests.state()
+
+
+@router.post("/audio/hearing-test/stop")
+async def stop_hearing_test(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    tests = hearing_tests(dash.ctx)
+    tests.stop()
+    return tests.state()
 
 
 @router.post("/audio/say")
