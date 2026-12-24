@@ -120,6 +120,7 @@ class DuplexSettings:
     # While one voice is followed, what others say isn't handed over. False: it is, as the ears take that voice out of the
     # room (Piece.send), and the owner says whose words count: it knows better, a moment later (assistant/partner.py)
     leave_out: bool = True
+    anybody_stops: bool = False  # ... and anybody who talks over LittleBot stops it, not only that voice
     named_takes_over: bool = True  # "Hey LittleBot" from somebody else than the one voice that counts: now it is theirs
     speaker_latency_s: float = SPEAKER_LATENCY_S
 
@@ -673,11 +674,12 @@ class Duplex:
         """``audio``: 10 ms of the room; ``theirs``: of the one voice that counts."""
         over = self.talk_over
         one = self._one if self._one is not None and self._one.follower.following else None
+        whose = one if not self.settings.anybody_stops else None  # only this voice may talk over it
         pitch = self._pitch.step(audio, likely is not None and likely >= over.s.likely)
         before = over.state
         what = over.step(likely, level, at, voice_on=voice_on and self.settings.can_stop,
-                         turned_down=self._is_low(at), pitch=pitch, theirs=True if one is None else one.talking,
-                         since_s=0.0 if one is None else one.attention.since_s)
+                         turned_down=self._is_low(at), pitch=pitch, theirs=True if whose is None else whose.talking,
+                         since_s=0.0 if whose is None else whose.attention.since_s)
         talk = over.talk
         speech = talk is not None and at - talk.last < 0.1
         self._talking |= speech and (one is None or one.state != SHUT)

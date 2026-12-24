@@ -89,6 +89,7 @@ class FullDuplexAudio(la.LiveAudio):
 
     stop_words_rate = EARS_RATE
     named_takes_over = leave_out = True  # DuplexSettings (set before open())
+    anybody_stops = False
     fallback: Callable[[], Any] | None = None  # the sound to use when this one can't be opened
 
     def __init__(self, engine: Any, *, memory: EarsMemory | None = None,
@@ -162,7 +163,8 @@ class FullDuplexAudio(la.LiveAudio):
         rate = EARS_RATE if self.burst_preroll else RATE
         return DuplexSettings(over, can_stop=on and not self.stop_words_only, words_stop=on,
                               always_open=not self.half_duplex, paced=self.paced, burst=self.burst_preroll,
-                              send_rate=rate, named_takes_over=self.named_takes_over, leave_out=self.leave_out)
+                              send_rate=rate, named_takes_over=self.named_takes_over, leave_out=self.leave_out,
+                              anybody_stops=self.anybody_stops)
 
     # ------------------------------------------------------------ one voice of several
     @property

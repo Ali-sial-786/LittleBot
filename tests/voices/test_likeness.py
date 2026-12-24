@@ -57,7 +57,8 @@ def test_the_more_alike_and_the_longer_the_surer(size: int) -> None:
     assert K.saved_odds(v, 9.0, v, 3.0) > 3 and K.saved_odds(v, 9.0, some(6, size), 3.0) < -1.5
     assert K.odds(v, 3.0, v, 3.0) > K.odds(v, 3.0, some(6, size), 3.0) + 4
     assert K.saved_odds(v, 9.0, like(v, 0.8), 3.0) > K.saved_odds(v, 9.0, like(v, 0.5), 3.0)
-    assert K.saved_odds(v, 9.0, v, 3.0) > K.saved_odds(v, 9.0, v, 1.0)  # more talking says more, either way
+    # more talking says more, either way (what is heard of one person is more alike, the longer it is)
+    assert K.saved_odds(v, 9.0, like(v, 0.75), 3.0) > K.saved_odds(v, 9.0, like(v, 0.6), 1.0)
     assert K.saved_odds(v, 9.0, some(6, size), 3.0) < K.saved_odds(v, 9.0, some(6, size), 1.0)
 
 

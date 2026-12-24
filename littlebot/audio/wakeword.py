@@ -167,6 +167,8 @@ EARCON_QUIET_NO_EC_SECONDS = 0.8
 EARCON_OVER_SPEECH_VOLUME = 0.6  # x the volume: the earcon when they may still go on (it is cancelled out better)
 TALK_WAIT_SECONDS = 1.5  # never longer (a noisy room is neither): then as if they went on
 PHRASE_MARGIN_S = 0.15  # the recogniser's word times aren't exact: the wake phrase may have begun this much earlier
+PHRASE_S = 0.9  # ... and it takes about this long, when they don't say
+COMPANY_S = 4.0  # somebody talked in the room during the time before it, that long: they may talk on (carry.company)
 WAKE_CUT_MARGIN = 0.03  # start the carried words this much before the wake phrase's end (the recogniser's step)
 CARRY_WAIT_SECONDS = 5.0  # after the wake phrase: keep what they say this long at most until live voice takes over
 # Live voice opens its own stream once this one is closed; what is said in between (~0.1-0.3 s) is lost. So
@@ -1105,7 +1107,7 @@ class WakeWordService(Service):
                     # speaker) the microphone was near silent under narration (0.0001 against 0.01; the robot,
                     # 2026-10-31), and "Hey little bot, stop the video." in one breath had lost "stop the video".
                     carry = None if video and not clean else \
-                        self._carry_from(heard, result, phrase, rec.sample_rate, talking)
+                        self._carry_from(heard, result, phrase, rec.sample_rate, talking, inp)
                     self._detected(phrase, carry, early=early, wake_id=wake_id)
                     if carry is not None:
                         self._carry_on(inp, rec.sample_rate, carry)
@@ -1490,7 +1492,7 @@ class WakeWordService(Service):
         if hit is None:
             return False
         ago, _score, wake_id = hit
-        carry = self._carry_at(heard, max(0, self._fed - int(ago)), rate, MODEL_PHRASE)
+        carry = self._carry_at(heard, max(0, self._fed - int(ago)), rate, MODEL_PHRASE, inp=inp)
         self._detected(MODEL_PHRASE, carry, early=True, wake_id=wake_id)
         self._carry_on(inp, rate, carry)
         return True
@@ -1577,17 +1579,17 @@ class WakeWordService(Service):
             return 0.015 * QUIET_RATIO
 
     def _carry_from(self, heard: PreRoll, result: dict[str, Any], phrase: str, rate: int,
-                    talking: bool = False) -> SpeechCarry:
+                    talking: bool = False, inp: Any = None) -> SpeechCarry:
         """What was said with the wake phrase, for the call: the sentence after it (by the recogniser's word
         times; the whole sentence when there are none)."""
         words = dict(self._phrases).get(phrase) or tuple(phrase.split())
         end, after = wake_phrase_end(result, words, self.cfg.min_confidence)
         cut = None if end is None else max(0, int((end - WAKE_CUT_MARGIN) * rate))
         return self._carry_at(heard, cut, rate, phrase, kept_talking=after > 0 or talking or phrase == FOLLOW_UP,
-                              seconds=wake_phrase_seconds(result, words))
+                              seconds=wake_phrase_seconds(result, words), inp=inp)
 
     def _carry_at(self, heard: PreRoll, cut: int | None, rate: int, phrase: str, *,
-                  kept_talking: bool = False, seconds: float | None = None) -> SpeechCarry:
+                  kept_talking: bool = False, seconds: float | None = None, inp: Any = None) -> SpeechCarry:
         """The carry: what was heard before sample ``cut`` is the wake phrase, the rest is what they said after."""
         carry = SpeechCarry(rate, phrase=phrase, quiet_level=self._quiet_level(),
                             kept_talking=kept_talking, keep_voice=self._voices_on())
@@ -1595,6 +1597,10 @@ class WakeWordService(Service):
         carry.keep_wake_phrase(before)  # who said it (littlebot/voices/call.py); only with keep_voice
         # the assistant's speech-to-text hears it whole, then takes it off the words; and it tells whose voice counts
         carry.keep_phrase(before, None if seconds is None else seconds + PHRASE_MARGIN_S)
+        talked_before = getattr(inp, "talked_before", None)  # (only LittleBot's ears know when somebody talks)
+        if talked_before is not None and cut is not None:
+            began = (self._fed - cut) / float(rate) + (PHRASE_S if seconds is None else seconds) + PHRASE_MARGIN_S
+            carry.company = talked_before(began, COMPANY_S)
         for block in heard.since(cut):
             carry.add(block)
         heard.clear()

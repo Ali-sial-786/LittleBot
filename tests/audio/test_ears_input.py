@@ -171,6 +171,24 @@ def test_it_knows_whether_there_was_a_pause_before(mic, sound):
     assert mic.pause(0.5, 0.1) == 0.0
 
 
+def test_it_knows_whether_anybody_talked_before_that(mic, sound):
+    """... for "Hey LittleBot": is there company in the room?"""
+    mic.open()
+    sound.hear(40, talking=True)
+    assert mic.talked_before(0.0, 4.0) is None  # it has hardly listened yet
+    sound.hear(60)
+    assert mic.talked_before(0.0, 4.0) is None  # (nothing of that was read)
+    while mic.read(0.0) is not None:
+        pass
+    assert mic.talked_before(0.0, 4.0) == pytest.approx(0.4)
+    assert mic.talked_before(1.0, 1.0) == pytest.approx(0.8)
+    assert mic.talked_before(1.2, 4.0) is None and mic.talked_before(5.0, 4.0) is None
+    sound.hear(500, talking=True)  # 10 s
+    while mic.read(0.0) is not None:
+        pass
+    assert mic.talked_before(1.0, 4.0) == 1.0 and mic.talked_before(10.0, 1.0) == 0.0
+
+
 def test_what_is_played_counts_as_taken_out_only_when_the_ears_hear_it(mic, sound, clock):
     """A speaker the ears can't listen to (or none): LittleBot must not hear itself through the microphone."""
     assert not mic.through(clock.now)  # not listening at all

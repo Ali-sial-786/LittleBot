@@ -31,7 +31,7 @@ import numpy as np
 
 from littlebot.assistant.partner import STEP, Part, Partner, was_theirs
 from littlebot.audio import dsp
-from littlebot.voices.likeness import Sketch, first
+from littlebot.voices.likeness import first
 
 log = logging.getLogger("littlebot.assistant")
 
@@ -71,9 +71,9 @@ class OneToOne:
         self.turned_away = 0  # for the log
         self._new_partner()
 
-    def _new_partner(self, others: Sequence[Sketch] = ()) -> None:
+    def _new_partner(self, others: Sequence[Any] = ()) -> None:
         voices = self._voices()
-        self.partner = Partner(others, voices.saved() if voices is not None else None)
+        self.partner = Partner(others, voices.saved() if voices is not None else None, voiceprints=voices is not None)
         self.partner.on_learned = self._learned
 
     def met(self) -> None:
@@ -98,9 +98,11 @@ class OneToOne:
         """... and LittleBot's own ears see to it: nothing of anybody else reaches speech-to-text."""
         return self.following and bool(getattr(self.audio, "follows", False))
 
-    def begin(self, moment: np.ndarray | None) -> None:
+    def begin(self, moment: np.ndarray | None, company: float | None = None) -> None:
         """Somebody has said "Hey LittleBot": ``moment`` (16 kHz float32, they alone). None, or too short to tell anything:
-        whoever talks first has the conversation."""
+        whoever talks first has the conversation. ``company``: for how much (0..1) of the seconds before that somebody
+        talked in the room; None: it isn't known."""
+        self.partner.company(company)
         x = np.zeros(0, dtype=np.float32) if moment is None else np.asarray(moment, dtype=np.float32).reshape(-1)
         self._moment = x if len(x) >= PHRASE_LEAST_S * RATE else None
         if self._moment is not None and self._voices() is not None:
@@ -162,7 +164,7 @@ class OneToOne:
         odds = partner.voice.odds(voiceprint, seconds)
         if odds is not None and (odds < 0 or seconds <= partner.voice.seconds + MORE_S):
             return  # (somebody else was heard louder than them; or there is hardly more of it than the phrase)
-        partner.voice = Sketch(voiceprint, seconds)  # (the phrase is part of it)
+        partner.know(voiceprint, seconds)  # (the phrase is part of it)
         if self.following:
             self._follow(sound[-int(MOMENT_S * RATE):], more=True)
         self._tell()
@@ -224,7 +226,7 @@ class OneToOne:
         """The conversation is with somebody else from here on (None: it will be seen with whom). -> who had it."""
         old = self.partner
         self._keep(old)
-        self._new_partner([*old.others, old.voice] if old.known else old.others)
+        self._new_partner([*old.others, old.voice] if old.voice.seconds else old.others)
         self._moment = moment
         return old
 
@@ -264,8 +266,7 @@ class OneToOne:
         odds = old.voice.odds(voiceprint, seconds)
         if odds is not None and odds >= SAME_PERSON:
             log.info("assistant: \"Hey LittleBot\" by the one it is talking with")
-            partner.voice, partner.others = old.voice, old.others
-            partner.know_family(old.family)
+            partner.was(old)
             self._follow(more=True)
             return
         log.info("assistant: somebody else said \"Hey LittleBot\": the conversation is theirs now")
@@ -338,13 +339,13 @@ class OneToOne:
         while due is not None and partner is self.partner:
             part, (voiceprint, seconds) = due, await self._voiceprint(due.sound())
             due = partner.judged(part, voiceprint, seconds)
-            if partner is self.partner and self.hears_one:
+            if voiceprint is not None and partner is self.partner and self.hears_one:
                 self._tell_ears(part)
 
     def _tell_ears(self, part: Part) -> None:
         """What the ears got wrong about whoever is talking, by the voiceprint of what they have just said."""
         piece = getattr(self.audio, "piece", None)
-        if piece is None or part.sign is None or not self.partner.talks_on(part):
+        if piece is None or not self.partner.talks_on(part):
             return
         if part.odds >= TELL_EARS and piece.left_out:
             self.audio.told(True)

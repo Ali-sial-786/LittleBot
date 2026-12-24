@@ -189,11 +189,14 @@ def dashboard_choice(setting: str, mode: str) -> tuple[bool, object]:
 
 
 def _dashboard_note(setting: str, mode: str) -> None:
+    from littlebot.core.settings import LISTENING
+
     kept, value = dashboard_choice(setting, mode)
     if kept:
+        how = "choose the same under Who's who on the Profile page" if setting in LISTENING else \
+            'press "Back to the config file" on the Assistant page (Voices and models)'
         print(f"Note: the dashboard keeps its own choice for {setting} ({value!r}) and uses it instead of "
-              f"{LOCAL.name}'s. To use the file's, press \"Back to the config file\" on the Assistant page "
-              f"(Voices and models).")
+              f"{LOCAL.name}'s. To use the file's, {how}.")
 
 
 def main(argv: list[str] | None = None) -> int:

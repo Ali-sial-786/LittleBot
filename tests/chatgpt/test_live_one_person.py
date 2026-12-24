@@ -202,10 +202,12 @@ async def test_only_the_one_who_started_the_call_is_passed_on(call) -> None:
     await connect(svc, server, called_by(SAM, 0.6))
     assert audio.whom == SAM and audio.burst_preroll and not audio.leave_out
     assert one_person.INTRO in instructions(server)
+    await _talk(audio, SAM, 1.2)
+    await asyncio.sleep(0.6)
     await _talk(audio, KIM, 1.5)
     await asyncio.sleep(0.6)
-    await _talk(audio, SAM, 1.5)
-    await wait_for(lambda: whose(server.heard, 2).get(SAM, 0) > 1.6)  # (with what came with the wake word)
+    await _talk(audio, SAM, 1.2)
+    await wait_for(lambda: whose(server.heard, 2).get(SAM, 0) > 2.5)  # (with what came with the wake word)
     assert whose(server.heard, 2).get(KIM, 0.0) < 0.1
 
 

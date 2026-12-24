@@ -9,7 +9,8 @@ Keys are dotted strings. Known keys and their defaults are registered in
 settings.
 
 A few settings stand in for a config value (``CONFIG_OVERRIDES``: the voice
-pipeline's services and models, chosen on the Assistant page): the config
+pipeline's services and models, chosen on the Assistant page, and whom
+LittleBot listens to, chosen under Who's who on the Profile page): the config
 file's value is their default, and ``link_config`` copies the dashboard's
 choice into the config at start-up and whenever it changes, so every reader of
 the config uses it. ``reset`` puts the config file's value back.
@@ -34,8 +35,15 @@ log = logging.getLogger(__name__)
 
 _PREFIX = "setting:"
 
+# Whose words count, and whether somebody new is asked for their name (docs/VOICES.md): looked at when a conversation
+# starts, nothing is made from them
+LISTENING: dict[str, tuple[str, str]] = {
+    "assistant.listen_to": ("assistant", "listen_to"),
+    "assistant.ask_names": ("assistant", "ask_names"),
+}
 # setting -> (config section, field): what listens, compares, thinks and speaks (docs/ASSISTANT_SPEECH.md)
 CONFIG_OVERRIDES: dict[str, tuple[str, str]] = {
+    **LISTENING,
     "assistant.pipeline": ("assistant", "pipeline"),
     "assistant.stt": ("assistant", "stt"),
     "assistant.stt_shadow": ("assistant", "stt_shadow"),

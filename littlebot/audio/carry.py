@@ -13,6 +13,9 @@ Whose conversation it is: the wake phrase is also the moment of their voice by w
 everybody else in the room (``moment``; littlebot/audio/ears/follow.py). That works without knowing who it is, and like
 the rest it stays in memory, for this conversation only.
 
+It also says whether anybody was talking in the seconds before "Hey LittleBot" (``company``): a number, no sound. Where
+people talk, or a television, more of it is to be expected (littlebot/assistant/who_said.py).
+
 Who said it: only while "Recognise family voices" is on (``keep_voice``), the carry also holds the wake phrase
 itself and the first ``VOICE_KEEP_SECONDS`` of what followed, for the call to recognise the voice
 (littlebot/voices/call.py, ``voice_audio``); that copy is dropped as soon as the call has looked at it
@@ -126,6 +129,7 @@ class SpeechCarry:
         self.heard_at = time.monotonic() if heard_at is None else heard_at  # when the wake phrase was recognised
         self.lead_s = 0.0  # seconds of it said before the wake phrase was recognised (the rest of that sentence)
         self.quiet_s = 0.0  # how long it has been quiet at its end (a pause: a good moment to hand over)
+        self.company: float | None = None  # somebody talked for so much (0..1) of the seconds before the wake phrase
         # The call took over while the wake word still decides on its earcon (wakeword EARLY_START): the call's
         # microphone tells it how loud they are (``heard``) until it has decided.
         self.levels_wanted = False

@@ -13,10 +13,11 @@ from test_session import Scripted, _wait
 SAM, KIM, TV = 0, 1, 2
 
 
-async def _talk(svc: Any, room: Room, who: int | None = SAM) -> None:
-    """The conversation, begun by ``who``, until everything was said and answered."""
+async def _talk(svc: Any, room: Room, who: int | None = SAM, company: float | None = None) -> None:
+    """The conversation, begun by ``who``, until everything was said and answered. ``company``: people talked in the room
+    before, for so much (0..1) of the time."""
     await svc.start()
-    await begin(svc, room, who)
+    await begin(svc, room, who, company)
     await until_over(svc, room)
 
 
@@ -42,11 +43,12 @@ async def test_their_turn_ends_when_they_stop_though_somebody_talks_on() -> None
 
 
 async def test_they_are_understood_while_somebody_else_talks() -> None:
+    """(The television was on before they said "Hey LittleBot".)"""
     room, brain = Room(), Scripted(["Sunny."])
     svc, _tts = room.robot(brain)
     room.says(TV, "and now the news from around the world")
     room.both((SAM, "what is the weather today"), (TV, "in the north it was cold all night long and windy"), then=1.0)
-    await _talk(svc, room)
+    await _talk(svc, room, company=1.0)
     assert len(brain.questions) == 1 and "what is the weather today" in brain.questions[0]
     assert "the news" not in brain.questions[0]
 

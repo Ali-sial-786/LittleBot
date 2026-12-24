@@ -350,6 +350,7 @@ class AssistantService(Service):
             barge.own_match = float(self.cfg.interrupt_own_match)
         def prepare(audio: Any) -> None:
             audio.family_only = getattr(self.cfg, "interrupt_voices", "anyone") == "family"
+            audio.anybody_stops = getattr(self.cfg, "interrupt_voices", "anyone") == "anyone"
             audio.stop_words_only = self.cfg.interrupt == "stop_word"
             audio.listen_through = self.cfg.interrupt == "words"
             audio.voice_peak_ratio = float(self.cfg.voice_peak_ratio)
@@ -581,9 +582,9 @@ class AssistantService(Service):
                 "brain": self.ctx.config.claude.model, "deep_model": a.deep_model}
 
     def _on_setting(self, event: Event) -> None:
-        from littlebot.core.settings import CONFIG_OVERRIDES  # noqa: PLC0415
+        from littlebot.core.settings import CONFIG_OVERRIDES, LISTENING  # noqa: PLC0415
 
-        if event.get("key") not in CONFIG_OVERRIDES:
+        if event.get("key") not in CONFIG_OVERRIDES or event.get("key") in LISTENING:
             return
         self._remake = True  # at once, so a status asked right after the change shows it
         loop = self._loop

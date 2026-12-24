@@ -626,7 +626,8 @@ class AssistantConfig(_Section):
     # next room, quieter than this at the microphone, never pauses it. The owner talking to it from the same
     # room measured 0.17 to 0.45; raise it if far sounds still pause it, lower it if you have to speak up. 0: off.
     interrupt_near_level: float = Field(default=0.1, ge=0.0, le=0.9)
-    # Whose voice can talk over LittleBot. starter: the one it is talking with (listen_to). anyone: as above. family:
+    # Whose voice can talk over LittleBot. starter: the one it is talking with (listen_to). anyone: whoever talks (their
+    # words are still passed over unless listen_to is anyone too, and then it carries on where it stopped). family:
     # only the voices on Who's who (needs "Recognise family voices" switched on and a voice recording for each
     # person): when the voice pauses for someone, what they say in the next second or two is compared with the
     # family's voiceprints, and for anyone else it plays on and their words are passed over. Too little speech to tell

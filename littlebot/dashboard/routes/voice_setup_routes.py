@@ -15,7 +15,6 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 
-from littlebot.core.settings import CONFIG_OVERRIDES
 from littlebot.dashboard.deps import DashState, get_dash, log
 from littlebot.dashboard.models import Body
 from littlebot.dashboard.scrub import scrub
@@ -152,8 +151,8 @@ async def choose(body: SetupBody, dash: DashState = Depends(get_dash)) -> dict[s
 
 @router.post("/reset")
 async def reset(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
-    """Every choice back to config/local.yaml's."""
-    for key in CONFIG_OVERRIDES:
+    """Every choice of this page back to config/local.yaml's."""
+    for key in SETTING.values():
         dash.ctx.settings.reset(key, source="dashboard")
     log.info("dashboard: voice choices back to the config file's")
     return _setup(dash)

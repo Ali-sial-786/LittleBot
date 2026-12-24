@@ -15,7 +15,7 @@ from pydantic import SecretStr
 from littlebot.assistant.agent import Brain
 from littlebot.assistant.service import AssistantService
 from littlebot.assistant.tts import cartesia as cartesia_mod
-from littlebot.core.settings import CONFIG_OVERRIDES
+from littlebot.core.settings import CONFIG_OVERRIDES, LISTENING
 from littlebot.testing import FakeCallAudio, FakeSTT, FakeTTS
 
 from dashboard_fakes import FAKE_ANTHROPIC_KEY
@@ -86,10 +86,12 @@ async def test_compare_brain_voice_then_everything_back(authed, dctx, svc) -> No
     assert c.claude.model == "claude-sonnet-5-5" and c.assistant.deep_model is None
     assert c.assistant.cartesia_voice == VOICE and c.assistant.pipeline == "cascade"
     assert svc.status()["choices"]["stt_shadow"] == ["assemblyai"]
+    dctx.settings.set("assistant.ask_names", False)
 
     d = (await authed.post("/api/assistant/setup/reset")).json()
     assert not any(x["changed"] for x in d["choices"].values())
-    assert not any(dctx.settings.is_stored(k) for k in CONFIG_OVERRIDES)
+    assert not any(dctx.settings.is_stored(k) for k in CONFIG_OVERRIDES if k not in LISTENING)
+    assert dctx.settings.is_stored("assistant.ask_names")  # another page's choice stays
     assert c.assistant.stt_shadow == ["elevenlabs"] and c.claude.model is None
     assert c.assistant.deep_model == "claude-sonnet-5-5" and c.assistant.pipeline == "auto"
 

@@ -1,7 +1,7 @@
 // Child profile: minimal, optional information. Stored only on the robot.
 
 import { del, get, post, put } from '../api.js';
-import { banner, button, clear, confirmDialog, fmtAge, h, icon, pageHead, setText, tagInput, toast } from '../ui.js';
+import { banner, button, clear, confirmDialog, fmtAge, h, icon, pageHead, promptDialog, setText, switchRow, tagInput, toast } from '../ui.js';
 import { liveStream } from '../livestream.js';
 
 export default {
@@ -198,9 +198,39 @@ function whosWho(app) {
 
   const voiceText = (p) => {
     if (!p.voice_samples) return 'Voice: not set up.';
+    if (p.voice_learned === p.voice_samples) return `Voice: learned in chats (${p.voice_samples} sample${p.voice_samples === 1 ? '' : 's'}). Recording it as well makes LittleBot surer.`;
     const learned = p.voice_learned ? `, ${p.voice_learned} learned in chats` : '';
     return `Voice: set up (${p.voice_samples} sample${p.voice_samples === 1 ? '' : 's'}${learned}).`;
   };
+
+  // Whom LittleBot listens to in a conversation, and whether somebody new is asked for their name
+  // (littlebot/assistant/one_to_one.py, meeting.py): kept on the robot, used from the next conversation on.
+  const listenTo = h('select', { id: 'ww-listen' },
+    h('option', { value: 'starter', text: 'Whoever started the conversation' }),
+    h('option', { value: 'family', text: 'Only the people on this list' }),
+    h('option', { value: 'anyone', text: 'Everybody who talks' }));
+  const LISTEN_HINT = {
+    starter: 'With several people talking, LittleBot only picks up the voice that said "Hey LittleBot", until the conversation is over. Somebody else says "Hey LittleBot": now it listens to them.',
+    family: 'As above, but only people whose voice is on this list get an answer. Guests, new people and the TV don\'t.',
+    anyone: 'Everything that is said in the room counts, whoever started the conversation.',
+  };
+  const listenHint = h('span', { class: 'hint' });
+  const askNames = switchRow({
+    title: 'Ask new people for their name',
+    text: 'Somebody whose voice LittleBot has never heard gets their answer first. Then it asks who they are and puts them on this list with their voiceprint, so it knows them the next time. If they\'d rather not say, nothing is kept. Needs "Recognise family voices" (Privacy).',
+    onChange: async (v) => {
+      const r = await app.act(() => put('/people/settings', { ask_names: v }), v ? 'LittleBot will ask new people for their name.' : 'LittleBot won\'t ask new people for their name.');
+      if (r) fill(r);
+      return r !== null;
+    },
+  });
+  listenTo.addEventListener('change', async () => {
+    const r = await app.act(() => put('/people/settings', { listen_to: listenTo.value }), 'Saved: used from the next conversation on.');
+    fill(r || state);
+  });
+  const listening = h('div', { class: 'stack-sm mt-2', hidden: true },
+    h('div', { class: 'field' }, h('label', { for: 'ww-listen', text: 'Who LittleBot listens to in a conversation' }), listenTo, listenHint),
+    askNames.el);
 
   async function recordVoice(p) {
     const v = state.voices || {};
@@ -304,6 +334,15 @@ function whosWho(app) {
       },
     });
     forgetVoice.hidden = !p.voice_samples;
+    const rename = button('', {
+      kind: 'ghost', small: true, iconName: 'edit', title: 'Change the name', ariaLabel: `Change ${p.name}'s name`,
+      onClick: async () => {
+        const called = await promptDialog({ title: `Change ${p.name}'s name`, label: 'Name', value: p.name, maxLength: 30 });
+        if (!called || called === p.name) return;
+        const res = await app.act(() => put(`/people/${p.id}`, { name: called }), (r) => `Saved: ${r.person?.name || called}.`);
+        if (res) fill(res);
+      },
+    });
     const isChild = h('input', { type: 'checkbox', 'aria-label': `${p.name} is a child who talks to LittleBot` });
     isChild.checked = !!p.child;
     isChild.addEventListener('change', async () => {
@@ -318,7 +357,7 @@ function whosWho(app) {
         h('div', { class: 'muted', text: voiceText(p) }),
         h('label', { class: 'muted' }, isChild, ' A child who talks to LittleBot'),
         p.needs_new_samples ? h('span', { class: 'badge warn mt-1' }, icon('clock'), 'Time for new samples') : null),
-      h('div', { class: 'actions' }, take, again, record, forgetVoice, remove));
+      h('div', { class: 'actions' }, take, again, record, forgetVoice, rename, remove));
   }
 
   function fill(res) {
@@ -329,6 +368,14 @@ function whosWho(app) {
     const v = res.voices;
     if (v && v.blocked === 'off') banners.push(banner('info', 'info', 'Recognising family voices is off', 'Turn on "Recognise family voices" on the Privacy page to record voices and let the voice chat know who is talking.'));
     else if (v && v.blocked) banners.push(banner('warn', 'alert', 'LittleBot can\'t recognise voices right now', v.blocked_detail || ''));
+    else if (v && !v.both_models) banners.push(banner('info', 'info', 'LittleBot can tell voices apart better', 'One of its two voice models is missing on the robot. "scripts/update.py", or "python scripts/download_models.py voices", brings it.'));
+    listening.hidden = !v;
+    if (v) {
+      listenTo.value = v.listen_to;
+      setText(listenHint, LISTEN_HINT[v.listen_to] || '');
+      askNames.set(v.ask_names && v.listen_to === 'starter');
+      askNames.setDisabled(v.listen_to !== 'starter');
+    }
     clear(status).append(...banners);
     clear(list).append(...(res.people || []).map(row));
     if (!(res.people || []).length) list.append(h('p', { class: 'muted', text: 'Nobody added yet.' }));
@@ -353,8 +400,10 @@ function whosWho(app) {
       if (!res) return;
       if (!res.ok) { toast(res.detail || 'The recording didn\'t work.', 'error'); return; }
       const who = res.who ? `LittleBot thinks it's ${res.who}.` : (res.reason === 'too_short' ? 'Too little talking to tell.' : 'Not sure who that is.');
-      const scores = (res.scores || []).map((r) => `${r.name} ${r.score.toFixed(2)}`).join(', ');
-      toast(`${who} ${scores ? `Closeness: ${scores} (needs ${res.threshold.toFixed(2)} and clearly ahead of the next).` : ''}`, res.who ? 'ok' : 'info', 15000);
+      const percent = (x) => `${Math.round(100 * x)}%`;
+      const scores = (res.scores || []).slice(0, 4).map((r) => `${r.name} ${r.sure == null ? r.score.toFixed(2) : percent(r.sure)}`).join(', ');
+      const told = !scores ? '' : res.new == null ? `Closeness: ${scores} (needs ${res.threshold.toFixed(2)} and clearly ahead of the next).` : `How likely: ${scores}, somebody new ${percent(res.new)}.`;
+      toast(`${who} ${told}`, res.who ? 'ok' : 'info', 15000);
     },
   });
   const forget = button('Forget all faces', {
@@ -371,8 +420,8 @@ function whosWho(app) {
     h('div', { class: 'card-head' }, h('h2', {}, icon('person'), 'Who\'s who')),
     h('p', { class: 'muted', text: 'LittleBot can learn to recognise the family on its camera, so the voice chat knows who is in front of it and uses their names. Add each person, then take about 5 samples with only them in front of the camera, about an arm\'s length away, facing it, in good light (turn the head a little between samples). Babies\' faces change fast: take new samples every month or so.' }),
     h('p', { class: 'muted mt-1', text: 'Kept on the robot only: the names and, for each sample, 128 numbers that describe the face. Never the photos. The voice chat is told only the names of the people in view.' }),
-    h('p', { class: 'muted mt-1', text: 'Voices: press Record voice and read three short sentences to LittleBot (about 20 seconds), so the voice chat knows which grown-up is talking, from "Hey LittleBot" on. LittleBot also learns a voice when someone says who they are in a voice chat ("I\'m Ali"), and gets better each time it is sure. Only voiceprints (192 numbers per sample) are kept on the robot, never recordings.' }),
-    status, addForm, h('div', { class: 'btn-row mt-2' }, camToggle), camBox, h('div', { class: 'mt-2' }, list), voiceBox, shotBox,
+    h('p', { class: 'muted mt-1', text: 'Voices: press Record voice and read three short sentences to LittleBot (about 20 seconds), so the voice chat knows which grown-up is talking, from "Hey LittleBot" on. LittleBot also learns a voice when someone says who they are in a voice chat ("I\'m Ali"), and gets better each time it is sure. Only voiceprints (a few hundred numbers per sample) are kept on the robot, never recordings.' }),
+    status, listening, addForm, h('div', { class: 'btn-row mt-2' }, camToggle), camBox, h('div', { class: 'mt-2' }, list), voiceBox, shotBox,
     h('div', { class: 'btn-row mt-2' }, check, voiceCheck, forget));
 
   return {

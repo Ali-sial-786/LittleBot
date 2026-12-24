@@ -39,13 +39,14 @@ import numpy as np
 log = logging.getLogger("littlebot.voices")
 
 FIRST = 512  # numbers in the first model's voiceprint (WeSpeaker's CAM++) ...
-SHARE = 0.5  # ... which has so much of a say in how alike two voiceprints are (their cosine)
+SHARE = 0.4  # ... which has so much of a say in how alike two voiceprints are (their cosine)
 # odds(cosine) = (slope) * (cosine - (even)), both growing with the seconds heard and the seconds known
 SLOPE, SLOPE_HEARD, SLOPE_KNOWN = 15.7, 2.9, 1.1
 EVEN, EVEN_HEARD, EVEN_KNOWN = 0.146, 0.075, 0.040
-BOTH_SLOPE, BOTH_SLOPE_HEARD, BOTH_SLOPE_KNOWN = 15.7, 2.9, 1.1  # the same with both models
-BOTH_EVEN, BOTH_EVEN_HEARD, BOTH_EVEN_KNOWN = 0.146, 0.075, 0.040
+BOTH_SLOPE, BOTH_SLOPE_HEARD, BOTH_SLOPE_KNOWN = 22.5, -0.3, -0.6  # the same with both models
+BOTH_EVEN, BOTH_EVEN_HEARD, BOTH_EVEN_KNOWN = 0.181, 0.096, 0.021
 HEARD_S, KNOWN_S = (0.5, 5.0), (1.0, 10.0)  # what was measured; more than that changes nothing
+HEARD_MOST_S, KNOWN_MOST_S = 3.0, 9.0  # ... within one conversation
 KNOWN = 0.7  # before anything is heard: it is one of the people LittleBot knows (they live here) ...
 SURE = 0.9  # it is them
 NEW = 0.9  # ... it is nobody LittleBot knows
@@ -102,26 +103,33 @@ class Voices:
         """Numbers in a voiceprint."""
         return len(self.middle)
 
-    def _turned(self, voiceprint: np.ndarray, seconds: float, most_s: float) -> tuple[np.ndarray, np.ndarray]:
-        """(the voiceprint turned, how much each of its numbers varies)."""
+    def turned(self, voiceprint: np.ndarray, seconds: float, most_s: float) -> tuple[np.ndarray, np.ndarray]:
+        """(the voiceprint turned, how much each of its numbers varies): what :meth:`fit` takes, of up to ``most_s``
+        seconds (``KNOWN_MOST_S`` of a voice that is known, ``HEARD_MOST_S`` of one that has just been heard)."""
         s = min(most_s, max(0.5, seconds))
         varies = self.people + self.place + self.long * min(1.0, 1.5 / s) + self.short / s
         x = self.turn @ (np.asarray(voiceprint, dtype=np.float32).reshape(-1) * math.sqrt(self.size) - self.middle)
         return x * math.sqrt(x.size / max(1e-9, float(np.sum(x * x / varies)))), varies
 
-    def odds(self, known: np.ndarray, known_s: float, heard: np.ndarray, heard_s: float) -> float:
-        a, va = self._turned(known, known_s, 9.0)
-        b, vb = self._turned(heard, heard_s, 3.0)
+    def fit(self, known: tuple[np.ndarray, np.ndarray], known_s: float, heard: tuple[np.ndarray, np.ndarray],
+            heard_s: float) -> float:
+        """The odds that the two (:meth:`turned`) are one person's."""
+        (a, va), (b, vb) = known, heard
+        product, aa, ab, bb = va * vb, vb * a * a, a * b, va * b * b
 
         def fits(shared: np.ndarray) -> float:
             """How well the two go together if they have so much in common (the logarithm of the likelihood)."""
-            rest = va * vb - shared * shared
-            return float(np.sum(-0.5 * np.log(rest) - 0.5 * (vb * a * a - 2 * shared * a * b + va * b * b) / rest))
+            rest = product - shared * shared
+            return -0.5 * float(np.sum(np.log(rest) + (aa - 2 * shared * ab + bb) / rest))
 
         x = fits(self.people + self.place) - fits(self.place)
         h, k = math.log(min(3.0, max(0.5, heard_s))), math.log(min(10.0, max(1.0, known_s)))
         w = self.worth
         return float(w[0] * x + w[1] * x * h + w[2] * x * k + w[3] * h + w[4] * k + w[5])
+
+    def odds(self, known: np.ndarray, known_s: float, heard: np.ndarray, heard_s: float) -> float:
+        return self.fit(self.turned(known, known_s, KNOWN_MOST_S), known_s, self.turned(heard, heard_s, HEARD_MOST_S),
+                        heard_s)
 
 
 @functools.cache
@@ -173,19 +181,51 @@ def chance(x: float) -> float:
     return 1.0 / (1.0 + math.exp(-min(30.0, max(-30.0, x))))
 
 
+class Look:
+    """A voiceprint of somebody who has just talked for ``seconds``, to be compared with many (:meth:`odds`)."""
+
+    __slots__ = ("voiceprint", "seconds", "turned")
+
+    def __init__(self, voiceprint: np.ndarray, seconds: float) -> None:
+        self.voiceprint, self.seconds = np.asarray(voiceprint, dtype=np.float32).reshape(-1), float(seconds)
+        voices = _voices(self.voiceprint.size)
+        self.turned = None if voices is None else voices.turned(self.voiceprint, self.seconds, HEARD_MOST_S)
+
+    def odds(self, known: Sketch) -> float | None:
+        """That it was whoever ``known`` is of (:func:`odds`); None: can't be compared, or nothing is known of them."""
+        mine = known.voiceprint
+        if mine is None:
+            return None
+        voices = _voices(mine.size) if mine.size == self.voiceprint.size else None
+        if voices is None or self.turned is None:
+            return odds(mine, known.seconds, self.voiceprint, self.seconds)
+        if known.turned is None:
+            known.turned = voices.turned(mine, known.seconds, KNOWN_MOST_S)
+        return voices.fit(known.turned, known.seconds, self.turned, self.seconds)
+
+
 class Sketch:
     """The voiceprint of somebody who goes on talking: every stretch of them makes it better."""
 
     def __init__(self, voiceprint: np.ndarray | None = None, seconds: float = 0.0) -> None:
         self._sum: np.ndarray | None = None
         self.seconds = 0.0
+        self.turned: tuple[np.ndarray, np.ndarray] | None = None  # (Look.odds' own)
         if voiceprint is not None:
             self.add(voiceprint, seconds)
+
+    def plus(self, voiceprint: np.ndarray, seconds: float) -> Sketch:
+        """Another one: this one and ``seconds`` more."""
+        s = Sketch()
+        s._sum, s.seconds = self._sum, self.seconds  # (add never changes it in place)
+        s.add(voiceprint, seconds)
+        return s
 
     def add(self, voiceprint: np.ndarray, seconds: float) -> None:
         """Another ``seconds`` of them, as a voiceprint of unit length."""
         if seconds <= 0:
             return
+        self.turned = None
         v = np.asarray(voiceprint, dtype=np.float32).reshape(-1) * np.float32(seconds)
         if self._sum is None or self._sum.size != v.size:  # (another model made this one: the old ones don't compare)
             self._sum, self.seconds = v, float(seconds)
@@ -253,5 +293,5 @@ def tell(voiceprint: np.ndarray, seconds: float, people: Sequence[tuple[Hashable
     return Guess(saved.keys[best], likely[best], new)
 
 
-__all__ = ["FIRST", "KNOWN", "NEW", "SURE", "Guess", "Saved", "Sketch", "Voices", "alike", "chance", "cosine_odds", "first",
+__all__ = ["FIRST", "KNOWN", "NEW", "SURE", "Guess", "Look", "Saved", "Sketch", "Voices", "alike", "chance", "cosine_odds", "first",
            "halves", "odds", "saved_odds", "side_by_side", "tell"]

@@ -30,7 +30,8 @@ RATE = 16000
 PIECE_S = 0.02
 GRACE_S = 1.5  # a sound LittleBot plays reaches the ears within this time, or they don't hear that speaker
 PLAYING_S = 1.0  # after the last sound from the speaker it still counts as playing this long
-TALK_S = 4.0  # how far back talked() can look
+TALK_S = 14.0  # how far back talked() can look
+LEAST_BEFORE_S = 1.0  # talked_before() has to know at least so much
 
 
 class EarsInput(SoundDeviceInput):
@@ -95,6 +96,15 @@ class EarsInput(SoundDeviceInput):
         with self._ready:
             flags = list(self._talking)[-round(seconds / PIECE_S):]
         return sum(flags) * PIECE_S
+
+    def talked_before(self, ago: float, seconds: float) -> float | None:
+        """For how much (0..1) of the ``seconds`` before ``ago`` seconds ago somebody in the room was talking; None: it was
+        hardly listening then. (Counted back from what read() gave last.)"""
+        with self._ready:
+            flags, waiting = list(self._talking), len(self._pieces)
+        last = len(flags) - waiting - round(ago / PIECE_S)
+        known = flags[max(0, last - round(seconds / PIECE_S)):max(0, last)]
+        return sum(known) / len(known) if len(known) * PIECE_S >= LEAST_BEFORE_S else None
 
     def pause(self, since: float, until: float) -> float:
         """The longest time nobody in the room was talking between ``since`` and ``until`` seconds ago."""

@@ -119,8 +119,13 @@ assistant:  # the fast voice pipeline (docs/ASSISTANT.md): speech-to-text -> Cla
   # interrupt_raised_at_their_pitch: true   # a shout interrupts only at the pitch of the voice it answers
   # interrupt_own_match: 0.5   # 0.5: a sound that matches what the speaker played is its own voice
   # voice_peak_ratio: 0        # 1.5: the voice's loud syllables kept under 1.5 times its usual loudness
-  first_speaker: true    # the first voice of a round is answered as soon as it stops, even in a busy room; only it
-                         # can talk over the answer; anyone may talk once the answer was said (docs/ASSISTANT.md)
+  listen_to: starter     # whose words count (docs/ASSISTANT.md). starter: whoever said "Hey LittleBot", known or not, to
+                         # the end of the conversation; family: the same, and only people on Who's who; anyone: everybody
+  interrupt_voices: starter  # whose voice can talk over it: starter (the one it is talking with) | family | anyone
+  ask_names: true        # somebody it has never heard before gets their answer, then it asks for their name and puts
+                         # them on Who's who with their voice (only with "Recognise family voices" on; docs/VOICES.md)
+  first_speaker: true    # listen_to: anyone, or voices that can't be told apart: the first voice of a round is answered
+                         # as soon as it stops, even in a busy room; anyone may talk once the answer was said
   floor_level_db: 12     # that voice: as loud as it was, give or take this (people further away are quieter)
   busy_end_of_turn_ms: 800  # busy room: their turn ends this long after THEIR voice stopped (x1.4 for a child)
   people_memories: true  # after a chat with someone it recognised, keep what it learned about the people it knows

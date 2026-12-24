@@ -40,6 +40,8 @@ class HearingMic(ExclusiveMic):
         self.talking = False  # ...and still is
         self.pause_s = 1.0  # nobody was talking for this long before what they say now
         self.words: np.ndarray | None = None  # what the ears themselves made of it
+        self.company: float | None = None  # how much of the time before that somebody talked
+        self.asked_before: list[tuple[float, float]] = []
 
     def spot(self, **kinds: float) -> None:
         """The ears know a word: ``wake=0.95``."""
@@ -51,6 +53,10 @@ class HearingMic(ExclusiveMic):
     def pause(self, since: float, until: float) -> float:
         assert since > until > 0
         return self.pause_s
+
+    def talked_before(self, ago: float, seconds: float) -> float | None:
+        self.asked_before.append((ago, seconds))
+        return self.company
 
     def through(self, since: float) -> bool:
         return True
@@ -183,6 +189,19 @@ async def test_a_long_question_starts_the_call_while_it_is_being_asked(erig):
     r.rec.partial_text = "hey little bot what's the"
     await until(lambda: r.live.calls, what="live voice started")
     assert r.live.carries[0].kept_talking and not _sounds(r.out)  # no sound into their question
+
+
+async def test_whether_anybody_talked_before_goes_along(erig):
+    """People were talking, or the television: more of it is to be expected (littlebot/assistant/who_said.py)."""
+    r = await erig()
+    await _listening(r)
+    r.mic.company = 0.8
+    await until(lambda: r.rec.fed > 2 * 16000, what="two seconds heard")
+    r.rec.say("hey little bot what is the weather", wake_ended_ago=1.0)
+    await until(lambda: r.live.calls, what="live voice started")
+    assert r.live.carries[0].company == 0.8
+    (ago, seconds), = r.mic.asked_before
+    assert seconds == 4.0 and 1.9 <= ago <= 2.4  # (the words after it, the wake phrase, and a little more)
 
 
 async def test_not_sure_enough_is_no_call_either_way(erig):
@@ -487,6 +506,7 @@ async def test_a_better_microphone_is_taken_when_nobody_is_talking_and_nothing_p
     await until(lambda: len(r.mic.openers) > opened, what="opened again")
     assert asked == ["littlebot-wake"] * 3
     await _listening(r)
+    r.mic.talk_s = 0.7  # (the song has only just ended: somebody in the room must have said it)
     r.rec.say("hey little bot")
     await until(lambda: r.live.calls, what="live voice started")
     assert r.mic.conflicts == 0

@@ -392,10 +392,12 @@ async def test_a_4gb_board_keeps_the_model_while_switched_on(vctx, monkeypatch):
     await voices.stop()
 
 
-async def test_hey_littlebot_warms_the_model_up(vctx, monkeypatch):
+@pytest.mark.parametrize("why", ["a voice is known", "one person at a time"])
+async def test_hey_littlebot_warms_the_model_up(vctx, monkeypatch, why):
     import asyncio
 
     made: list[FakeSpeakerEngine] = []
+    vctx.config.assistant.listen_to = "anyone"
     monkeypatch.setattr(S, "SpeakerEngine", lambda path, *, threads=2: made.append(FakeSpeakerEngine()) or made[-1])
     monkeypatch.setattr(S, "sherpa_installed", lambda: True)
     voices = VoiceRecognition(vctx)
@@ -403,9 +405,12 @@ async def test_hey_littlebot_warms_the_model_up(vctx, monkeypatch):
     await voices.start()
     vctx.bus.publish(S.WAKE_TOPIC, {"phrase": "hey little bot"})
     await asyncio.sleep(0.1)
-    assert not made  # nobody has a voiceprint: nothing to recognise, nothing loaded
-    ali = add_person(voices, "Ali", "dad")
-    voices.store.add(ali, FakeSpeakerEngine().table[0], vstore.RECORDED)
+    assert not made  # nobody has a voiceprint, and it listens to everybody: nothing to recognise, nothing loaded
+    if why == "a voice is known":
+        ali = add_person(voices, "Ali", "dad")
+        voices.store.add(ali, FakeSpeakerEngine().table[0], vstore.RECORDED)
+    else:  # whoever started the conversation is told from everybody else
+        vctx.config.assistant.listen_to = "starter"
     vctx.bus.publish(S.WAKE_TOPIC, {"phrase": "hey little bot"})
     for _ in range(50):
         if voices.status()["loaded"]:
@@ -413,6 +418,27 @@ async def test_hey_littlebot_warms_the_model_up(vctx, monkeypatch):
         await asyncio.sleep(0.02)
     assert voices.status()["loaded"] and len(made) == 1
     await voices.stop()
+
+
+async def test_a_robot_with_room_has_the_models_ready_for_the_first_conversation(vctx, monkeypatch):
+    import asyncio
+
+    made: list[FakeSpeakerEngine] = []
+    monkeypatch.setattr(S, "SpeakerEngine", lambda path, *, threads=2: made.append(FakeSpeakerEngine()) or made[-1])
+    monkeypatch.setattr(S, "sherpa_installed", lambda: True)
+    monkeypatch.setattr(S, "READY_AFTER_S", 0.05)
+    for roomy in (False, True):
+        monkeypatch.setattr(S.memory, "roomy_for", lambda ctx, roomy=roomy: roomy)
+        voices = VoiceRecognition(vctx)
+        monkeypatch.setattr(voices, "model_path", lambda: type("P", (), {"is_file": lambda self: True})())
+        await voices.start()
+        for _ in range(50 if roomy else 10):
+            if voices.status()["loaded"]:
+                break
+            await asyncio.sleep(0.02)
+        assert voices.status()["loaded"] is roomy
+        await voices.stop()
+    assert len(made) == 1
 
 
 def test_view_has_counts_and_the_sentences_but_never_numbers(vctx):

@@ -6,12 +6,13 @@ Only counts reach the browser, never a voiceprint's numbers or the recording.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from littlebot.testing import FakeSpeakerEngine, speaker_tone
-from littlebot.voices.service import SENTENCES, VoiceRecognition
+from littlebot.voices.service import MODEL, SENTENCES, VoiceRecognition
 
 
 @pytest.fixture
@@ -157,6 +158,47 @@ async def test_voice_check_says_who_and_how_close_without_keeping_anything(authe
     assert d["scores"][0]["score"] >= d["threshold"]
     no_numbers({k: v for k, v in d.items() if k != "scores"})
     assert len(dctx.db.query("SELECT * FROM voice_samples")) == before  # nothing learned
+
+
+async def test_whom_it_listens_to_is_a_choice_kept_on_the_robot(authed, voices, dctx):
+    d = (await authed.get("/api/people")).json()
+    assert d["voices"]["listen_to"] == "starter" and d["voices"]["ask_names"] is True  # the config file's
+    r = await authed.put("/api/people/settings", json={"ask_names": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["voices"]["ask_names"] is False and r.json()["voices"]["listen_to"] == "starter"
+    assert dctx.config.assistant.ask_names is False and dctx.settings.is_stored("assistant.ask_names")
+    d = (await authed.put("/api/people/settings", json={"ask_names": True, "listen_to": "family"})).json()
+    assert d["voices"]["ask_names"] is True and d["voices"]["listen_to"] == "family"
+    assert dctx.config.assistant.listen_to == "family"
+    assert not dctx.settings.is_stored("assistant.ask_names")  # the file's own: the file decides again
+    for body in ({}, {"listen_to": "nobody"}, {"ask_names": "perhaps"}, {"made_up": 1}):
+        assert (await authed.put("/api/people/settings", json=body)).status_code == 422, body
+    assert dctx.config.assistant.listen_to == "family"
+
+
+async def test_the_choices_need_a_login(client, voices, dctx):
+    assert (await client.put("/api/people/settings", json={"ask_names": False})).status_code in (401, 403)
+    assert dctx.config.assistant.ask_names is True
+
+
+async def test_voice_check_with_the_measured_odds_says_how_likely(authed, dctx):
+    """The real models' numbers (512 of them) have odds measured for them (voices/likeness.py)."""
+    engine = FakeSpeakerEngine(dim=512)
+    engine.name = Path(MODEL).name
+    dctx.voices = VoiceRecognition(dctx, engine=engine)
+    dctx.privacy.set(voice_recognition_enabled=True)
+    for k, (name, role) in enumerate((("Ali", "dad"), ("Sara", "mum"))):
+        pid = await add(authed, name, role)
+        dctx.audio.clip = (speaker_tone(k, 12.0, 48000, int16=True), 48000)
+        assert (await authed.post(f"/api/people/{pid}/voice", json={"seconds": 20})).json()["ok"]
+    dctx.audio.clip = (speaker_tone(1, 4.0, 48000, int16=True), 48000)
+    d = (await authed.post("/api/people/voice-check")).json()
+    assert d["ok"] and d["who"] == "Sara (mum)" and d["new"] < 0.05
+    assert [s["name"] for s in d["scores"]] == ["Sara (mum)", "Ali (dad)"]
+    assert d["scores"][0]["sure"] > 0.9 and d["scores"][1]["sure"] < 0.05
+    dctx.audio.clip = (speaker_tone(5, 4.0, 48000, int16=True), 48000)  # nobody LittleBot knows
+    d = (await authed.post("/api/people/voice-check")).json()
+    assert d["who"] is None and d["new"] > 0.7
 
 
 async def test_voice_check_needs_the_switch(authed, voices):

@@ -317,7 +317,7 @@ with a camera look ([AI_SAFETY.md §4](../AI_SAFETY.md#4-privacy) has the privac
   within 10 s (the call's first check counts at once) and leaves 12 s after they were last seen;
   the voice is told only on a change, at most every 15 s, at a quiet moment.
 * **Store:** tables `face_people` and `face_samples` in `ctx.db` (`features BLOB CHECK (length = 512)`),
-  at most 12 people and 10 samples each (oldest first out), `secure_delete` on.
+  at most 24 people and 10 samples each (oldest first out), `secure_delete` on.
 
 On OpenCV's public sample photos (not committed) with the real models: variants of `lena.jpg`
 (darker, smaller, turned 12 degrees, re-compressed) scored 0.69-0.96 against the original, and an

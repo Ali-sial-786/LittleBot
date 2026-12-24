@@ -18,7 +18,8 @@ The switches (``set name=value``):
     raised_pitch=on|off  a shout interrupts only at the pitch of the voice it answers (the fix of 2026-12-11)
     near=X               only a sound this loud at the microphone can interrupt (assistant.interrupt_near_level)
     interrupt=talk|words|stop_word
-    voices=anyone|family only the voices on Who's who can talk over it (assistant.interrupt_voices)
+    voices=starter|family|anyone   who can talk over it: the one it is talking with; only people on Who's who;
+                         anybody (assistant.interrupt_voices)
 
 ``set`` and ``preset`` change config/local.yaml (through scripts/set_config.py) and PipeWire, then restart LittleBot.
 ``measure`` changes nothing: it plays about 20 s of a made-up voice through the echo-cancelled speaker and records
@@ -70,7 +71,7 @@ CONFIG_KEYS = {
 ON_OFF = ("copy", "raised_pitch", "software_ec")
 # The combinations worth a try, each on top of "tonight" (what main does with nothing switched).
 TONIGHT = {"copy": "off", "software_ec": "on", "limit": "0", "match": "0.5", "raised_pitch": "on", "near": "0.1",
-           "interrupt": "talk", "voices": "family"}
+           "interrupt": "talk", "voices": "starter"}
 PRESETS: dict[str, dict[str, str]] = {
     "tonight": {},  # the fixes already made, nothing new
     "before": {"raised_pitch": "off"},  # without the last fix (a shout at any pitch interrupts)
@@ -81,6 +82,7 @@ PRESETS: dict[str, dict[str, str]] = {
     "limit+match": {"limit": "1.5", "match": "0.7"},
     "all": {"copy": "on", "limit": "1.5", "match": "0.7"},
     "anyone": {"voices": "anyone"},  # anyone's voice talks over it again (as before 2026-12-13)
+    "family": {"voices": "family"},  # only the voices on Who's who do (2026-12-13 to 2026-12-24)
 }
 
 
@@ -107,8 +109,8 @@ def parse_pairs(pairs: list[str]) -> dict[str, str]:
             raise ValueError(f"{name} is on or off")
         if name == "interrupt" and value not in ("talk", "words", "stop_word"):
             raise ValueError("interrupt is talk, words or stop_word")
-        if name == "voices" and value not in ("anyone", "family"):
-            raise ValueError("voices is anyone or family")
+        if name == "voices" and value not in ("starter", "family", "anyone"):
+            raise ValueError("voices is starter, family or anyone")
         if name in ("limit", "match", "near", "mic_gain"):
             try:
                 number = float(value.rstrip("%"))

@@ -29,7 +29,7 @@ ssh -t alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/echo
 | `raised_pitch=on` | A shout interrupts only at the pitch of the voice being answered (the fix of 2026-12-11). `assistant.interrupt_raised_at_their_pitch` | `raised_pitch=off` |
 | `near=0.1` | Only a sound this loud at the microphone can interrupt. `assistant.interrupt_near_level` | `near=0` |
 | `interrupt=talk` | `talk`, `words` or `stop_word` (docs/ASSISTANT.md) | |
-| `voices=family` | Only the voices on Who's who can talk over it (below). `assistant.interrupt_voices` | `voices=anyone` |
+| `voices=starter` | Who can talk over it: `starter` (the one it is talking with), `family` (only people on Who's who) or `anyone` (below). `assistant.interrupt_voices` | |
 
 ```bash
 .venv/bin/python scripts/echo_lab.py set copy=on limit=1.5
@@ -51,6 +51,7 @@ ssh -t alisial3@littlebot.local "cd ~/LittleBot && .venv/bin/python scripts/echo
 | `match` | `tonight` + sounds that match what it played don't interrupt |
 | `limit+match` | both |
 | `all` | copy + limit + match |
+| `anyone` / `family` | `tonight`, and anybody's voice can talk over it / only those on Who's who (below) |
 
 ```bash
 .venv/bin/python scripts/echo_lab.py preset copy
@@ -92,12 +93,16 @@ In those lines `match=` is how alike a sound was to what the speaker had just pl
 high, you talking low), `clipped_pct` how often the microphone clipped, `limited_pct` how much of the voice the
 limiter turned down, and `taken=` how often something cut in.
 
-## Only the family's voices interrupt
+## Whose voice interrupts
 
-On by default since 2026-12-13 (`preset anyone` lets anyone's voice talk over it again). LittleBot also answers
-only the family's voices at all (`assistant.listen_to: family`; `anyone` in config/local.yaml switches that off).
+* `starter` (the default since 2026-12-24): the one LittleBot is talking with, whoever that is. Its ears follow that
+  voice from "Hey LittleBot" on; somebody else, or the television, doesn't stop it (docs/ASSISTANT.md, "One person at a
+  time").
+* `anyone`: anybody who talks makes it stop and listen. If it wasn't the one it is talking with
+  (`assistant.listen_to: starter`), it carries on where it stopped.
+* `family`: only people on Who's who. This was the default from 2026-12-13 to 2026-12-24.
 
-Needs "Recognise family voices" switched on (dashboard, Privacy) and a voice recording for each person (dashboard,
+`family` needs "Recognise family voices" switched on (dashboard, Privacy) and a voice recording for each person (dashboard,
 Profile, Who's who). When LittleBot pauses for a voice, what that voice says in the next second or two is compared
 with the family's voiceprints. One of them: as before. Anyone else (a guest, the TV): it plays on and their words
 are passed over. Too little speech to tell, or a game waiting for anyone's answer: as before. "Stop" still works

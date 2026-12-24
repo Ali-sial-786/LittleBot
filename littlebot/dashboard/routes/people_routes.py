@@ -8,7 +8,7 @@ or checking who is in view sends back one small preview photo for the parent to 
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import Field
@@ -27,6 +27,13 @@ _OFF = {"off", "camera_off", "microphone_off"}
 
 class VoiceRecordBody(Body):
     seconds: float = Field(default=20.0, ge=5.0, le=30.0)
+
+
+class PeopleSettingsBody(Body):
+    """Who LittleBot listens to (``assistant.listen_to``, ``ask_names``; docs/VOICES.md)."""
+
+    listen_to: Literal["starter", "family", "anyone"] | None = None  # whose words count in a conversation
+    ask_names: bool | None = None  # somebody it has never heard before is asked who they are
 
 
 def _faces(dash: DashState) -> FaceRecognition:
@@ -74,6 +81,25 @@ async def add_person(body: PersonBody, dash: DashState = Depends(get_dash)) -> d
     person = _faces(dash).store.add_person(body.name, body.role, child=body.child)
     log.info("who's who: a person was added from the dashboard")
     return {"ok": True, "person": person, **_view(dash)}
+
+
+@router.put("/settings")
+async def settings(body: PeopleSettingsBody, dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    """Whom LittleBot listens to, and whether somebody new is asked for their name. Kept on the robot and used instead
+    of the config file's from the next conversation on; the file's own value isn't kept, so the file decides again."""
+    given = body.model_dump(exclude_none=True)
+    if not given:
+        raise HTTPException(status_code=422, detail="Nothing to change.")
+    kept, defaults = dash.ctx.settings, dash.ctx.settings.defaults()
+    for name, value in given.items():
+        key = f"assistant.{name}"
+        if value == defaults[key]:
+            kept.reset(key, source="dashboard")
+        else:
+            kept.set(key, value, source="dashboard")
+    log.info("who's who: whom LittleBot listens to was changed from the dashboard (%s)",
+             ", ".join(f"{k}: {v}" for k, v in given.items()))
+    return {"ok": True, **_view(dash)}
 
 
 @router.put("/{person_id}")
@@ -205,7 +231,6 @@ async def voice_check(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
     samples, rate = got.pop("samples"), int(got.get("rate") or 0)
     try:
         heard = await voices.analyse(samples, rate)
-        scores = await _voice_scores(voices, samples, rate)
     except EngineUnavailable as e:
         raise _voice_refuse(e.reason) from None
     finally:
@@ -213,27 +238,9 @@ async def voice_check(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
     match = heard.match
     return {"ok": True, "reason": heard.reason, "speech_seconds": round(heard.speech_s, 1),
             "who": match.label if match is not None else None, "threshold": round(float(voices.threshold), 2),
-            "scores": scores}
-
-
-async def _voice_scores(voices: Any, samples: Any, rate: int) -> list[dict[str, Any]]:
-    """How close the voice is to each person's voiceprints (names and numbers only), closest first."""
-    import asyncio  # noqa: PLC0415
-
-    import numpy as np  # noqa: PLC0415
-
-    from littlebot.voices.engine import speech_only, to_model_rate  # noqa: PLC0415
-
-    def run() -> list[dict[str, Any]]:
-        x = speech_only(to_model_rate(samples, rate))
-        if not len(x):
-            return []
-        vp = voices.engine().embed(x[-int(6 * 16000):])
-        out = [{"name": k.label, "score": round(float(np.dot(vp, k.centre)), 2), "samples": k.samples}
-               for k in voices.store.known() if k.centre.size == vp.size]
-        return sorted(out, key=lambda r: -r["score"])
-
-    return await asyncio.to_thread(run)
+            "sure": None if heard.sure is None else round(heard.sure, 2),
+            "new": None if heard.new is None else round(heard.new, 2),
+            "scores": [] if heard.voiceprint is None else voices.compare(heard.voiceprint, heard.speech_s)}
 
 
 @router.delete("/{person_id}/voice")

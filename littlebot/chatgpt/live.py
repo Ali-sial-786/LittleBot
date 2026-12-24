@@ -1343,7 +1343,8 @@ class LiveCall:
             except (TypeError, ValueError):
                 params = {}
             if self.one is not None and "same_voice" in params:
-                hooks["same_voice"] = self.one.same_voice  # only the one it is talking with cuts in
+                if not getattr(self.audio, "anybody_stops", False):
+                    hooks["same_voice"] = self.one.same_voice  # only the one it is talking with cuts in
             elif "talking_with" in params:
                 hooks["talking_with"] = self._talking_with  # only they cut in; others talk to each other
             if "voice_said" in params:
@@ -1411,8 +1412,9 @@ class LiveCall:
         from littlebot.assistant.one_to_one import OneToOne, wake_phrase  # noqa: PLC0415
 
         self.one = OneToOne(voices=self._voices_on, spawn=self._spawn, on_partner=self._with_somebody_else)
-        self.one.begin(wake_phrase(self.carry))
+        self.one.begin(wake_phrase(self.carry), getattr(self.carry, "company", None))
         self.audio.burst_preroll = True  # (OnePersonMic hands it on as fast as the call takes it)
+        self.audio.anybody_stops = str(getattr(cfg, "interrupt_voices", "starter")) == "anyone"
         self.one.attach(self.audio)
         if self._voices is not None:
             self._voices.one = self.one

@@ -107,6 +107,7 @@ WAKE_TOPIC = "audio.wake_word"  # littlebot.audio.wakeword.WAKE_TOPIC: "Hey Litt
 # started again soon after keeps it; later, the next chat loads it again (~0.4-1.1 s on a Pi 5, while who woke
 # it is told a moment later).
 UNLOAD_IDLE_S = 120.0
+READY_AFTER_S = 45.0  # LittleBot has started so long ago: a 4 GB board loads them now, for the first conversation
 RECORD_SECONDS = 20.0  # the dashboard's recording
 SENTENCES = (
     "Hello LittleBot, it's me. I'm reading this so that you can learn my voice.",
@@ -215,15 +216,20 @@ class VoiceRecognition(Service):
         self._unload_at: asyncio.TimerHandle | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._learned_at: dict[int, float] = {}
+        self._ready_at: asyncio.TimerHandle | None = None
         self._subs = [ctx.bus.subscribe(Topics.PRIVACY_CHANGED, self._on_privacy),
                       ctx.bus.subscribe(WAKE_TOPIC, self._on_wake)]
 
     # -- lifecycle
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
+        if not self._injected and memory.roomy_for(self.ctx):  # (they stay loaded there: see _used)
+            self._ready_at = self._loop.call_later(READY_AFTER_S, self._get_ready)
         self.set_status(ServiceStatus.RUNNING)
 
     async def stop(self) -> None:
+        if self._ready_at is not None:
+            self._ready_at.cancel()
         for sub in self._subs:
             try:
                 sub.cancel()
@@ -339,7 +345,10 @@ class VoiceRecognition(Service):
 
     def view(self) -> dict[str, Any]:
         """For the dashboard's Who's who: the status, counts per person and the sentences to read (never numbers)."""
+        assistant = getattr(self.ctx.config, "assistant", None)
         return {**self.status(), "counts": {str(k): v for k, v in self.store.counts().items()},
+                "listen_to": str(getattr(assistant, "listen_to", "anyone")),
+                "ask_names": bool(getattr(assistant, "ask_names", False)),
                 "sentences": list(SENTENCES), "record_seconds": RECORD_SECONDS,
                 "max_recorded": vstore.MAX_RECORDED, "max_learned": vstore.MAX_LEARNED}
 
@@ -419,11 +428,21 @@ class VoiceRecognition(Service):
         if not self.enabled() or not self.ctx.privacy.microphone_enabled:
             self.unload("switched off")
 
+    def useful(self) -> bool:
+        """Voiceprints tell something: somebody's voice is known, or a conversation belongs to whoever started it, known or
+        not (``assistant.listen_to``)."""
+        listen_to = getattr(getattr(self.ctx.config, "assistant", None), "listen_to", "anyone")
+        return str(listen_to) != "anyone" or self.store.has_samples()
+
     def _on_wake(self, event: Event) -> None:
-        """"Hey LittleBot": load the model now (in a worker thread), so it is ready to tell who woke it."""
+        """"Hey LittleBot": the models have to be ready to tell who woke it."""
+        self._get_ready()
+
+    def _get_ready(self) -> None:
+        """Load the models now, in a worker thread, unless they are or nobody needs them (any thread)."""
         loop = self._loop
         if self.blocked_reason() is not None or self._engine is not None or loop is None or loop.is_closed() \
-                or not self.store.has_samples():
+                or not self.useful():
             return
         loop.call_soon_threadsafe(lambda: loop.run_in_executor(None, self._warm))
 
@@ -502,6 +521,15 @@ class VoiceRecognition(Service):
     def saved(self) -> likeness.Saved:
         """The voices of everyone on Who's who, to compare what is heard with (quick: no sound, no model)."""
         return likeness.Saved([(k.id, k.centre, k.seconds) for k in self.store.known()])
+
+    def compare(self, voiceprint: np.ndarray, seconds: float) -> list[dict[str, Any]]:
+        """For the dashboard's "Who's talking?": everyone whose voice is known, the likeliest first: how alike the two are
+        (``score``), and how likely it is them (``sure``, 0..1; None: the voice model has no measured odds)."""
+        known = self.store.known()
+        sure = self.saved().tell(voiceprint, seconds)[0] if self.weighs else [None] * len(known)
+        out = [{"name": k.label, "score": round(x, 2), "sure": None if p is None else round(p, 2), "samples": k.samples}
+               for k, p in zip(known, sure) if (x := likeness.alike(voiceprint, k.centre)) is not None]
+        return sorted(out, key=lambda r: (-(r["sure"] or 0.0), -r["score"]))
 
     def voiceprint_now(self, samples: np.ndarray, rate: int,
                        least_s: float = SHORT_MIN_SPEECH_S) -> tuple[np.ndarray | None, float]:

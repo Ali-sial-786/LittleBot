@@ -849,7 +849,7 @@ class VoiceSession:
         one = self.one
         if one is None:
             return
-        one.begin(wake_phrase(self.carry))
+        one.begin(wake_phrase(self.carry), getattr(self.carry, "company", None))
         one.attach(self.audio)
 
     def _voice_told(self, heard: Any) -> None:
@@ -2221,7 +2221,10 @@ class VoiceSession:
         hooks["turn_open"] = lambda: self._hearing_since is not None  # their words come when this turn ends
         if self.floor is not None:  # only the voice it is answering talks over it (floor.py)
             hooks["floor_band"] = self._floor_band
-            hooks["same_voice"] = self._floor_same_voice if self.one is None else self.one.same_voice
+            if self.one is None:
+                hooks["same_voice"] = self._floor_same_voice
+            elif not getattr(self.audio, "anybody_stops", False):
+                hooks["same_voice"] = self.one.same_voice
         if getattr(self.audio, "family_only", False):
             if self._voices() is None or not self._family_known():
                 log.warning("assistant: only the family's voices should be listened to, but voice recognition "

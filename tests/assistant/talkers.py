@@ -89,11 +89,13 @@ class Room:
     def over(self) -> bool:
         return not self.steps
 
-    def wake_phrase(self, who: int, seconds: float = 0.8) -> SpeechCarry:
-        """What the wake word hands over when ``who`` has said "Hey LittleBot"."""
+    def wake_phrase(self, who: int, seconds: float = 0.8, company: float | None = None) -> SpeechCarry:
+        """What the wake word hands over when ``who`` has said "Hey LittleBot". ``company``: somebody was talking there for
+        so much (0..1) of the time before that."""
         t = np.arange(int(seconds * RATE)) / RATE
         carry = SpeechCarry(RATE, phrase="hey little bot", keep_voice=True)
         carry.keep_phrase([(0.1 * np.sin(2 * np.pi * SPEAKER_HZ[who] * t)).astype(np.float32)], seconds)
+        carry.company = company
         carry.seal("test")
         return carry
 
@@ -223,10 +225,11 @@ class _Hearing(FakeSTTStream):
                 self.on_event(STTEvent("end_of_turn", text))
 
 
-async def begin(svc: Any, room: Room, who: int | None) -> None:
-    """``who`` says "Hey LittleBot" (None: a button starts the conversation), and it is listening."""
+async def begin(svc: Any, room: Room, who: int | None, company: float | None = None) -> None:
+    """``who`` says "Hey LittleBot" (None: a button starts the conversation), and it is listening. ``company``: as for
+    ``Room.wake_phrase``."""
     room.quiet(0.2)
-    await svc.start_session(carry=room.wake_phrase(who) if who is not None else None)
+    await svc.start_session(carry=room.wake_phrase(who, company=company) if who is not None else None)
     room.audio.session = svc._session  # noqa: SLF001
 
 
