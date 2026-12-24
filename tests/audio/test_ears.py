@@ -204,6 +204,19 @@ def test_the_shipped_network_answers_with_gains_and_a_likelihood():
     assert gain.shape == (BANDS,) and 0.0 <= gain.min() and gain.max() <= 1.0 and 0.0 <= talk < 0.3
 
 
+def test_something_that_is_no_number_does_not_stay_in_the_ears():
+    ref = VOICES["reader"][:6 * RATE]
+    echo = np.concatenate([np.zeros(500, dtype=np.float32), 0.3 * ref])[:len(ref)]
+    ears = Ears(delay=500)
+    played = blocks(ref.copy())
+    played[200, 7] = np.nan
+    with np.errstate(invalid="ignore"):
+        heard = np.concatenate([ears.step(r, m).audio for r, m in zip(played, blocks(echo), strict=True)])
+    assert np.isfinite(heard).all() and ears.delay == pytest.approx(500, abs=40)
+    a = 4 * RATE  # two seconds after it the echo is taken out again
+    assert db(rms(echo[a:]) / rms(heard[a:])) > 15.0
+
+
 def test_without_an_echo_the_ears_change_nothing():
     ears = Ears(delay=500)
     silence = np.zeros(HOP, dtype=np.float32)

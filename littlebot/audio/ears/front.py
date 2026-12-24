@@ -21,6 +21,7 @@ work per 10 ms of sound on a Raspberry Pi 5.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -114,17 +115,24 @@ class Ears:
                  words: WordSpotter | None = None) -> None:
         self._net = net if net is not None else ListeningNet()
         self._words = words if words is not None else WordSpotter()
-        self._analysis = Analysis()
-        self._finder = DelayFinder(max_delay_s, known=delay)
-        self._history = np.zeros(int(max_delay_s * RATE) + 2 * HOP, dtype=np.float32)
-        self._tail = np.zeros(HOP, dtype=np.float32)
+        self._max_delay_s = max_delay_s
         self._lag = 0
-        self._share = np.zeros(BANDS, dtype=np.float32)
-        self._silent = 100 * ECHO_GONE
         self.delay: int | None = None
         self.moved = 0  # times the delay turned out to be another one
         if delay is not None:
             self._align(int(delay))
+        self._afresh()
+
+    def _afresh(self) -> None:
+        """Forget everything heard so far, but not the delay."""
+        self._net.reset()
+        self._words.reset()
+        self._analysis = Analysis()
+        self._finder = DelayFinder(self._max_delay_s, known=self.delay)
+        self._history = np.zeros(int(self._max_delay_s * RATE) + 2 * HOP, dtype=np.float32)
+        self._tail = np.zeros(HOP, dtype=np.float32)
+        self._share = np.zeros(BANDS, dtype=np.float32)
+        self._silent = 100 * ECHO_GONE
 
     @property
     def canceller(self) -> EchoCanceller:
@@ -154,8 +162,11 @@ class Ears:
         gain = np.maximum(gain, self._floor(frame))
         spectrum = frame.rest * (SPREAD @ gain)
         audio, self._tail = overlap_add(self._tail, spectrum)
-        return Heard(audio, talk, float(np.sqrt(np.dot(audio, audio) / HOP)), frame.echo, self._silent * HOP / RATE,
-                     words)
+        power = float(np.dot(audio, audio)) / HOP
+        if not math.isfinite(power + frame.echo + talk):  # it would stay in every filter, and the ears deaf, for good
+            self._afresh()
+            return Heard(np.zeros(HOP, dtype=np.float32), 0.0, 0.0, 0.0, 0.0)
+        return Heard(audio, talk, math.sqrt(power), frame.echo, self._silent * HOP / RATE, words)
 
     def _floor(self, frame: Frame) -> np.ndarray:
         """Turn down only as much as there is echo to hide: nothing at all once the speaker is silent."""

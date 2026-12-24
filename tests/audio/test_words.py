@@ -90,6 +90,9 @@ class Told:
     def __init__(self, sure: float = 0.95, **when: tuple[float, float]) -> None:
         self.sure, self.when, self.n = sure, when, 0
 
+    def reset(self) -> None:
+        pass
+
     def step(self, *_: Any) -> np.ndarray | None:
         self.n += 1
         t = self.n * 0.01

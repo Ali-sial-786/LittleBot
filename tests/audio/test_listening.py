@@ -4,14 +4,16 @@ people say meanwhile comes out without it. Real voices, the real ears, a pretend
 from __future__ import annotations
 
 import contextlib
+import threading
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 
-from littlebot.audio.duplex import Piece
+from littlebot.audio.duplex import Duplex, Piece
 from littlebot.audio.ears.front import Ears
+from littlebot.audio.ears.rates import Resampler
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.audio.listening import HOLD_S, Listening
 from tests.audio.room import EARS, db, echo_path, rms, voices
@@ -184,3 +186,21 @@ def test_ears_that_break_say_so_and_hand_the_microphone_over_untouched():
     room.run(3.0)
     assert room.events == ["deaf"]
     assert len(room.pieces) > 100 and not any(p.voice_on or p.talking for p in room.pieces)
+
+
+@pytest.mark.parametrize("kind", [Listening, Duplex])
+def test_one_block_that_goes_wrong_does_not_end_the_listening(kind: Any, caplog):
+    pieces: list[Any] = []
+    engine = kind(on_piece=pieces.append, on_event=lambda what, info: None, ears=object(), sd=object())
+    engine._to_ears = Resampler(EARS, EARS)
+    engine.mic_rate = EARS
+    hear = engine._hear
+    engine._hear = lambda block, at: hear(block, at) if block.any() else 1 / 0  # the silent one
+    thread = threading.Thread(target=engine._work, daemon=True)
+    thread.start()
+    for value in (1, 0, 0, 1):
+        engine._blocks.put((np.full(320, value, dtype=np.int16), engine._now() - 1.0))
+    engine._blocks.put(None)
+    thread.join(5.0)
+    assert not thread.is_alive() and len(pieces) == 2 and engine.stumbles == 2
+    assert caplog.text.count("the ears stumbled") == 2 and caplog.text.count("ZeroDivisionError") == 1

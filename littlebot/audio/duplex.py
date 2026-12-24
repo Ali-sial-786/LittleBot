@@ -145,7 +145,7 @@ class Duplex:
         self._thread: threading.Thread | None = None
         self.mic_at: float | None = None
         self.speaker_at: float | None = None
-        self.underflows = self.overflows = self.late_blocks = 0
+        self.underflows = self.overflows = self.late_blocks = self.stumbles = 0
         self.busy_s = 0.0  # time spent in the ears
 
     # ------------------------------------------------------------ the devices
@@ -194,7 +194,7 @@ class Duplex:
 
     def _start_over(self) -> None:
         """A new conversation: nothing of the last one is left, except what was learned about the devices."""
-        self.underflows = self.overflows = self.late_blocks = self._failed = 0
+        self.underflows = self.overflows = self.late_blocks = self.stumbles = self._failed = 0
         self.busy_s = 0.0
         self._muted = False
         self._gain, self._vol = 1.0, max(0.0, min(1.0, self.volume))
@@ -438,14 +438,18 @@ class Duplex:
                 if item is None:
                     return
             began = time.perf_counter()
-            self._hear(*item)
+            try:
+                self._hear(*item)
+            except Exception:  # noqa: BLE001 - this block is lost. If it goes on, no piece arrives and the owner notices
+                log.warning("the ears stumbled", exc_info=self.stumbles == 0)
+                self.stumbles += 1
             self.busy_s += time.perf_counter() - began
 
     def _hear(self, block: np.ndarray, at: float) -> None:
         x = block.astype(np.float32) / 32768.0
         self._mic_level = float(np.sqrt(np.dot(x, x) / len(x))) if len(x) else 0.0
         if self.mic_gain != 1.0:
-            x = np.clip(x * np.float32(self.mic_gain), -1.0, 1.0)
+            x = x * np.float32(self.mic_gain)  # not cut off at 1: a cut-off echo can't be taken out any more
         assert self._to_ears is not None
         x = np.concatenate([self._pending, self._to_ears.step(x)])
         end = at + len(block) / self.mic_rate

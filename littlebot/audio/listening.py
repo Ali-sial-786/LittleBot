@@ -60,7 +60,7 @@ class Listening:
         self._thread: threading.Thread | None = None
         self.mic_at: float | None = None
         self.monitor_at: float | None = None
-        self.late_blocks = self.overflows = 0
+        self.late_blocks = self.overflows = self.stumbles = 0
         self.busy_s = 0.0
         self._fresh()
 
@@ -72,7 +72,7 @@ class Listening:
         self._level = 0.0
         self._failed = 0
         self.busy_s = 0.0
-        self.late_blocks = self.overflows = 0
+        self.late_blocks = self.overflows = self.stumbles = 0
 
     # ------------------------------------------------------------ the devices
     def open(self, mic: dict[str, Any], monitor: dict[str, Any], around_monitor: Any = None) -> None:
@@ -209,7 +209,11 @@ class Listening:
             if wait > 0:
                 self._sleep(min(wait, 2 * HOLD_S))
             began = time.perf_counter()
-            self._hear(block, at)
+            try:
+                self._hear(block, at)
+            except Exception:  # noqa: BLE001 - this block is lost. If it goes on, no piece arrives and the owner notices
+                log.warning("the ears stumbled", exc_info=self.stumbles == 0)
+                self.stumbles += 1
             self.busy_s += time.perf_counter() - began
 
     def _hear(self, block: np.ndarray, at: float) -> None:
