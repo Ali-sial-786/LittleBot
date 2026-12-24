@@ -95,6 +95,21 @@ async def test_it_runs_once_at_a_time_and_gives_the_devices_back(authed, dctx, t
     assert Test.given["mic"] == dctx.config.audio.microphone.device and len(Test.given["voice"]) > 48000
 
 
+async def test_the_last_result_is_still_there_after_a_restart(authed, dctx, tests):
+    assert (await authed.get(URL)).json()["result"] is None
+    Test.go.set()
+    await authed.post(URL)
+    d = await until_over(authed)
+    dctx.extras["hearing_tests"] = HearingTests(dctx, make=Test)
+    again = (await authed.get(URL)).json()
+    assert again["result"] == d["result"] and again["result"]["at"] > 1e9 and not again["running"]
+    Test.fails = True  # a test that didn't work says so, and isn't remembered
+    await authed.post(URL)
+    assert (await until_over(authed))["result"]["verdict"] == "failed"
+    dctx.extras["hearing_tests"] = HearingTests(dctx, make=Test)
+    assert (await authed.get(URL)).json()["result"]["verdict"] == "good"
+
+
 async def test_settings_left_over_from_trying_things_out_are_pointed_out(authed, dctx, tests):
     dctx.config.chatgpt.live_barge_in = "off"
     dctx.audio.ears_between = lambda: False

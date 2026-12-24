@@ -53,6 +53,7 @@ def build_defaults(cfg: LittleBotConfig) -> dict[str, Any]:
         # one to the other, how loud people here talk), no sound
         "audio.ears_calls": {},
         "audio.ears_between": {},
+        "audio.hearing_test": {},  # the last hearing test's result (littlebot/audio/hearing_test.py)
         # ai
         "ai.enabled": False,  # cloud conversation, parent must opt in
         "ai.provider": cfg.ai.provider,

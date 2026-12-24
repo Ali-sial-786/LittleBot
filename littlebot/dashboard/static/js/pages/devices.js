@@ -137,6 +137,7 @@ export default {
       const [kind, iconName, title] = HEARING_LOOK[res.verdict] || HEARING_LOOK.fair;
       const list = (items) => h('ul', { style: { margin: 0, paddingLeft: '18px' } }, items.map((t) => h('li', { text: t })));
       hearResult.append(banner(kind, iconName, title, ''), list(res.found || []));
+      if (res.at) hearResult.append(h('p', { class: 'muted', style: { margin: 0 }, text: `Tested ${new Date(res.at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. Test again after moving LittleBot, its microphone or its speaker.` }));
       if (res.tips?.length) hearResult.append(h('p', { style: { margin: 0 } }, h('strong', { text: 'What could help' })), list(res.tips));
     }
 

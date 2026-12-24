@@ -49,6 +49,7 @@ SILENT_DB = -58.0  # LittleBot's voice this quiet at its own microphone: its spe
 LOW_PITCH_HZ = 240.0  # grown-ups talk up to about here
 LINES = 15  # of its recorded voice at most
 SET = ".venv/bin/python scripts/set_config.py"
+LAST = "audio.hearing_test"  # setting: the last result (numbers and advice, no sound)
 
 
 def test_voice(store: Any = None, seconds: float = 30.0) -> tuple[np.ndarray, str]:
@@ -350,8 +351,10 @@ class HearingTests:
         return self._task is not None and not self._task.done()
 
     def state(self) -> dict[str, Any]:
-        """``step``: quiet, alone, talk, heard, missed or done; ``text``: what the person should do now."""
-        return {"running": self.running, "step": self._step, "text": self._text, "result": self._result}
+        """``step``: quiet, alone, talk, heard, missed or done; ``text``: what the person should do now; ``result``:
+        the last test's, also from before a restart (``at``: when)."""
+        result = self._result if self._result is not None or self.running else (self.ctx.settings.get(LAST) or None)
+        return {"running": self.running, "step": self._step, "text": self._text, "result": result}
 
     def why_not(self) -> str | None:
         """Why it can't start now, in plain words (None: it can)."""
@@ -406,7 +409,9 @@ class HearingTests:
                               max_pitch_hz=self.ctx.config.chatgpt.live_barge_in_max_pitch_hz, say=self._say)
             result = await test.run()
             result.settings = in_the_way(self.ctx.config, through)
-            self._result = result.as_dict()
+            self._result = {**result.as_dict(), "at": time.time()}
+            if result.ok:
+                settings.set(LAST, self._result, source=self.OWNER)
             log.info("hearing test: %s: %s", self._result["verdict"], " ".join(self._result["found"]))
         except asyncio.CancelledError:
             self._say("stopped", "The hearing test was stopped.")
