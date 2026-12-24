@@ -30,6 +30,14 @@ CSV goes to `data/perf/perf-<timestamp>.csv`, the summary next to it
 Chromium kiosk); `chromium_rss_mb` counts *all* Chromium processes either way.
 `throttled_any` in the summary is every throttling flag seen during the run.
 
+### The sound process
+
+LittleBot's ears and voice run in a process of their own ([EARS.md](EARS.md)), so a busy face or camera can't make the
+voice crackle. `perf_monitor.py --children` counts it; `top` shows it as a second `python` (its command line ends in
+`littlebot.audio.duplex_process`). Expect about 50 MB and a fifth to a third of one of the Pi 5's four cores (*estimate*:
+10 % of one core of the development machine). That is all the time, because it listens for the wake word too; with
+`audio.ears: calls` it is only during conversations. It is one more step to measure: scenario 4 with a real conversation.
+
 ## Benchmark procedure (do it in this order)
 
 Run each scenario for 10 minutes after a fresh boot, on the official PSU, enclosure as

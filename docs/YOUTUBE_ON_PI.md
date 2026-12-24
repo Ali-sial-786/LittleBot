@@ -109,12 +109,10 @@ coexist; the media session holds the `audio_out` lease so LittleBot itself stays
 LittleBot) then gets "device busy". `media.volume` (0..`media.max_volume` = 0.8) sets the
 YouTube player's volume relative to the system volume. *Unverified on the Pi.*
 
-The wake word keeps listening while a video plays (section 10), so the video's own sound reaches
-the microphone. Without echo cancelling (the default) a quieter `media.volume` makes "Hey LittleBot"
-much easier to hear (section 10 has the numbers). With `scripts/setup_echo_cancel.sh`
-([PI_SETUP.md](PI_SETUP.md#echo-cancelling)) PipeWire's echo-cancelled speaker becomes the default
-output, so Chromium plays through it and much of the video is taken out of what the wake word hears
-(*unverified* on the Pi; LittleBot opens the same PipeWire devices, which are not exclusive).
+The wake word keeps listening while a video plays (section 10). LittleBot's own ears ([EARS.md](EARS.md)) take the
+video's sound out of the microphone: they listen to what the speaker plays (PipeWire's "monitor" of it), whichever
+program it comes from. For that LittleBot's own sound must go through PipeWire as well
+(`scripts/setup_echo_cancel.sh`, [PI_SETUP.md](PI_SETUP.md#echo-cancelling)); PipeWire's devices are not exclusive.
 
 ## 6. Measure on arrival
 
@@ -225,12 +223,12 @@ starts, as it does when LittleBot is idle. Afterwards the video carries on where
 ### What happens, step by step
 
 1. **Listening during the video.** The wake word (littlebot/audio/wakeword.py) keeps listening
-   while a video plays (`wake.during_videos`). The video's sound reaches the microphone too, so
-   stricter rules apply then: only `wake.video_phrases` count (default: just "hey little bot";
-   "hey bot" alone is what videos say by mistake most) and each word needs
-   `wake.video_min_confidence` (0.7, instead of 0.35). Phrases heard that don't count are logged:
-   `wake word: 'hey bot' ignored while a video plays (...)`; the dashboard's wake word line says
-   "Listening for “hey little bot” (a video is playing)."
+   while a video plays (`wake.during_videos`), through LittleBot's own ears, which take the video's sound out.
+   Only `wake.video_phrases` count then (default: "hey little bot" and "hey lil bot"; "hey bot" alone is what
+   videos say by mistake most), and only when somebody in the room was talking. Phrases heard that don't count
+   are logged: `wake word: 'hey bot' ignored while something plays (...)`; the dashboard's wake word line says
+   "Listening for “hey little bot” (a video is playing)." Without its own ears the video's sound reaches the
+   microphone too, so each word needs `wake.video_min_confidence` (0.7, instead of 0.35).
 2. **"Hey LittleBot" heard.** The video is paused first (`MediaController.hold`): the page is told
    to pause and LittleBot waits up to `wake.video_pause_wait_seconds` (1 s) for its "paused"
    report, which has the exact position (without one, the position is the last report plus the
@@ -247,8 +245,9 @@ starts, as it does when LittleBot is idle. Afterwards the video carries on where
    voice: the voice is told to say a short goodbye, the call ends as with any hand-over, and the
    video carries on **2 s before** where it stopped (Chromium starts again: a few seconds on a Pi,
    *estimate*). Once asked for, it carries on even if the call ends before the goodbye.
-5. **"Stop the video", "turn it off", "no more videos"**: the video stops at once; the face stays
-   and the chat goes on.
+5. **"Stop the video", "turn it off", "no more videos"** in the chat: the video stops at once; the face stays
+   and the chat goes on. **"Stop the video"** or **"LittleBot, stop"** while it plays, without "Hey LittleBot" first,
+   pauses it without starting a chat.
 6. **Neither:**
    * the chat couldn't start or connect (not signed in, no internet ...): "uh-oh", and the video
      carries on;
@@ -269,8 +268,9 @@ The parent's own **Pause** on the dashboard is unchanged (the paused player stay
 ```yaml
 wake:                                # config/local.yaml
   during_videos: true                # false: not listening while a video plays (frees the ~130 MB model then)
-  video_phrases: ["hey little bot"]  # only these count during a video; [] = all of wake.phrases
-  video_min_confidence: 0.7          # per word during a video (wake.min_confidence is 0.35)
+  video_phrases: ["hey little bot", "hey lil bot"]  # only these count during a video; [] = all of wake.phrases
+  video_min_confidence: 0.7          # per word during a video, only without LittleBot's own ears
+  stop_commands: true                # "stop the video" / "LittleBot, stop" pauses it without a chat
   video_duck: false                  # turn the video down after a "hey ..." (see below)
   video_duck_volume: 0.3             # ... to this share of its volume
   video_duck_seconds: 2.0            # ... for this long
@@ -281,6 +281,11 @@ media:
 ```
 
 ### What was measured (and what wasn't)
+
+With LittleBot's own ears: [EARS.md](EARS.md#measured-before-and-now).
+
+The numbers below are from **before it had them** (the microphone hears the video too), and still apply with
+`audio.ears: off` or when LittleBot's sound doesn't go through PipeWire.
 
 Measured on a desktop with the real recogniser (Vosk small English model, LittleBot's grammar,
 fed 0.1 s at a time as on the robot) and **synthetic** sound: espeak-ng voices saying the wake

@@ -156,7 +156,7 @@ text model: provider=claude model=claude-haiku-5-5 purpose=handoff result=ok fir
 line, `text model: Claude failed (timeout) after 4001 ms; asking ChatGPT instead`.
 
 ```bash
-journalctl --user -u littlebot --since today | grep 'text model:'
+journalctl --user-unit littlebot --since today | grep 'text model:'
 ```
 
 To compare the two on the same requests:

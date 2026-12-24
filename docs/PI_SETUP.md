@@ -3,9 +3,9 @@
 How to go from an empty microSD card to LittleBot running on the Raspberry Pi 5 (4 GB)
 with its 3.5" HDMI screen, USB camera, USB microphone and USB speaker.
 
-> **Status: written before the hardware arrived.** Commands are standard Raspberry Pi
-> OS procedure, but every LittleBot-specific step is **UNVERIFIED on the real robot**
-> until someone works through [HARDWARE_ARRIVAL_CHECKLIST.md](../HARDWARE_ARRIVAL_CHECKLIST.md).
+> **Status.** LittleBot runs on a Raspberry Pi 5 that was set up this way (October 2026). Some steps haven't been
+> confirmed one by one; those say **UNVERIFIED**. A new robot starts with
+> [HARDWARE_ARRIVAL_CHECKLIST.md](../HARDWARE_ARRIVAL_CHECKLIST.md).
 > Steps that differ between Raspberry Pi OS **Bookworm** (Debian 12, Python 3.11) and
 > **Trixie** (Debian 13, Python 3.13) are marked.
 
@@ -112,7 +112,7 @@ What it does (idempotent - safe to run again after `git pull`):
 | Wake word | "Hey LittleBot" starts live voice ([CHATGPT.md](CHATGPT.md#wake-word-hey-littlebot)), heard offline on the robot: `pip install -e ".[local-stt]"` (vosk, one prebuilt aarch64 wheel, ~3 MB) and `scripts/download_models.py vosk-en` (40 MB download, unpacked to `models/vosk-model-small-en-us-0.15/`, ~140 MB RAM while the wake word is on). A failure only warns; `--no-wake-word` skips both, `--no-models` only the model |
 | Files | `data/logs/`; `config/local.yaml` from `config/hardware.example.yaml` and `.env` from `.env.example` **only if missing**; `.env` set to mode 600 |
 | Sound output | `scripts/set_default_speaker.sh`: the USB speaker and USB microphone become the default sound devices instead of the HDMI screen (a WirePlumber rule in `~/.config/wireplumber` + `wpctl set-default`; no sudo). A failure only warns; `--no-audio-default` skips it |
-| Echo cancelling (opt-in) | Only with `--echo-cancel`: the apt packages `pipewire-alsa libspa-0.2-modules libpipewire-0.3-modules`, then `scripts/setup_echo_cancel.sh` (PipeWire's WebRTC echo canceller between the USB microphone and speaker, so a grown-up can talk over the live voice; [Echo cancelling](#echo-cancelling)). Untested on a real Pi; a failure only warns |
+| Sound through PipeWire (opt-in) | Only with `--echo-cancel`: the apt packages `pipewire-alsa libspa-0.2-modules libpipewire-0.3-modules`, then `scripts/setup_echo_cancel.sh`. LittleBot then plays through PipeWire, so its own ears also hear you while it sings or shows a video ([Echo cancelling](#echo-cancelling)). A failure only warns |
 | Never | edits `config.txt`/`cmdline.txt`, enables I2C (unless `--enable-i2c`), enables servos |
 
 Options: `--with-service` (autostart, section 10), `--headless-service`, `--enable-i2c`
@@ -169,11 +169,11 @@ Sound from the screen (HDMI) instead of the USB speaker: `wpctl status`, then
 
 ### Echo cancelling
 
-**Optional, and untested on a real Pi.** Without it the live voice is one at a time: the
-microphone is shut while LittleBot talks, so nobody can interrupt it. With PipeWire's echo
-canceller (`libpipewire-module-echo-cancel`, WebRTC) LittleBot's own voice is taken out of what the
-microphone hears, and a grown-up can talk over the voice to stop it ([CHATGPT.md](CHATGPT.md#talking-over-it-barge-in)).
-It also takes some of a YouTube video's sound out of what the wake word hears.
+LittleBot hears you while it talks with **its own ears** ([EARS.md](EARS.md)). In a conversation they work without any
+setup. **Between conversations** ("Hey LittleBot" and "stop" while it sings, tells a story or shows a video) they need
+to know what the speaker plays, and for that LittleBot's sound has to go through PipeWire. This script sets that up, so
+**run it once**. (It also sets up PipeWire's own echo canceller, which LittleBot now only uses when its own ears can't
+work.)
 
 As the desktop user (no sudo; the script asks for nothing):
 
@@ -200,9 +200,10 @@ What it does (all user-level, nothing in `/etc`):
   goes through the canceller too; `--no-default` doesn't), restarts LittleBot if it runs as a user
   service, and runs `--check`.
 
-LittleBot then uses them by itself (`audio.echo_cancel: auto`, with the speaker and microphone
-device left on automatic) and says so in its journal: `journalctl --user-unit littlebot | grep "echo
-cancelling"` shows "audio: echo cancelling on (PipeWire: littlebot_ec_mic / littlebot_ec_speaker)".
+LittleBot then plays through them by itself (`audio.echo_cancel: auto`, with the speaker and microphone
+device left on automatic) and says so in its journal: "audio: echo cancelling on (PipeWire: littlebot_ec_mic /
+littlebot_ec_speaker)". Its own ears go past the canceller to the devices themselves; "wake word: heard also while LittleBot
+plays something" says that they listen between conversations.
 A device named in `config/local.yaml` (`audio.speaker.device: "UACDemo"` for example) wins over them.
 
 Check by hand: `wpctl status` (the two under *Sinks* and *Sources*, marked `*` as default),
@@ -213,11 +214,8 @@ Undo: `scripts/setup_echo_cancel.sh --remove` (removes the file and the `~/.conf
 restarts PipeWire and makes the USB devices the defaults again with `scripts/set_default_speaker.sh`).
 To keep it set up but not use it: `audio.echo_cancel: off` or only `chatgpt.live_barge_in: off`.
 
-What to check on the Pi first (none of it has been tried on real hardware): `--check` passes; the
-voice still sounds right through the canceller; in a live call, talking over
-the voice stops it and it doesn't stop by itself ([CHATGPT.md troubleshooting](CHATGPT.md#7-troubleshooting));
-YouTube still plays; the wake word still works; `top` shows PipeWire's CPU (the WebRTC canceller is
-expected to take a few percent of one core).
+What to check then: `--check` passes; the **hearing test** (dashboard: **Audio & devices** → **Does it hear you
+while it talks?**) says "good" or "fair"; "Hey LittleBot" works during a song and during a video; YouTube still plays.
 
 ## 7. Configure `config/local.yaml`
 

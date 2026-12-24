@@ -2,37 +2,36 @@
 
 Status of what exists today is in `PROJECT_STATUS.md`. This is the ordered to-do list.
 
-## P0 – the day the hardware arrives
+## P0 – try the new version on the robot (2026-12-24)
 
-Follow `HARDWARE_ARRIVAL_CHECKLIST.md` top to bottom. In short:
+LittleBot's own ears, its word spotter and the smoother voice were built and measured on a computer, in simulated rooms
+([docs/EARS.md](docs/EARS.md)). What only the robot can show, in this order:
 
-1. **Power first.** Bring the Pi 5 up on the official 27 W USB-C PSU. Only then test the power bank
-   under load while watching `scripts/diagnose.py` (under-voltage / throttling flags). See `docs/POWER.md`.
-2. **Display.** HDMI video first (`docs/DISPLAY_SETUP.md`). If the panel rejects 480×320, use the
-   documented 720×480 fallback (same 3:2 shape; the face letterboxes correctly). Do **not** run the
-   vendor's LCD-show script. Touch is optional.
-3. **Install.** `scripts/install_pi.sh` (dry-run first), then `scripts/diagnose.py`.
-4. **Devices.** `scripts/check_camera.py`, `scripts/check_audio.py --play`, `--record 3`;
-   put device names in `config/local.yaml` (template: `config/hardware.example.yaml`).
-5. **First run.** `python -m littlebot --mode pi`, claim the dashboard with the setup code shown on
-   the console, set the child's birth month.
-6. **Measure.** `scripts/benchmark_face.py`, `scripts/perf_monitor.py` for 30 min with the face idle,
-   with a person in view, and during a YouTube video. Fill in the TO MEASURE rows in `docs/PERFORMANCE.md`.
-7. **Report back** the outputs listed at the end of the checklist so the next session can tune.
+1. **Update** as in [docs/PI_SETUP.md](docs/PI_SETUP.md), "Updating" (the first time by hand, from then on with
+   `scripts/update.py`).
+2. **The hearing test:** dashboard → **Audio & devices** → **Does it hear you while it talks?** It takes a minute. "Good"
+   or "fair" is what to expect; do what it suggests if it says "poor".
+3. **A conversation:** talk over a long answer; say "stop" in the middle of one; leave it talking for a few minutes with
+   nobody saying anything (it must not stop by itself).
+4. **Between conversations:** "Hey LittleBot" during a song and during a video; "stop" during a song; "stop the video". A song
+   while a card is on the screen: it must not crackle.
+5. **An evening with the TV on:** does it start conversations nobody asked for? The AI page says what it heard and when.
+6. **If something isn't right,** the result of the hearing test and these lines say why (no words that were said, only
+   times and levels):
 
-## P1 – verify what could only be mocked here
+   ```bash
+   journalctl --user-unit littlebot --since "1 hour ago" | grep -E "live audio|live voice|wake word|audio:|hearing test"
+   ```
 
-* Real USB speaker/mic on Pi OS (PipeWire vs ALSA device names), echo/half-duplex timing, VAD threshold
-  in a real room (`audio.microphone.vad_threshold`), espeak-ng voice choice (try `en-us+f3`, `en-gb+f4`,
-  pitch 55–75); consider installing Piper for a warmer voice and measure its latency.
-* Camera: confirm `camera.mirror` direction on the assembled robot (one-minute check in
-  `docs/modules/vision.md`), real MJPG fps, YuNet CPU on the Pi, detection of a baby at play distance.
-* YouTube: real playback in Chromium kiosk on the Pi (could not play here: YouTube refuses embeds from
-  data-centre IPs/headless browsers). Measure RAM/CPU; if too heavy, use the "open player on this
-  device" fallback (`media.player: none`) or audio-only songs. `docs/YOUTUBE_ON_PI.md`.
-* Cloud AI: add an API key to `.env` (separate paid API account), enable in the dashboard, press
-  **Test**. Check latency and the daily budget numbers.
-* Touchscreen (MPI3508 resistive, SPI): only after HDMI works; overlay parameters on Pi 5 are unverified.
+A robot built from parts starts with [HARDWARE_ARRIVAL_CHECKLIST.md](HARDWARE_ARRIVAL_CHECKLIST.md) instead.
+
+## P1 – measure on the robot
+
+* `scripts/perf_monitor.py` for 30 minutes with the face idle, in a conversation and during a video; fill in the rows that
+  still say TO MEASURE in `docs/PERFORMANCE.md`, the sound process among them (`top`: below about a third of one core).
+* `scripts/benchmark_face.py` once on the robot's own screen.
+* The text model's speed: `scripts/compare_text_models.py` (`docs/CLAUDE.md` section 6).
+* The power bank under load (`docs/POWER.md`).
 
 ## P2 – servos (only after P0/P1 and the safety doc)
 
@@ -45,10 +44,11 @@ Follow `HARDWARE_ARRIVAL_CHECKLIST.md` top to bottom. In short:
 
 ## P3 – software improvements
 
-* Dashboard: "Suggested for her" section using `activities.recommended()`; drag-to-reorder approved videos.
+* The word spotter was trained with made-up voices for "Hey LittleBot" and real ones for "stop". If one of you is heard
+  less well than the others in the hearing test, that is the next thing to work on.
+* Dashboard: drag to reorder the approved videos (up and down buttons exist).
 * Gestures: the wave detector is experimental – collect real (non-recorded) tuning feedback before
   enabling `vision.gestures_enabled` by default.
-* Optional local STT (Vosk small model) for older-child conversation without the cloud; measure RAM.
 * More activities as she grows (the YAML format is documented in `docs/ACTIVITY_GUIDE.md`;
   parent-written scripts go in `data/activities/`, `python -m littlebot.activities` validates them).
 * Melodies are simple arrangements; refine any that sound off on the real speaker.
@@ -60,5 +60,5 @@ Follow `HARDWARE_ARRIVAL_CHECKLIST.md` top to bottom. In short:
 ```text
 Read PROJECT_STATUS.md, NEXT_STEPS.md, ARCHITECTURE.md and docs/DEV_CONVENTIONS.md in the LittleBot
 repo, run `.venv/bin/python -m pytest -q`, then continue with the highest-priority unfinished item in
-NEXT_STEPS.md. If I pasted hardware outputs, start by tuning config/local.yaml from them.
+NEXT_STEPS.md. If I pasted output from the robot, start with that.
 ```

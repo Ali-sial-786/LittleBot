@@ -1,8 +1,9 @@
 # Audio module (`littlebot/audio/`)
 
 Speaker + microphone devices, child-friendly sound effects, a music-box melody synth,
-text-to-speech (TTS), speech-to-text (STT) and the half-duplex `AudioService`
-that implements `core.interfaces.AudioAPI`.
+text-to-speech (TTS), speech-to-text (STT) and the `AudioService` that implements
+`core.interfaces.AudioAPI`; and LittleBot's own ears, which hear people while the speaker plays
+([EARS.md](../EARS.md)).
 
 ```
 littlebot/audio/
@@ -11,6 +12,14 @@ littlebot/audio/
   devices.py       output/input backends, device enumeration + selection, auto fallback
   sfx.py           procedural sound effects, note parser + melody synth, SoundBank (WAV loader)
   vad.py           energy voice-activity detection
+  wakeword.py      "Hey LittleBot", and "stop" without a conversation (stop_commands.py)
+  ears/            LittleBot's own ears: echo canceller, hearing network, word spotter (numpy)
+  duplex.py        microphone + speaker of a conversation, both open, through the ears
+  listening.py     the microphone between conversations, through the ears
+  duplex_process.py  the process the two run in; ears_input.py: its microphone for the wake word
+  raw_devices.py   the USB devices themselves, past PipeWire's echo canceller
+  playout.py       smooth playing of a voice that comes over the network
+  hearing_test.py  "Does LittleBot hear you?" (dashboard, scripts/check_hearing.py)
   dsp.py           numpy helpers: WAV encode/decode (in memory), resampling, level envelope
   errors.py        AudioDeviceError, TTSError, STTError, CloudNotAllowed
   tts/             base, mock, espeak (espeak-ng), piper, openai (cloud, gated)
@@ -27,10 +36,10 @@ scripts/check_audio.py    device diagnostics for the Pi / desktop
 | `play_sound(name, wait, volume)` | A name from `SOUND_NAMES` or a relative `.wav` path under `assets/sounds/` (no `../` escapes). `volume` is **relative** (0..1 x master volume) so it can never be louder than the parent's setting. Publishes `audio.sound_started/finished {name, interrupted}`. |
 | `play_melody(notes, tempo_bpm, wait)` | `[("C4", 1), ("F#4", .5), ("R", 1), ("Bb3", 2)]`. Invalid input -> logged, returns `False` (never raises). Same sound events with `name: "melody"`. |
 | `speaker_back(timeout=3)` | After a hand-back (`resume`): opens the speaker and plays 0.2 s of silence, retrying every 0.1 s while the device still fails (the borrower's stream on the same USB device has only just closed), then releases it. No events. `True` once it plays (or on a simulated speaker); `False` while still lent or if it never came back (then marked `disconnected`). Live voice waits for it before a video / activity / sleep starts. |
-| `stop_output()` | Drops the queue and interrupts the current item within one chunk (~50 ms); also cancels speech that is still being synthesised. Speech publishes `speech_finished {interrupted: true}`. |
+| `stop_output()` | Drops the queue and interrupts the current item within 20 ms (what waits in the speaker's buffer is dropped); also cancels speech that is still being synthesised. Speech publishes `speech_finished {interrupted: true}`. |
 | `listen(timeout)` | Half-duplex (below). `timeout` = seconds to wait for speech to **start** (default `microphone.max_record_seconds`). Publishes `audio.listening_started/stopped`, then `audio.utterance {text, confidence, source: "stt"|"simulated"}`. `None` if nothing heard, mic disabled/unavailable, cancelled (`STOP_ALL`, privacy) or a second concurrent `listen()`. |
 | `inject_utterance(text)` | Simulated mic input: satisfies the pending or next `listen()` (expires after 120 s, max 5 queued). Dropped while the microphone is disabled. |
-| `set_volume(v)` | Clamped to `[0, audio.speaker.max_volume]` (safety ceiling), applied immediately (gain is re-read every chunk), persisted as `audio.volume`. Raises `ValueError` for non-numbers/NaN. |
+| `set_volume(v)` | Clamped to `[0, audio.speaker.max_volume]` (safety ceiling), heard within a third of a second (gain is re-read every 20 ms), persisted as `audio.volume`. Raises `ValueError` for non-numbers/NaN. |
 | `list_devices()` | `{inputs, outputs: [{index, name, default, channels, default_samplerate, hostapi}], portaudio, detail, selected}` |
 | `test_speaker()` | Plays `chime`; `{ok, backend, device, status, volume, detail}`. On a simulated/missing speaker `ok=False` with a hint. Rescans devices first if none was found. Never raises. |
 | `test_microphone(seconds)` | Records in memory only, keeps just peak/RMS: `{ok, backend, device, peak, rms, seconds, detail}`. Never raises. |
@@ -45,8 +54,13 @@ Lifecycle state lives in `service_status` / `health()` (core `Service` base clas
 ## Output path
 
 * One daemon thread (`littlebot-audio-out`) plays a bounded queue (16 items) in order.
-* Backends take mono float32 and play in ~46 ms chunks; the digital gain
-  (`volume x item volume`, capped at `max_volume`) is ramped per chunk (no zipper clicks).
+* `SoundDeviceOutput` keeps **0.3 s of sound in the speaker's buffer** (`RESERVE_S`) and fills it up every 20 ms, so a
+  busy moment elsewhere in LittleBot (drawing a card, looking for a face) makes no gap. PortAudio's "high" latency is only
+  35 ms: with three busy threads an 8 s tone had 57 gaps (1.8 s of silence) and the mouth was 1 s behind at its end; now
+  none, and the mouth stays in step. If the buffer does run empty, the log says
+  `audio: 2 gap(s) in 41.0 s of sound (130 ms): this computer was too busy to keep up`.
+* The digital gain (`volume x item volume`, capped at `max_volume`) is ramped (no zipper clicks).
+* A speaker that takes no sound for 3 s counts as unplugged.
 * **Speaker missing or unplugged**: the item is "played" on a simulated speaker so the face still
   gets speech/level events and activities keep their pacing, but the call returns `False`.
   A `disconnected` real speaker is re-opened at most every 5 s (PortAudio is re-initialised
@@ -71,9 +85,11 @@ duplicated mono.
 
 ## Half-duplex design (echo prevention)
 
-LittleBot never listens to itself:
+**With LittleBot's own ears** (`audio.ears: auto`, the default) the microphone comes without what the speaker plays, so
+the wake word and conversations listen all the time ([EARS.md](../EARS.md)). Without them, and always for push to talk
+(`listen()`), LittleBot never listens to itself:
 
-1. The microphone stream is **only open while `listen()` / `test_microphone()` run**
+1. For push to talk and the microphone test the stream is **only open while `listen()` / `test_microphone()` run**
    (privacy + CPU). It is closed again before `listen()` returns.
 2. `listen()` first waits for queued/playing output to finish (bounded, 30 s), then for
    `audio.post_speech_mute_seconds` (0.4 s; via `ctx.clock.sleep`, instant in tests).
@@ -176,7 +192,9 @@ The **Pi 5 has no 3.5 mm audio jack**: use a USB speaker (or HDMI audio) and a U
   OpenAI TTS/STT request shapes, 401/429/5xx/timeouts/garbage responses via `httpx.MockTransport`;
   cloud gating (privacy, a configured minimum age / unknown age, `ai.enabled` off: no request at all; nickname
   never in a cloud TTS request body without `ai.share_child_name`); privacy; half-duplex; no disk writes; `check_audio.py --list` runs and exits 0.
-* **Mock-only:** everything audible. No sound was actually heard or recorded.
+* **LittleBot's own ears:** recorded voices in simulated rooms, recordings of real loudspeakers in real rooms, and the sound
+  process end to end on a real PipeWire with virtual devices ([EARS.md](../EARS.md#testing-status)).
+* **Mock-only:** everything else that is audible. No sound was actually heard or recorded.
 * **Needs real hardware (UNVERIFIED):** real PortAudio/ALSA/PipeWire behaviour on the Pi 5 (USB
   hot-plug, latency values, level-event sync with the mouth, `pygame` fallback on a real card),
   microphone VAD threshold for a real room and toddler voices, Vosk accuracy/memory on 2 GB,

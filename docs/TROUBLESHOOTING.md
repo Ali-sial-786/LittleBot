@@ -22,7 +22,7 @@ Hardware-specific advice is **UNVERIFIED** until the robot has been built.
 | Kernel (USB, under-voltage, camera, touch) | `journalctl -k -b` or `dmesg` (may need `sudo`) |
 | Previous boot (after a crash/reset) | `journalctl --user-unit littlebot -b -1`, `journalctl -k -b -1` |
 | Pretty-print the JSON log | `tail -20 data/logs/littlebot.log \| python3 -m json.tool --json-lines` |
-| Microphone "dead" with echo cancelling on, no errors | `nohup python3 scripts/watch_mic.py >> ~/mic_watch.log 2>&1 &`: a line each time the USB microphone heard someone but the echo-cancelled one LittleBot listens to stayed nearly silent |
+| Microphone "dead" with `audio.ears: off` and echo cancelling on, no errors | `nohup python3 scripts/watch_mic.py >> ~/mic_watch.log 2>&1 &`: a line each time the USB microphone heard someone but the echo-cancelled one LittleBot listens to stayed nearly silent |
 | **What happened lately, readable** (gaps marked, warnings, the Pi's memory and temperature now) | `python3 scripts/log_timeline.py` (`--minutes 90`, `--since 21:40`, `--all`) |
 
 More detail: set `logging.level: DEBUG` in `config/local.yaml` or start with `--debug`.
@@ -91,6 +91,18 @@ the screen, which (most likely) has no speaker.
 5. Very quiet: check `alsamixer` (F6 -> the USB card) and the app volume/ceiling
    (`audio.speaker.volume`, `max_volume`, dashboard volume).
 6. Crackling / dropouts at high volume: often power - see POWER.md (600 mA USB limit).
+7. Crackling or short gaps at any volume: the journal says which it is.
+
+   ```bash
+   journalctl --user-unit littlebot --since "1 hour ago" | grep -E "gap\(s\)|dropout"
+   ```
+
+   * `audio: 3 gap(s) in 41.2 s of sound ...: this computer was too busy to keep up` (songs, stories, typed answers):
+     something keeps the robot very busy for longer than 0.3 s. `top` shows what; see
+     [High CPU or temperature](#high-cpu-or-temperature).
+   * `live audio: sound of this call: 2 gap(s) in the voice (90 ms), 0 speaker and 0 microphone dropout(s)`: gaps come
+     from the internet connection (Wi-Fi), dropouts from the robot itself or its USB devices.
+   * Neither, and it still crackles: the cable, the USB port or the speaker. Try another port, not a hub.
 
 ## Sound comes out of the screen (HDMI) instead of the speaker
 
@@ -127,10 +139,17 @@ YouTube in Chromium, `aplay` / `speaker-test` without `-D`, and LittleBot withou
 4. The parent dashboard can switch the microphone off (privacy) - check it is enabled.
 5. `sounddevice unavailable: PortAudio library not found` -> `sudo apt install libportaudio2`.
 
-## Echo cancelling / talking over the live voice
+## LittleBot doesn't hear me (while it talks, sings or shows a video)
 
-Optional and **untested on a real Pi** ([PI_SETUP.md](PI_SETUP.md#echo-cancelling)). Start with
-`scripts/setup_echo_cancel.sh --check`: each FAIL line says what to install or run.
+1. **Home** on the dashboard: "LittleBot needs your help" says when the microphone or the speaker is missing or its own
+   ears couldn't start.
+2. Run the **hearing test**: **Audio & devices** → **Does it hear you while it talks?** (or, with LittleBot stopped,
+   `.venv/bin/python scripts/check_hearing.py`). It takes a minute and says what would help.
+3. [EARS.md](EARS.md#if-it-doesnt-hear-you): where to put the microphone, the volume, the settings, the journal's lines.
+
+"Hey LittleBot" and "stop" work in the quiet but not during a song or a video: LittleBot's sound has to go through PipeWire
+for that ([PI_SETUP.md](PI_SETUP.md#echo-cancelling)). Start with `scripts/setup_echo_cancel.sh --check`: each FAIL line
+says what to install or run.
 
 - The journal says "audio: echo cancelling off (not set up on this robot ...)": run
   `scripts/setup_echo_cancel.sh`. "... exist, but another device was chosen": `audio.speaker.device`
@@ -143,9 +162,8 @@ Optional and **untested on a real Pi** ([PI_SETUP.md](PI_SETUP.md#echo-cancellin
   script again).
 - No sound, or the voice sounds odd, through it: `scripts/setup_echo_cancel.sh --remove` puts
   everything back as before (USB devices as the defaults).
-- Live voice doesn't stop when you talk over it, or stops by itself: the rows in
-  [CHATGPT.md](CHATGPT.md#7-troubleshooting) (`chatgpt.live_barge_in_*` settings,
-  `chatgpt.live_barge_in: off` for one at a time).
+- To compare with how it was before LittleBot had its own ears: `scripts/set_config.py audio.ears off`, restart; back
+  with `audio.ears auto`.
 
 ## Camera busy or not found
 

@@ -9,8 +9,10 @@ older children, and a phone-friendly parent dashboard. Built for a Raspberry Pi 
 > a substitute for a caregiver. Software tests do not establish physical toy safety
 > (see `docs/MOTION_SAFETY.md` and `HARDWARE_ARRIVAL_CHECKLIST.md`).
 
-**Honest status:** everything runs in desktop simulation and offline-demo modes with 2,500+ passing
-tests; nothing has run on the Pi or on real devices yet. See **`PROJECT_STATUS.md`**.
+**Honest status:** LittleBot runs on a Raspberry Pi 5 with a real screen, camera, microphone and speaker, and in a
+desktop simulation, with more than 5,300 automated tests. What was changed last, above all how it hears you while it talks
+(`docs/EARS.md`), has been measured in simulated rooms and on recordings, not yet on the robot. See
+**`PROJECT_STATUS.md`**.
 
 ![LittleBot expressions](docs/images/expressions.png)
 
@@ -24,7 +26,7 @@ tests; nothing has run on the Pi or on real devices yet. See **`PROJECT_STATUS.m
 git clone <this repo> LittleBot && cd LittleBot
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[vision,audio,dev]"        # Linux: also `sudo apt install libportaudio2 espeak-ng`
-                                             # add ",live" for live voice (or use ".[all]")
+                                             # add ",live,local-stt" for live voice and the wake word (or ".[all]")
 python -m littlebot                          # face window + simulator panel + dashboard
 ```
 
@@ -62,18 +64,22 @@ remove them.
 | **Activities** | 43 short, caregiver-assisted activities for 6 months – 5 years: peekaboo, clapping, waving, animal sounds, first words, musical turn-taking, imitation, hide-the-toy, 10 public-domain songs, colours, shapes, counting, letters, body parts, matching, memory, movement and dancing, stories, feelings, problem-solving, pretend play. No scoring, no "diagnosis". Write your own in YAML (`docs/ACTIVITY_GUIDE.md`). |
 | **Parent dashboard** | Phone-first web app: status, big STOP, activities with caregiver prompts, approved videos and limits, face controls, child profile, AI settings, privacy switches, motion simulator, devices, simulator. Setup-code first run, hashed password, CSRF protection, localhost-only unless you opt in. |
 | **Videos** | Parent allowlist of YouTube videos/playlists played through YouTube's official embedded player, with session/daily limits, no autoplay into unapproved content, off by default under 18 months. |
-| **Audio** | Gentle synthesised sound effects and melodies, espeak-ng voice (Piper / OpenAI optional), half-duplex listening so LittleBot never hears itself, hard volume ceiling, nothing recorded or stored. |
+| **Hearing** | LittleBot hears you **while it talks, sings or shows a video**: its own echo canceller, a small neural network trained for this and its own word spotter for "Hey LittleBot", "stop", "wait" and "be quiet", all on the robot and in plain numpy. A one-minute hearing test for your room. No thresholds to tune (`docs/EARS.md`). |
+| **Sound** | Gentle synthesised sound effects and melodies, espeak-ng voice (Piper / OpenAI optional), the voice of a conversation repaired when the Wi-Fi loses a piece of it, hard volume ceiling, nothing recorded or stored. |
 | **Camera** | Local face detection (YuNet, Haar fallback) at reduced resolution; eyes follow the child; wakes when someone arrives; no recognition, no images stored or sent. |
 | **AI conversation** | Mock (offline) by default. Claude or OpenAI (paid API key), or **Sign in with ChatGPT** on the parent's own plan, when a parent enables it. A playful companion for the child and a home assistant for the grown-ups (weather, news, facts, parenting questions). Replies are validated in code, which blocks only what could harm a small child (grooming, personal-info questions to the child, dangerous instructions, sexual content, gore, self-harm, slurs, a child's medicine dose), with rate and budget limits. |
-| **Live voice (GPT-Live)** | A real-time spoken conversation with ChatGPT's voice, on the parent's ChatGPT plan. Only a parent can start it, from the dashboard, while staying with the child. Time limit and idle hang-up. What the voice says is checked against the same safety rules while it speaks (a hit cuts it off and alerts the parent). Nothing is recorded. Uses undocumented OpenAI endpoints; not yet tested against OpenAI or on the Pi (`docs/CHATGPT.md`). |
+| **Live voice (GPT-Live)** | A real-time spoken conversation with ChatGPT's voice, on the parent's ChatGPT plan: say "Hey LittleBot" or start it from the dashboard, and stay with the child. You can interrupt it like a person. Time limit and idle hang-up. What the voice says is checked against the same safety rules while it speaks (a hit cuts it off and alerts the parent). Nothing is recorded. Uses undocumented OpenAI endpoints (`docs/CHATGPT.md`). |
+| **Looks after itself** | Notices what is wrong with it (no microphone, no internet, a weak power supply, a full card ...) and says what to do, on the dashboard and by voice; restarts when it hangs; brings its face back when the desktop restarts; copies its settings every day and repairs a damaged database from the last copy; is quieter and darker at night if you want; `scripts/update.py` updates it with a backup first and a way back. |
 | **Motion** | Head + two arms in simulation: gestures, smooth limited motion, latched emergency stop. Real servos stay disabled until wired, calibrated and armed by a parent. |
 | **3D-printable body** | Two parametric OpenSCAD enclosures with ready-to-print STLs: v1 "TV head" (compact, 11 parts) and v2 "companion" (35 cm character with LED ears, camera pod and a wheel-ready base). Both include automated interference / pinch checks (`hardware/README.md`). |
 
 ## Testing
 
 ```bash
-.venv/bin/python -m pytest -q          # ~3½ minutes; no hardware, network or keys needed
+.venv/bin/python -m pytest -q          # about 9 minutes; no hardware, network or keys needed
 ```
+
+GitHub runs them for every pull request and every change on the default branch (`.github/workflows/tests.yml`).
 
 ## Documentation map
 
@@ -87,6 +93,7 @@ remove them.
 | `docs/TROUBLESHOOTING.md`, `docs/PERFORMANCE.md` | Fixing problems, measuring the Pi |
 | `docs/DASHBOARD_GUIDE.md`, `docs/ACTIVITY_GUIDE.md` | For parents |
 | `docs/AI_SAFETY.md`, `docs/MOTION_SAFETY.md`, `docs/YOUTUBE_ON_PI.md` | Safety and feasibility notes |
+| `docs/EARS.md` | How LittleBot hears you while it talks: the hearing test, what to do when it doesn't hear you, how it was made and measured |
 | `docs/CHATGPT.md` | Sign in with ChatGPT and live voice: setup, safety, privacy, troubleshooting |
 | `docs/CLAUDE.md` | Claude (Anthropic API key) as the text model for cards and hand-offs, with ChatGPT behind it: key, switch, cost, measuring |
 | `docs/VOICES.md` | Recognising family voices (opt-in, on the robot): setup, privacy, troubleshooting |

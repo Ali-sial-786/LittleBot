@@ -10,7 +10,8 @@ LittleBot can use **your own ChatGPT plan** instead of a paid API key, in two wa
 * **Letting the AI see (camera), optional and off by default:** ask "how many fingers am I
   holding up?" and LittleBot takes **one photo** and sends it with the question to ChatGPT
   ([section 4](#4-letting-the-ai-see-camera)).
-* **Asking LittleBot to do things:** "turn the volume up", "play baby shark", "start the peekaboo
+* **Asking LittleBot to do things:** "turn the volume up", "make the screen darker", "be quiet from eight until
+  seven" (night time, every day), "play baby shark", "start the peekaboo
   activity", "play a game", "go to sleep", "how hot are you?", "what can you do?". ChatGPT controls
   LittleBot and its app, and can find and play **YouTube videos** when asked
   ([section 5](#5-asking-littlebot-to-do-things)).
@@ -133,41 +134,30 @@ after 10 min"), a safety stop, or an error.
 
 ### Talking over it (barge-in)
 
-**With echo cancelling** (set up once with `scripts/setup_echo_cancel.sh`, see
-[PI_SETUP.md](PI_SETUP.md#echo-cancelling)), PipeWire takes LittleBot's own voice out of what the
-microphone hears, so a grown-up can **interrupt it**: just start talking while it speaks. After
-about 0.3 s of your speech its voice fades out, it listens, and ChatGPT hears you from your first
-word. The face goes from speaking to listening at once.
+LittleBot hears you **while it talks**. Just start talking: its voice gets softer at once, stops within about half a
+second, and ChatGPT gets everything you said from your first word on. "Stop", "wait", "hold on" and "be quiet" stop
+it however short they are. The face goes from speaking to listening at once.
 
-* **Only grown-ups' voices interrupt it.** It listens for voiced speech at a grown-up's pitch
-  (about 80-260 Hz) that is clearly louder than what is left of its own voice. The baby's babbling
-  (300-600 Hz), a cough, a short "mm" or a TV quieter than you don't. When voice recognition knows
-  who is talking (`ctx.voices`, if set up), a known grown-up interrupts a little sooner (0.25 s) and
-  a child never. Once it knows which grown-up it is talking with (their last turn's voice), someone
-  else it recognises talking over it doesn't stop it either: they are talking to each other, and the
-  voice carries on with its answer ("false alarm (voice recognition says it was Ira, not who it is
-  talking with)" in the journal).
-* **Didn't mean to?** Say only "oops, go ahead", "sorry, carry on", "never mind, keep going" or
-  similar, and it carries on from where it stopped, without starting over.
-* **Just a noise?** If no words of yours reach ChatGPT within 1.2 s (for example someone laughed),
-  it was a false alarm: its voice plays on from where it faded out (it waits up to 1.5 s).
-* Stand within about a metre and speak normally; a loud TV or someone else talking nearby can
-  still interrupt it.
+It does that with its own ears: software that takes exactly what the speaker plays out of what the microphone hears,
+on the robot. How it works, the settings, and a **hearing test** for your room: [EARS.md](EARS.md).
 
-**Without echo cancelling** (until you run the script, or with `chatgpt.live_barge_in: off`) it
-is one at a time, as before: if the microphone stayed open, ChatGPT would hear its own voice and
-answer itself. So the conversation is **half-duplex**: while LittleBot's voice is playing, and for
-0.45 s after it stops, the microphone sends silence. **You can't talk over it or interrupt it.**
-Wait until it stops, then speak. Stand close to LittleBot.
+* **Noises don't stop it.** A cough, a clatter or a TV in the next room turn its voice down for a moment at most. A
+  baby's babbling doesn't stop it either (its pitch is too high).
+* **Somebody else.** When voice recognition is on ([VOICES.md](VOICES.md)) and it knows which grown-up it is talking
+  with, someone else it recognises talking over it doesn't stop it: they are talking to each other. The journal then
+  says "false alarm (voice recognition says it was Ira, not who it is talking with)".
+* **Didn't mean to?** Say "oops, go ahead", "sorry, carry on", "never mind, keep going" or similar, and it carries on
+  from where it stopped, without starting over.
+* **Nobody after all?** If no words of yours reach ChatGPT within 2.5 s and nobody is talking, its voice plays on from
+  the last pause.
 
-The journal says which it is when a call starts: `journalctl --user-unit littlebot | grep "live audio:"`
-ends in "echo cancelling on (PipeWire): a grown-up can talk over the voice (barge-in on)" or
-"one at a time (half-duplex; ...)". The volume is the speaker volume from **Audio & devices**,
-capped for little ears.
+To have it one at a time instead (LittleBot finishes its sentence whatever you say), set `chatgpt.live_barge_in: off`.
 
-**Not tested on a real Pi yet.** The echo cancelling script, PipeWire's echo canceller with the
-robot's USB microphone and speaker, and barge-in with real voices in a real room have only been
-tested with stand-ins and synthetic sounds (see [Testing status](#testing-status)).
+If its own ears can't be used (the journal then says "LittleBot's own ears could not start"), or with `audio.ears:
+off`, the call works the way it did before: with PipeWire's echo canceller
+([PI_SETUP.md](PI_SETUP.md#echo-cancelling)) a grown-up can interrupt it, without it the microphone is shut while
+LittleBot talks. The journal says which it is when a call starts: `journalctl --user-unit littlebot | grep "live
+audio:"`. The volume is the speaker volume from **Audio & devices**, capped for little ears.
 
 ### What LittleBot checks
 
@@ -203,7 +193,7 @@ why live voice only runs while you are there.
 
 ### Privacy
 
-* During a call, **the robot's microphone audio goes to OpenAI** (silence while LittleBot is
+* During a call, **the robot's microphone audio goes to OpenAI** (silence while only LittleBot is
   talking), and the voice comes back. Unlike typed text, audio **can't be cleaned of personal
   info**. Anything said near the robot reaches OpenAI, including names, places and other people
   talking in the room.
@@ -329,8 +319,11 @@ as if you had pressed **Start live voice**.
   hears your question a moment after it connects, then catches up by shortening the pauses. The
   log shows how much was carried over and how long each step took (`wake word: kept ...`,
   `live voice: microphone on ... ms after the wake phrase`, `live voice: caught up ...`).
-* **Heard on the robot, offline.** LittleBot recognises the phrase itself, with
-  [Vosk](https://alphacephei.com/vosk/) and a small English model (40 MB). Microphone audio is
+* **If it didn't react, say it again.** When its ears were already fairly sure the first time, the second time within
+  eight seconds counts.
+* **Heard on the robot, offline.** LittleBot recognises the phrase itself, in two ways: with
+  [Vosk](https://alphacephei.com/vosk/) and a small English model (40 MB), and with a tiny network of its own that knows
+  only its name and the words that stop it, also over music ([EARS.md](EARS.md)). Microphone audio is
   processed in memory; only the sentence the recogniser is still deciding on is kept (at most
   8 seconds) and it is forgotten as soon as that sentence turns out not to hold the phrase.
   **Nothing is sent anywhere until it hears the phrase** (or a follow-up, below); then the rest of that sentence goes
@@ -348,30 +341,35 @@ as if you had pressed **Start live voice**.
   and what happened the last time it heard you. Saying the phrase counts as a grown-up starting
   the call; turn the switch off if your child could start calls when you are not there.
 * **It pauses** while live voice is on, while LittleBot listens for push to talk or tests the
-  microphone, and while the microphone is off in **Privacy**. It ignores what it hears while
-  LittleBot itself is making a sound.
+  microphone, and while the microphone is off in **Privacy**.
+* **While LittleBot sings or talks** it hears you too: its own ears take what the speaker plays out of the
+  microphone ([EARS.md](EARS.md)). Saying the wake phrase ends the song or story and starts the chat.
+* **"Stop" without the wake word.** A plain **"stop"**, "be quiet" or "that's enough" ends LittleBot's own song, story or
+  ringing timer; **"stop the video"** or "LittleBot, stop" pauses a video; "stop the game" ends a game. It has to be
+  all you say. No chat is started and nothing leaves the robot. `wake.stop_commands: false` turns it off.
 * **During a video** it keeps listening, but only for the whole **"Hey LittleBot"** ("Hey Bot"
-  alone is what videos say by mistake most), and a little more strictly, because the video's
-  sound reaches the microphone too. Saying it pauses the video (where it was), brings the face
+  alone is what videos say by mistake most). Saying it pauses the video (where it was), brings the face
   back, then plays the listening sound and starts live voice; the voice is told which video is
   paused. **"Keep watching"**, "resume the video", "play it again" or "go back to the video"
   carries on with it after a short goodbye; **"stop the video"**, "turn it off" or "no more
   videos" stops it and the chat goes on. If nobody says anything (it probably heard the video) or
   the chat can't start, the video carries on by itself; otherwise it waits, paused with the face
-  showing, and stops 2 minutes after the chat (the dashboard shows it, with **Resume**). Over a
-  loud video it hears you less well: say it louder or closer, or turn the video down. Details,
+  showing, and stops 2 minutes after the chat (the dashboard shows it, with **Resume**). Details,
   settings and measurements: [YOUTUBE_ON_PI.md section 10](YOUTUBE_ON_PI.md#10-talking-to-littlebot-during-a-video).
 * **If live voice can't start** (not signed in, cloud communication off, no connection …) you hear
-  "uh-oh", the status line says why and the log has `wake word: live voice could not start (...)`.
-  It listens again after 4 seconds (`wake.cooldown_seconds`); it never retries by itself.
+  "uh-oh", then LittleBot says why if it knows ("I'm not connected to the internet right now. Could a grown-up check the
+  Wi-Fi?"). The status line and the dashboard's Home page say it too, and the log has `wake word: live voice could
+  not start (...)`. It listens again after 4 seconds (`wake.cooldown_seconds`); it never retries by itself.
 * **False starts.** "Hey Bot" is short and sounds like "hey but", "hey bud" or "hey boss";
   "Hey LittleBot" is much safer. "Hey Lil Bot" works too: with 8 synthetic voices at 2 speeds it was heard
   15 times of 16 (13 before it was a phrase, as "hey little bot" or "hey bot"), and of 20 similar phrases
   ("hey lil buddy", "hey kill bot" …) it added 4 false starts in 320 tries. With synthetic voices and 69 deliberately similar phrases
   ("hey there little guy", "little bottle", "hey bob" …) "Hey LittleBot" never started by mistake,
   "Hey Bot" did for a handful. If it happens to you, keep only the long phrase:
-  `wake: {phrases: ["hey little bot"]}` in `config/local.yaml`. Real children's voices, accents and
-  distance have not been tested yet.
+  `wake: {phrases: ["hey little bot"]}` in `config/local.yaml`. LittleBot's own ears were tried on 11.7 hours of
+  people talking without a break ([EARS.md](EARS.md#measured-before-and-now)). When a chat starts and nobody says a word
+  in it, they have to be surer for the next half hour. Real children's voices, accents and distance have not been
+  tested yet.
 * **Cost:** about 140 MB of memory while it is switched on (freed when it is off, or during a
   video with `wake.during_videos: false`) and a few percent of one CPU core (about 4 % of one desktop core measured; roughly 10 % of
   one Pi 5 core expected). The model is shared with `audio.stt.vosk_model_path` if that points to
@@ -677,13 +675,10 @@ chatgpt:
   live_voice_fallbacks: [sol]     # tried in order if OpenAI refuses the voice (HTTP 400/422)
   live_session_minutes: 10        # hard limit per call
   live_idle_hangup_seconds: 90    # hang up after this long with nobody talking (0 = never)
-  live_echo_tail_ms: 450          # microphone stays shut this long after LittleBot's voice stops
   live_volume: null               # null = the speaker volume setting; 0..1 (always capped at max_volume)
-  live_barge_in: auto             # talking over the voice: auto = only with echo cancelling | on | off
-  live_barge_in_speech_ms: 300    # this much grown-up speech interrupts it
-  live_barge_in_over_echo_db: 8   # and it must be this much louder than what is left of its voice
+  live_barge_in: auto             # talking over the voice stops it; off = one at a time
 audio:
-  echo_cancel: auto               # use PipeWire's echo-cancelled devices when they exist | on | off
+  ears: auto                      # LittleBot's own ears (docs/EARS.md): auto | calls | off = the way before them
 ```
 
 All keys and defaults are listed in the [technical section](#configuration).
@@ -712,7 +707,7 @@ chatgpt:
 Default: `[]` (no change). A name your sign-in doesn't offer costs one refused request, then the usual
 models answer. Cards and camera looks keep their own models (`look_models`). Compare the
 `live voice: the text model answered in N ms` lines in the log before and after
-(`journalctl --user -u littlebot --since today | grep -E 'text model'`); each call also logs a
+(`journalctl --user-unit littlebot --since today | grep -E 'text model'`); each call also logs a
 `text model: provider=chatgpt model=...` line with its time to the first word. Remove the line to go back.
 
 ### Claude instead of ChatGPT for the text work
@@ -733,7 +728,7 @@ behind it. The live voice stays GPT-Live. See [CLAUDE.md](CLAUDE.md).
 | "The ChatGPT sign-in expired. Sign in again…", **Not signed in with ChatGPT**, the AI page's reason says "ChatGPT sign-in rejected (sign in again)", or Test shows `expired` | OpenAI no longer accepts the sign-in (for example after "log out of all devices" or a password change) | Sign in again (section 1) |
 | Live: "Live voice is not available for this ChatGPT account or region…"; text: Test shows `forbidden` (HTTP 403) | OpenAI doesn't offer this endpoint to your account, plan or country. Having a subscription doesn't guarantee access | Nothing LittleBot can fix. Use scripted replies or an API key provider |
 | Live: "ChatGPT voice usage limit reached…"; text: Test shows `usage_limit` (HTTP 429) | Your plan's allowance is used up | Wait until it resets. LittleBot uses scripted replies meanwhile. `plan_not_included` means your plan doesn't include it at all |
-| Live: "The undocumented ChatGPT voice endpoint is unavailable or changed."; text: Test shows `endpoint_changed` (HTTP 404) | OpenAI changed or removed the undocumented endpoint | Update LittleBot (`git pull`, then `scripts/install_pi.sh --yes`). If no fix exists yet, it has stopped working |
+| Live: "The undocumented ChatGPT voice endpoint is unavailable or changed."; text: Test shows `endpoint_changed` (HTTP 404) | OpenAI changed or removed the undocumented endpoint | Update LittleBot (`scripts/update.py`). If no fix exists yet, it has stopped working |
 | **Ask what LittleBot sees** says "Can't look right now" | A switch is off, you're not signed in, or there is no camera. The card says which | Turn on **Camera**, **Cloud communication** and **Let the AI look through the camera when asked** in **Privacy**, and sign in (section 4) |
 | Test shows `model_unavailable` | None of the models in `chatgpt.models` is offered to your account | Put a model your plan offers in `chatgpt.models` |
 | **Not installed on this robot yet** (Live voice card) | The `live` extra (aiortc) is missing | On the robot: `cd ~/LittleBot && .venv/bin/python -m pip install --prefer-binary -e '.[live]'` (or re-run `scripts/install_pi.sh --yes`), then restart LittleBot: `systemctl --user restart littlebot` |
@@ -744,18 +739,18 @@ behind it. The live voice stays GPT-Live. See [CLAUDE.md](CLAUDE.md).
 | After a voice chat starts an activity, its first sound is cut off | The speaker was still being let go by the call | LittleBot now waits for the speaker (up to 3 s) before starting; if it still happens, the journal says "speaker still not back" |
 | "LittleBot is busy with something else. Stop it first." | A video or another parent action holds the speaker | Stop it, then start live voice |
 | "The speaker or microphone could not be opened." | The USB devices are missing or in use by another program | **Audio & devices**: check both devices. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#no-sound--sound-from-the-wrong-device) |
-| It hears itself, echoes or answers itself | Its own voice reaches the microphone after the gate opens | Lower the volume, move the microphone away from the speaker, raise `chatgpt.live_echo_tail_ms` (for example to 700). Keep `live_half_duplex: true`. With echo cancelling: `scripts/setup_echo_cancel.sh --check` |
-| It doesn't react when you talk | It was still talking (without echo cancelling the microphone is shut then), or your voice is too quiet | Wait until it stops, speak closer. Raise **Audio & devices → Microphone level** (for example 1.5–2×) |
-| It doesn't stop when I talk over it | Echo cancelling isn't set up (the journal says "audio: echo cancelling off (...)" and "one at a time"), your voice is too quiet next to its voice, or it is high (above `live_barge_in_max_pitch_hz`, 260 Hz, counts as a child) | `scripts/setup_echo_cancel.sh --check` (see [Talking over it](#talking-over-it-barge-in)); speak closer or louder; lower the volume; lower `chatgpt.live_barge_in_over_echo_db` (for example 6); for a high voice raise `chatgpt.live_barge_in_max_pitch_hz` (for example 300). `journalctl --user-unit littlebot \| grep "interrupted by"` shows each time it did stop, and "but it didn't stop" each time it heard a grown-up and why it didn't |
-| It stops by itself in the middle of a sentence | Something loud and voice-like (a TV, another grown-up nearby) or its own echo, when echo cancelling works poorly | The journal says "false alarm (...), the voice carried on" when nobody's words followed. Raise `chatgpt.live_barge_in_over_echo_db` (for example 14) or `live_barge_in_speech_ms` (600); lower the volume; or `chatgpt.live_barge_in: off` for one at a time |
+| It hears itself, echoes or answers itself | Its own ears weren't used (the journal says "LittleBot's own ears could not start"), or something else in the room repeats its voice (a baby monitor, a second loudspeaker) | Run the hearing test on **Audio & devices** ([EARS.md](EARS.md#try-it-in-your-room-the-hearing-test)). Keep `live_half_duplex: true` |
+| It doesn't react when you talk | Your voice arrives too quietly | Run the hearing test on **Audio & devices**: it says what would help. Raise **Audio & devices → Microphone level** (for example 1.5–2×) |
+| It doesn't stop when I talk over it | You are much quieter at its microphone than its own voice, or your voice is high (above `live_barge_in_max_pitch_hz`, 260 Hz, counts as a child; "stop" still works) | Run the hearing test on **Audio & devices**; more in [EARS.md](EARS.md#if-it-doesnt-hear-you). For a high voice raise `chatgpt.live_barge_in_max_pitch_hz` (for example 300). `journalctl --user-unit littlebot \| grep "live voice: interrupted"` shows each time it did stop |
+| It stops by itself in the middle of a sentence | Somebody talking nearby, or a TV about as loud as you | The journal says "false alarm (...), the voice carried on" when nobody's words followed. If the hearing test says that it stopped although nobody talked, turn the volume down a little and move the speaker away from the microphone; or `chatgpt.live_barge_in: off` for one at a time |
 | Too quiet or too loud | The speaker volume | **Audio & devices** → volume (capped at `audio.speaker.max_volume`). Or set `chatgpt.live_volume` for live voice only |
 | "hung up after 90 s of quiet" | Nobody talked | Normal. Change `chatgpt.live_idle_hangup_seconds` if it's too short |
 | Wake word: **The wake-word model is missing** / **isn't available** | The vosk library or its model is not installed | `.venv/bin/python -m pip install --prefer-binary -e '.[local-stt]'` and `.venv/bin/python scripts/download_models.py vosk-en`, then `systemctl --user restart littlebot` |
-| Wake word: "uh-oh" after the listening sound | Live voice couldn't start; the status line under the switch says why (often: not signed in, or cloud communication off) | Fix that reason, then say it again |
+| Wake word: "uh-oh" after the listening sound | Live voice couldn't start. LittleBot says why if it knows; the status line under the switch and the Home page say it too (often: not signed in, or no internet) | Fix that reason, then say it again |
 | Wake word: nothing happens | Paused (the status line says why), too far away, or the microphone is too quiet | Speak within about a metre; raise **Audio & devices → Microphone level**; check **Audio & devices** → test the microphone |
 | Live voice starts by itself | A false start on "Hey Bot" | "Hey bot" already needs `wake.short_min_confidence` (0.7) or a face in front of the camera; the journal says "'hey bot' ignored" for the ones it skipped. Raise it (0.85), or set `wake.phrases: ["hey little bot", "hey lil bot"]` |
-| A video pauses by itself and the voice says hello | The wake word heard something like "hey little bot" in the video | Nobody answering, the video carries on after `wake.video_no_words_seconds` (15 s); say "keep watching" to carry on at once. If it happens often: raise `wake.video_min_confidence` (0.85), or `wake.during_videos: false` |
-| Wake word: nothing happens during a video | The video is louder than you at the microphone, or you said "Hey Bot" (only "Hey LittleBot" counts during a video) | Say "Hey LittleBot" louder or closer; lower the video volume; try `wake.video_duck: true`. The log shows what was heard and ignored ("ignored while a video plays") |
+| A video pauses by itself and the voice says hello | The wake word heard something like "hey little bot" | Nobody answering, the video carries on after `wake.video_no_words_seconds` (15 s); say "keep watching" to carry on at once. If it happens often: `wake.during_videos: false` |
+| Wake word: nothing happens during a video | You said "Hey Bot" (only "Hey LittleBot" counts during a video), or its own ears aren't used between conversations (they need LittleBot's sound to go through PipeWire: `scripts/setup_echo_cancel.sh`) | Say "Hey LittleBot". The journal says "wake word: heard also while LittleBot plays something" when its ears are used. The log also shows what was heard and ignored ("ignored while a video plays") |
 | "Keep watching" doesn't carry on | The video stopped meanwhile (2 minutes after the chat: `media.chat_pause_minutes`, or the day's video time ran out) | Start it again from the Videos page |
 
 The app log (`data/logs/littlebot.log`) has the HTTP status and end reason of each call. It never
@@ -834,16 +829,21 @@ LittleBot answers a delegation with `delegation.context.append` frames (≤ 1800
 into ≤ 500-byte frames) and sends the goodbye request with `session.context.append`.
 
 During a call the live service holds the face, speaker and microphone at parent priority. The
-audio service lends it the devices (`AudioService.suspend`). `LiveAudio` opens its own PortAudio
-streams at 48 kHz in 20 ms frames, resampling with PyAV when a device needs another rate. It
-queues at most 1 s of voice and applies the half-duplex gate: a speaker block above
-`live_voice_level` RMS counts as speaking, and the microphone stays shut for `live_echo_tail_ms`
-after (with barge-in on, someone talking over the voice opens it: [Barge-in](#barge-in-echo-cancelling)).
+audio service lends it the devices (`AudioService.suspend`). `FullDuplexAudio` (`full_duplex.py`) hands both to the
+sound process, where LittleBot's own ears take its voice out of the microphone, so both stay open all the time
+([EARS.md](EARS.md#for-developers)). The voice's packets are put in order, decoded and repaired by
+`voice_rtp.VoiceReceiver` instead of aiortc's jitter buffer (which stops for about 0.3 s per lost packet) and
+evened out by `littlebot/audio/playout.py`. When the ears can't be used, `LiveAudio` (`live_audio.py`) opens its own
+PortAudio streams with the half-duplex gate: a speaker block above `live_voice_level` RMS counts as speaking, and the
+microphone stays shut for `live_echo_tail_ms` after ([the way before](#barge-in-echo-cancelling)).
 While a reply is in progress, its latest ~320 characters are re-checked as caption text
 arrives (at most every 0.1 s, or at once at the end of a sentence). The whole turn is checked
 again when it is done.
 
 ### Barge-in (echo cancelling)
+
+This is **the way before LittleBot had its own ears**. It is used when they can't start and with `audio.ears: off`;
+[EARS.md](EARS.md) describes what is used normally.
 
 **Devices.** `scripts/setup_echo_cancel.sh` loads PipeWire's `libpipewire-module-echo-cancel`
 (WebRTC echo canceller, `aec/libspa-aec-webrtc`) for the user, between the USB microphone and the
@@ -964,22 +964,23 @@ back to text-to-speech; the index is re-read when the file changes. Dashboard: `
 | `live_idle_hangup_seconds` | `90` | hang up after this long with nobody talking. `0` = never. Until the first words are heard, at least 30 s |
 | `live_connect_timeout_seconds` | `20` | waiting for OpenAI's SDP answer |
 | `live_half_duplex` | `true` | shut the microphone while LittleBot's voice plays. Turn off only with a headset or hardware echo cancellation (barge-in then stays off: the microphone is always open) |
-| `live_echo_tail_ms` | `450` | how long the microphone stays shut after the voice stops |
-| `live_barge_in` | `auto` | a grown-up talking over the voice stops it ([Barge-in](#barge-in-echo-cancelling)): `auto` = only when both devices are PipeWire's echo-cancelled ones (`scripts/setup_echo_cancel.sh`), `on` = always (a headset or hardware echo cancelling), `off` = one at a time |
-| `live_barge_in_speech_ms` | `300` | (150-2000) this much voiced grown-up speech interrupts it. A known grown-up (voice recognition) needs 200 ms |
-| `live_barge_in_over_echo_db` | `8.0` | how much louder than what is left of its own voice (and than the room's noise) speech must be |
-| `live_barge_in_min_level` | `0.008` | and at least this loud (microphone RMS, full scale 1.0) |
+| `live_echo_tail_ms` | `450` | *without its own ears:* how long the microphone stays shut after the voice stops |
+| `live_barge_in` | `auto` | somebody talking over the voice stops it; `off` = one at a time. *Without its own ears* ([the way before](#barge-in-echo-cancelling)): `auto` = only when both devices are PipeWire's echo-cancelled ones (`scripts/setup_echo_cancel.sh`), `on` = always (a headset or hardware echo cancelling) |
+| `live_barge_in_speech_ms` | `300` | *without its own ears:* (150-2000) this much voiced grown-up speech interrupts it. A known grown-up (voice recognition) needs 200 ms |
+| `live_barge_in_over_echo_db` | `8.0` | *without its own ears:* how much louder than what is left of its own voice (and than the room's noise) speech must be |
+| `live_barge_in_min_level` | `0.008` | *without its own ears:* and at least this loud (microphone RMS, full scale 1.0) |
 | `live_barge_in_max_pitch_hz` | `260.0` | (150-400) voiced above this counts as a child and doesn't interrupt |
 | `live_barge_in_false_alarm_ms` | `2500` | (300-5000) no words of theirs from ChatGPT by then: the voice carries on |
-| `live_stop_words` | `true` | "stop", "wait", "hold on", "be quiet" ... said over the voice stop it however short (`littlebot/chatgpt/stop_words.py`: offline, the wake word's Vosk model; only with barge-in, and only when the sound was louder than the voice's own echo, the voice didn't just say the word itself, and voice recognition didn't say it was the child; a shouted "stop" above `live_barge_in_max_pitch_hz` still counts, but not above 400 Hz (the baby) and not "wait" / "hold on" / "hang on", which the voice says itself) |
+| `live_stop_words` | `true` | "stop", "wait", "hold on", "be quiet" ... said over the voice stop it however short: LittleBot's ears know the words themselves (`littlebot/audio/ears/words.py`), and the wake word's Vosk model listens too (`littlebot/chatgpt/stop_words.py`). It counts only when somebody in the room was talking. A shouted "stop" above `live_barge_in_max_pitch_hz` still counts, but not above 400 Hz (the baby) |
 | `live_thinking_sound` | `true` | a soft sound while a hand-off is worked on and the voice is quiet |
-| `live_voice_level` | `0.012` | speaker RMS (0..1) above which the voice counts as speaking |
+| `live_voice_level` | `0.012` | *without its own ears:* speaker RMS (0..1) above which the voice counts as speaking |
 | `live_volume` | `null` | `null` = the speaker volume setting. Always capped at `audio.speaker.max_volume` |
 | `tools_enabled` | `true` | ChatGPT may control LittleBot when asked: typed chat, push to talk and live-voice hand-offs ([section 5](#5-asking-littlebot-to-do-things)) |
 | `max_tool_rounds` | `6` | tool calls per answer |
 | `web_search` | `true` | offer OpenAI's hosted web search with the tools (`{"type": "web_search"}`). Refused by the endpoint: asked again without it, then not offered until restart |
 
-Echo cancelling (`audio:` section, `AudioConfig`): `echo_cancel` (`auto`: use `littlebot_ec_mic` /
+LittleBot's own ears (`audio:` section, `AudioConfig`): `ears` (`auto`: in conversations and for the wake word;
+`calls`: only in conversations; `off`: the way before them). Echo cancelling in PipeWire: `echo_cancel` (`auto`: use `littlebot_ec_mic` /
 `littlebot_ec_speaker` for automatic devices when both exist; `on`: the same, and a warning when they
 don't; `off`: never).
 
@@ -993,8 +994,8 @@ choice on the dashboard (settings `info.location`, `info.units`) wins over `loca
 
 Wake word (`wake:` section, `WakeConfig`): `enabled` (`true`, the switch's default), `phrases`,
 `model_path` (`models/vosk-model-small-en-us-0.15`), `min_confidence` (`0.35`), `distractors`
-(`true`), `cooldown_seconds` (`4`), `sound` (`listen`); during a video: `during_videos` (`true`),
-`video_phrases` (`["hey little bot", "hey lil bot"]`), `video_min_confidence` (`0.7`), `video_duck` (`false`),
+(`true`), `cooldown_seconds` (`4`), `sound` (`listen`), `stop_commands` (`true`: "stop" ends a song or story); during a video: `during_videos` (`true`),
+`video_phrases` (`["hey little bot", "hey lil bot"]`), `video_min_confidence` (`0.7`; not used with its own ears), `video_duck` (`false`),
 `video_duck_volume` (`0.3`), `video_duck_seconds` (`2`), `video_pause_wait_seconds` (`1`),
 `video_no_words_seconds` (`15`); and `media.chat_pause_minutes` (`2`). See [Wake word](#wake-word-hey-littlebot)
 and [YOUTUBE_ON_PI.md section 10](YOUTUBE_ON_PI.md#10-talking-to-littlebot-during-a-video).
@@ -1011,7 +1012,9 @@ YouTube search (`media:` section, `MediaConfig`): `allow_search` (`true`: any vi
 | `littlebot/chatgpt/responses.py` | the `chatgpt` conversation provider |
 | `littlebot/chatgpt/wire.py` | GPT-Live data-channel events |
 | `littlebot/chatgpt/live.py` | `LiveVoiceService` (`ctx.live`): gates, safety checks, limits, delegations, clean-up |
-| `littlebot/chatgpt/live_audio.py` | microphone / speaker bridge with the half-duplex gate; barge-in (`BargeInDetector`, `estimate_pitch`, `GO_AHEAD`) |
+| `littlebot/chatgpt/full_duplex.py` | the call's sound with LittleBot's own ears (`FullDuplexAudio`); the ears themselves: [EARS.md](EARS.md#for-developers) |
+| `littlebot/chatgpt/voice_rtp.py`, `littlebot/audio/playout.py` | the voice's packets: put in order, decoded, gaps filled in; then played smoothly |
+| `littlebot/chatgpt/live_audio.py` | the way before: microphone / speaker bridge with the half-duplex gate; barge-in (`BargeInDetector`, `estimate_pitch`, `GO_AHEAD`) |
 | `scripts/setup_echo_cancel.sh` | PipeWire's echo canceller for the USB microphone and speaker (`--check`, `--remove`, `--dry-run`; `scripts/install_pi.sh --echo-cancel`) |
 | `littlebot/audio/devices.py` | device choice, including the echo-cancelled pair (`echo_cancel_devices`) |
 | `littlebot/chatgpt/tools.py` | `RobotToolbox`: the tools ChatGPT may use (status, volume, faces, videos, activities, games, sleep, camera, weather, time, info cards; web search) |
@@ -1042,7 +1045,11 @@ YouTube search (`media:` section, `MediaConfig`): `allow_search` (`true`: any vi
   tested separately (`test_live_audio.py`) against a fake PortAudio: device and rate choice,
   resampling to 48 kHz, the half-duplex gate and echo tail, mute on a safety cut, and the
   playback backlog cap.
-* **Barge-in and echo cancelling** (`tests/chatgpt/test_barge_in.py`, `test_live_barge_in.py`,
+* **Its own ears** (`tests/audio/test_ears.py`, `test_hearing.py`, `test_words.py`, `test_listening.py`,
+  `test_duplex_process.py`, `tests/chatgpt/test_full_duplex.py`, `test_live_ears.py`): recorded voices in a simulated room
+  over LittleBot's voice, the whole call against the local WebRTC peer, and the fall-back when the devices
+  can't be opened. Not yet on the robot: [EARS.md](EARS.md#testing-status).
+* **The way before: barge-in and echo cancelling** (`tests/chatgpt/test_barge_in.py`, `test_live_barge_in.py`,
   `tests/audio/test_echo_cancel_devices.py`, `tests/test_echo_cancel_script.py`): the detector on
   synthetic signals (a grown-up at 90-230 Hz over the residual echo fires after 0.4 s; a 450 Hz
   babble, a 330 Hz squeal, a cough, a 0.25 s "mm", a quiet TV voice, the echo alone, a 20 dB louder

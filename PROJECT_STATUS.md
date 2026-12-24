@@ -1,11 +1,28 @@
 # LittleBot – project status
 
-_Last updated: 2026-10-20 (pre-hardware software build)._
+_Last updated: 2026-12-24._
 
-**Summary:** the whole software platform is implemented as one integrated application and runs in
-desktop simulation and offline-demo modes. **2,562 automated tests pass (2 skipped, 0 failed)** (see "Test suite" below).
-Nothing has run on the Raspberry Pi or on real camera/microphone/speaker/servo hardware yet; all
-hardware-dependent behaviour is marked below as mock-verified or awaiting verification.
+**Summary:** LittleBot runs on its Raspberry Pi 5 (4 GB) with the real screen, camera, microphone and speaker, talks with
+the family through live voice, and shows cards, videos and games. **All of its more than 5,300 automated tests pass**, the
+39 that click through the dashboard and the video page in a browser among them. The table
+"[What was changed last](#what-was-changed-last-2026-12-24)" says what is new and what still has to be tried on the
+robot. Everything below it is the state of the first software build (2026-10-20), kept because its evidence is still
+valid; where it says that something awaits the hardware, the newer pages under `docs/` are right.
+
+## What was changed last (2026-12-24)
+
+| What | Tested how | Try on the robot |
+|---|---|---|
+| **LittleBot's own ears**: it hears people while it talks, sings or shows a video, instead of choosing between "hears itself" and "doesn't hear you" (`docs/EARS.md`) | simulated rooms, recordings of real loudspeakers in rooms, a real PipeWire with virtual devices, a real WebRTC call to a local stand-in | the hearing test on the dashboard (**Audio & devices**), then a conversation |
+| **Its own word spotter** for "Hey LittleBot", "stop", "wait", "be quiet" | the same | "Hey LittleBot" during a song and a video; "stop" in the middle of an answer |
+| **"Stop" without a conversation**: ends a song, story or timer; "stop the video" | unit tests, simulated rooms | say it during a song |
+| **Smooth voice on bad Wi-Fi**: lost packets are filled in instead of stopping the voice for 0.3 s | simulated networks from good to bad | a conversation far away from the router |
+| **Songs, stories and typed answers without crackling** while LittleBot is busy with something else: 0.3 s of sound in reserve instead of 35 ms | a real PipeWire, with the program kept very busy: 57 gaps before, none now | a song while a card is on the screen |
+| **Self-check**: what is wrong with LittleBot and what to do, on the Home page and by voice (`littlebot/core/health.py`) | unit tests, screenshots | unplug the camera for two minutes |
+| **Night time**: quieter and darker between two times of the day, off until you want it (Settings page, or by voice) | unit tests, screenshots | switch it on for an evening |
+| **Watchdog**: systemd restarts LittleBot when it hangs | a real systemd | nothing to do |
+| **Backups** every day, a damaged database repairs itself from the last one, `scripts/update.py` updates with a way back | unit tests with real files and a real git | `scripts/update.py` for the next update |
+| **The face comes back** when the desktop or the screen went away | a virtual desktop | switch the screen off and on |
 
 Legend:
 - ✅ **Verified working** – exercised end-to-end in this environment.
@@ -18,7 +35,7 @@ The development environment was a cloud Linux container (Ubuntu 24.04, Python 3.
 display, camera, microphone or speaker**. The face window ran on SDL's dummy video driver and was
 checked through rendered screenshots.
 
-## Acceptance criteria
+## Acceptance criteria (first build, 2026-10-20)
 
 | # | Criterion | Status | Evidence / notes |
 |---|---|---|---|
@@ -110,7 +127,9 @@ tunnels; rebinding pages never send "localhost"); LAN mode is plain HTTP (truste
 
 ## Known limitations / honest caveats
 
-- **Nothing has run on a Raspberry Pi.** Performance numbers are desktop measurements (`docs/PERFORMANCE.md`).
+- **LittleBot's own ears, its word spotter and the smoother voice have not run on the robot yet.** Their numbers come
+  from simulated rooms and recordings (`docs/EARS.md`); `audio.ears: off` brings the old way back.
+- Performance numbers are desktop measurements unless they say otherwise (`docs/PERFORMANCE.md`).
 - **YouTube playback is unverified** (sandbox network blocked by YouTube). Chromium on a 2 GB Pi 5 is
   expected to be tight; fallbacks are documented in `docs/YOUTUBE_ON_PI.md`.
 - **Speech recognition**: with default settings and no Vosk model or cloud key, real microphone speech

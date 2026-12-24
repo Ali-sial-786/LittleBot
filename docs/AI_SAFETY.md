@@ -30,7 +30,7 @@ how a parent turns cloud AI on, and the parent-started live voice (§3). Parent 
 | Cloud AI **not** fully enabled (any age) | Scripted offline replies (short: sounds, repetition, a bit longer as the child grows) | Cloud is opt-in |
 | **Any age** (a baby too, or no age set) **and** every cloud condition below is met | Cloud model (Claude Haiku 5.5 by default; or OpenAI, or ChatGPT on the parent's plan) | Parent opted in. A grown-up is usually the one asking, and the parent is always present |
 | Only if the config sets a minimum age (`ai.min_age_months_for_cloud`, default **0** = none) and the child is younger, or no age is set | Scripted offline replies | The parent chose a minimum |
-| **Any age**, but only a **live voice** call that a parent starts from the dashboard, ticking "I am with my child and will stay for the whole conversation" | ChatGPT's GPT-Live voice, in real time (§3) | The parent chose it and is present for the whole call |
+| **Any age**, but only in a **live voice** call: started on the dashboard, where the parent ticks "I am with my child and will stay for the whole conversation", or with "Hey LittleBot" (its own switch on the AI page) | ChatGPT's GPT-Live voice, in real time (§3) | The parent chose it and is present for the whole call |
 
 Cloud AI is used for a turn **only if all** of these are true (checked in code on every
 turn, `ConversationEngine.select_provider`):
@@ -55,8 +55,9 @@ Otherwise the turn uses the scripted provider, and the dashboard shows the reaso
 
 **Live voice is a separate, deliberate exception** (§3). It does not go through
 `select_provider`: the child's age, `ai.enabled` and the provider choice don't apply,
-because each call is started by a parent who confirms they are with the child. Its own gates
-are checked in code (`LiveVoiceService.blocked_reason`): the parent ticked the presence box,
+because a parent is there for the whole call: on the dashboard they confirm it, and saying "Hey LittleBot"
+counts as the same (§3 says what that means for a child who can say it). Its own gates
+are checked in code (`LiveVoiceService.blocked_reason`): the parent ticked the presence box or the wake phrase was said,
 not offline mode, Privacy cloud **and** microphone on, a ChatGPT sign-in, the `live` extra
 installed, and no more important task holding the speaker.
 
@@ -217,18 +218,18 @@ protect the child from genuinely harmful content. Removed, and where:
 
 A real-time spoken conversation with ChatGPT's GPT-Live voice model over WebRTC, on the
 parent's ChatGPT plan (`littlebot/chatgpt/live.py`). It exists for a parent playing **together
-with** the child. It is not something the child can start, and it is not for unsupervised
-use. It uses undocumented OpenAI endpoints ([CHATGPT.md](CHATGPT.md)).
+with** the child, not for unsupervised use. It uses undocumented OpenAI endpoints
+([CHATGPT.md](CHATGPT.md)).
 
 | Protection | How (in code unless marked) |
 |---|---|
-| Only a parent starts it | Dashboard only (parent session + CSRF), and the parent must tick "I am with my child and will stay for the whole conversation" (`parent_present`). Nothing on the robot itself (speech, keys, activities) can start it |
+| A parent starts it | On the dashboard (parent session + CSRF), where the parent must tick "I am with my child and will stay for the whole conversation" (`parent_present`), or by saying **"Hey LittleBot"**. The phrase counts as a parent starting it, but **LittleBot can't tell whether a grown-up or a child said it**: turn the wake word off on the AI page (`wake.enabled`) when your child can say it and you are not always there. For 8 s after a chat that ended by itself, a few words from somebody facing the camera go on with it (`wake.follow_up_seconds`, 0 = never). Nothing else on the robot (keys, activities) can start it |
 | Privacy | Needs Privacy cloud **and** microphone on. Turning either off, signing out or STOP ALL ends the call at once. A higher-priority (system) task preempts it |
 | Time limits | `chatgpt.live_session_minutes` (default 10): the voice is asked to say goodbye, then LittleBot hangs up (at most 10 s later). Hangs up after `chatgpt.live_idle_hangup_seconds` (90) with nobody talking |
 | What the voice says | Every caption of the voice's speech goes through the same `validate_reply` rules as typed replies (§2), **while it speaks**. A hit on a serious rule (secrecy, turning the child away from grown-ups, dangerous instructions, sexual content, gore, violence, self-harm, slurs) **silences the speaker immediately, ends the call** and raises the dashboard alert **"Live voice stopped"** (`brain.status {provider: "live", status: "live_safety_stop", detail: <category>}`, category only). Asking the child for personal details or giving a child's medicine dose doesn't end the call: the voice is told not to (once per turn; ending the call wouldn't take back words already said). Captions trail the audio, so **some words may already have been heard**. Weather, news, YouTube, websites and the like no longer stop a call |
 | What it hears | Final captions of what was heard go through `classify_child_input` (§2a). A worrying category raises the usual **"Your child may need you"** alert (category only). The call continues, and the voice is instructed to send everyone to a grown-up. A voice reply that urges a grown-up about a hazard alerts the parent too |
 | Look-ups ("delegations") | Questions the voice hands to LittleBot (the weather, the news, facts, anything live) are answered by the ChatGPT text model with LittleBot's system prompt (≤ 60 words; question scrubbed with `sanitize_user_text`), which uses LittleBot's tools for live information when `chatgpt.tools_enabled` is on, and checked with `validate_reply` first. A blocked answer becomes "say briefly that you're not sure" (a child's dose: "check the label, or ask a pharmacist or doctor"); a failed one "it didn't work this time" |
-| Echo | Half-duplex (`chatgpt.live_half_duplex`): without echo cancelling the microphone sends silence while LittleBot's voice plays and for 450 ms after, so nobody can talk over it. With PipeWire's echo cancelling (`scripts/setup_echo_cancel.sh`, optional, untested on a real Pi) a grown-up's voice talking over it (adult pitch, 0.4 s, louder than the voice's echo) stops the voice and opens the microphone; the baby's babble doesn't (`chatgpt.live_barge_in`, [CHATGPT.md](CHATGPT.md#talking-over-it-barge-in)) |
+| Echo | LittleBot's own ears ([EARS.md](EARS.md)) take its voice out of the microphone on the robot, so people can talk over it and it never hears itself. While only LittleBot talks, silence is sent; when somebody talks over it, what they say is sent from their first word on (at most the last second before it was sure, kept in memory only). A baby's babble doesn't stop the voice. Without its own ears (`audio.ears: off`, or when they can't start) the microphone sends silence while the voice plays and for 450 ms after (`chatgpt.live_half_duplex`) |
 | Volume | The speaker volume setting (or `chatgpt.live_volume`), always capped at `audio.speaker.max_volume` |
 | Instructions (prompt) | Short, gentle sentences with the little one; full, plain answers (two to four sentences) for a grown-up, like a home assistant; a robot, not a person or parent; helpful general health, feeding, sleep and development information (no diagnosis, no child's medicine doses); live information is handed to LittleBot ("never say you can't check the weather"); no personal questions to the child, no secrets, no meeting anyone, nothing dangerous, sexual, gory, hateful or about self-harm; "Let's get a grown-up right now" when a child might be hurt, first-aid steps for a grown-up |
 
@@ -420,9 +421,10 @@ speech (TTS / STT) follows the same setting. Offline mode never contacts any ser
 * **Live voice:** tested end to end against a **local WebRTC peer standing in for OpenAI**
   (a real aiortc call on one machine: tone audio, data-channel delegations, the safety cut,
   the worrying-words alert, STOP ALL, Privacy off, time limit, idle hang-up, friendly errors,
-  start gates). The microphone/speaker bridge, including the half-duplex gate and the mute on a
-  safety cut, is tested separately against a fake PortAudio. **Not yet tested against OpenAI's
-  real service or on the Pi's real microphone and speaker.**
+  start gates). The microphone and speaker with LittleBot's own ears are tested with recorded voices in a simulated room
+  and through a real PipeWire with virtual devices; the way before (the half-duplex gate) and the mute on a safety cut
+  against a fake PortAudio. With OpenAI's real service, the robot's microphone and its speaker live voice has been in
+  use since October 2026; **LittleBot's own ears have not been on the robot yet**.
 * **Letting the AI see (camera):** the dashboard route and card are tested with a stand-in for
   the camera look (only the answer text reaches the browser, blocked requests get a plain
   reason, the switch is off by default). **Not yet tested against OpenAI's real service or with

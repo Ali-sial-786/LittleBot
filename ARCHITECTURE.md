@@ -20,9 +20,18 @@ real and which are simulated.
 └──────────────────────────────────┘   │   │ motion scheduler              behaviours (glue)  │
 ┌────────── audio threads ─────────┐   │   └──────────────────────────────────────────────────┘
 │ audio/service.py output worker   │───┘                 ▲            │
-│ mic stream + VAD (half-duplex)   │◀────────────────────┘            │
-└──────────────────────────────────┘          EventBus (pub/sub) ◀─────┘
+│ wake word, "stop", push to talk  │◀────────────────────┘            │
+└───────────────▲──────────────────┘          EventBus (pub/sub) ◀─────┘
+                │ pipes: sound, words, levels
+┌───────────────┴─── a process of its own ("the sound process") ──────┐
+│ audio/duplex_process.py: microphone and speaker of a conversation,  │
+│ or the microphone alone between conversations; LittleBot's own ears │
+│ (audio/ears/): echo canceller, hearing network, word spotter        │
+└─────────────────────────────────────────────────────────────────────┘
 ```
+
+The sound process exists because sound can't wait: 10 ms of it have to be ready every 10 ms, whatever the face, the
+camera or the dashboard are doing in the main process (docs/EARS.md, docs/PERFORMANCE.md).
 
 ## Core (littlebot/core)
 
@@ -38,6 +47,10 @@ real and which are simulated.
 | `interfaces.py` | Protocols for every subsystem + shared vocabularies (expressions, sounds, age groups, categories). |
 | `context.py` | `RobotContext` – the dependency-injection container handed to every `create_service(ctx)` factory. |
 | `clock.py` | Time source; `time_scale` makes scripted waits instant in tests. |
+| `health.py` | What is wrong with LittleBot and what to do about it, in plain words: for the dashboard's Home page and for when somebody asks it. |
+| `watchdog.py` | Tells systemd that LittleBot is alive, as long as its loops really turn; systemd restarts it when it hangs. |
+| `backup.py` | A copy of the database and the small files every day; a damaged database is replaced by the last good copy at the start. |
+| `night.py` | Night time: volume and brightness go down between two times of the day and come back in the morning; what they were is kept in the settings, so a restart in between loses nothing. |
 
 ## Subsystems
 
@@ -50,7 +63,8 @@ and reported as degraded — the robot keeps running (only the face is mandatory
 | Package | Implements | Notes |
 |---|---|---|
 | `face/` | `FaceAPI` | Pure animation model (testable without a window) + pygame renderer + display loop/simulator panel. Thread-safe command queue. |
-| `audio/` | `AudioAPI` | Output worker thread, procedural sound effects, TTS (mock/espeak-ng/piper/OpenAI) and STT (mock/vosk/OpenAI) providers, energy VAD, **half-duplex** echo prevention. |
+| `audio/` | `AudioAPI` | Output worker thread, procedural sound effects, TTS (mock/espeak-ng/piper/OpenAI) and STT (mock/vosk/OpenAI) providers, energy VAD, wake word and "stop" commands. **LittleBot's own ears** (`audio/ears/`, docs/EARS.md) take what the speaker plays out of the microphone, so people are heard while it talks, sings or shows a video; without them the microphone is shut while it makes a sound (half-duplex). |
+| `chatgpt/` | — | Sign-in with a ChatGPT plan, live voice over WebRTC (`live.py`; `full_duplex.py`: talking over it, `voice_rtp.py`: lost packets filled in), hand-offs to the text model with LittleBot's tools, screen cards. |
 | `vision/` | `VisionAPI` | Camera thread, Haar (or YuNet) face detection at reduced resolution and rate, smoothing + presence hysteresis, mirrored gaze mapping, experimental gestures. |
 | `activities/` | `ActivityAPI` | YAML-scripted, age-tagged activities run by an async engine (prompts for caregivers, waits, branches, songs). |
 | `media/` | `MediaAPI` | Parent allowlist of YouTube items, official IFrame Player API page driven through a token-protected bridge, kiosk/desktop browser backends, age gate and time limits. |
@@ -77,8 +91,17 @@ camera thread → detector → tracker → `vision.person_present` + `vision.fac
 
 **Push-to-talk conversation (older child)**
 `brain.converse_once()` → lease (face, speaker, mic) → `LISTENING` → `audio.listen()`
-(mic only open while not speaking) → `THINKING` → provider (mock unless parent-enabled cloud + age ≥ 24 months + key + budget) →
+(after LittleBot has finished speaking) → `THINKING` → provider (mock unless parent-enabled cloud + age ≥ 24 months + key + budget) →
 `validate_reply()` → `SPEAKING` → `audio.say()` → `IDLE`.
+
+**Somebody talks over the live voice**
+sound process: microphone − what is being played → "a person is talking" → the voice is turned down (0.1–0.2 s) → sure:
+it stops and `interrupted` goes to `chatgpt/full_duplex.py`, what they said from their first word on goes to ChatGPT →
+ChatGPT hears words: the rest of the old answer is dropped; no words within 2.5 s: the voice carries on.
+
+**"Hey LittleBot"**
+the word spotter (sound process) is sure, or Vosk is, or each of them half → `audio/wakeword.py`: a song or story ends, a
+video pauses → listening sound → `ctx.live.start_session(...)`. "Stop" alone ends LittleBot's own song, story or timer without a conversation.
 
 **Video**
 `media.play(id)` → age gate + limits → lease (screen, speaker, face; priority MEDIA) → `PLAYING_MEDIA` →
