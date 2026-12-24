@@ -18,6 +18,7 @@ from test_wakeword import ExclusiveMic, _listening, _sounds, rig, until  # noqa:
 from test_wakeword_video import _video  # noqa: E402
 
 from littlebot.audio.devices import MockOutput  # noqa: E402
+from littlebot.audio.wakeword import NAME_TIMES, NAME_TIMES_TALKING, SaidName  # noqa: E402
 from littlebot.core.state import RobotState  # noqa: E402
 
 SONG = [("C4", 1.0), ("E4", 1.0), ("G4", 1.0), ("C5", 1.0)] * 10  # 40 beats
@@ -132,6 +133,65 @@ async def test_a_question_asked_during_a_video_goes_into_the_call(erig):
     assert media.status()["held"]["reason"] == "wake word"
     assert r.live.carries[0] is not None and r.live.carries[0].kept_talking
     await media.close()
+
+
+# ------------------------------------------------------------------ before the sentence has ended
+def test_the_name_must_stand_and_then_quiet_or_more_words():
+    phrases = [("hey little bot", ("hey", "little", "bot")), ("hey bot", ("hey", "bot"))]
+
+    def times(words: str, quiet: bool, n: int = 20) -> int | None:
+        said = SaidName()
+        return next((i + 1 for i in range(n) if said.step(words.split(), phrases, quiet)), None)
+
+    assert times("hey little bot", quiet=True) == NAME_TIMES
+    assert times("hey little bot what's the", quiet=False) == NAME_TIMES_TALKING
+    assert times("hey bot", quiet=True) is None  # two words: the usual, stricter way
+    assert times("hey little bot stop", quiet=True) is None  # a command, not a call
+    assert times("hey little boat", quiet=True) is None
+    said = SaidName()
+    for _ in range(5):  # "hey little bottle": for a moment it looks like the name
+        assert not any(said.step(w.split(), phrases, True) for w in ["hey little bot"] * (NAME_TIMES - 1) + ["hey little bottle"])
+
+
+async def test_it_reacts_before_the_recogniser_has_decided_that_the_sentence_ended(erig):
+    r = await erig()
+    await _listening(r)
+    r.mic.talk_s = 0.8
+    r.rec.partial_text = "hey little bot"  # the recogniser never says that the sentence is over
+    await until(lambda: r.live.calls, what="live voice started")
+    assert _sounds(r.out)[-1] == "sound:listen" and not r.live.carries[0].kept_talking
+
+
+async def test_a_long_question_starts_the_call_while_it_is_being_asked(erig):
+    r = await erig()
+    await _listening(r)
+    r.mic.talk_s, r.mic.talking = 2.0, True
+    r.rec.partial_text = "hey little bot what's the"
+    await until(lambda: r.live.calls, what="live voice started")
+    assert r.live.carries[0].kept_talking and not _sounds(r.out)  # no sound into their question
+
+
+async def test_not_sure_enough_is_no_call_either_way(erig):
+    r = await erig()
+    await _listening(r)
+    r.mic.talk_s, r.rec.partial_conf = 0.8, 0.1
+    r.rec.partial_text = "hey little bot"
+    await until(lambda: not r.rec.partial_text, what="asked how sure it is")
+    await _stays(lambda: not r.live.calls)
+
+
+async def test_the_name_and_stop_in_one_breath_only_stops(erig):
+    r = await erig()
+    r.ctx.activities = Activity()
+    await _listening(r)
+    await _singing(r)
+    r.mic.talk_s, r.mic.talking = 1.0, True
+    r.rec.partial_text = "hey little bot stop"
+    await _stays(lambda: r.audio.making_sound and not r.live.calls, 0.3)
+    r.mic.talking = False
+    await until(lambda: not r.audio.making_sound, what="silence")
+    r.rec.partial_text = ""
+    await _stays(lambda: not r.live.calls)
 
 
 # ------------------------------------------------------------------ "Stop"

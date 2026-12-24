@@ -37,6 +37,7 @@ class FakeRecognizer:
         self.resets = 0
         self.lock = threading.Lock()
         self.partial_text = ""  # the words so far (VoskKeywordRecognizer.partial)
+        self.partial_conf = 1.0  # how sure it is of them when asked to decide now (VoskKeywordRecognizer.finish)
 
     def say(self, text: str, conf: float = 1.0, *, wake_ended_ago: float | None = None, wake_words: int = 3) -> None:
         """``wake_ended_ago``: give word times like Vosk (seconds since the first sample it was fed), with the
@@ -66,6 +67,11 @@ class FakeRecognizer:
 
     def partial(self) -> str:
         return self.partial_text
+
+    def finish(self) -> dict[str, Any] | None:
+        with self.lock:
+            text, self.partial_text = self.partial_text, ""
+            return {"text": text, "result": [{"word": w, "conf": self.partial_conf} for w in text.split()]}
 
 
 class ExclusiveMic(MockInput):

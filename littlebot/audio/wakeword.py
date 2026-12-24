@@ -141,6 +141,11 @@ WAKE_TALK_SECONDS = 0.25  # a wake phrase counts when somebody in the room talke
 STOP_TALK_SECONDS = 0.1  # ...and "stop" for this long
 STOP_QUIET_SECONDS = 0.24  # "stop" was all they said: nobody has been talking for this long
 STOP_AGAIN_SECONDS = 1.0  # after a "stop" that worked, the next one counts this much later
+# The recogniser takes another ~0.6 s of quiet to decide that a sentence has ended, and a whole question when they go
+# on talking. With the ears "hey little bot" counts sooner: once it stands in the recogniser's words so far this many
+# times (0.1 s each) in a row and they have stopped talking...
+NAME_TIMES = 4
+NAME_TIMES_TALKING = 8  # ...or while they go on ("Hey LittleBot, what's ..."); "Hey LittleBot, stop" has ended by then
 
 # Pauses after which the model is unloaded (they usually last long; ~130 MB back for a video).
 _LONG_PAUSES = {"disabled", "microphone_off", "video", "stopped"}
@@ -194,7 +199,8 @@ class KeywordRecognizer(Protocol):
 
     def reset(self) -> None: ...
 
-    # Optional: ``partial() -> str``, the words of the utterance so far (``wake.video_duck``, ``stop_commands``).
+    # Optional: ``partial() -> str``, the words of the utterance so far (``wake.video_duck``, ``stop_commands``), and
+    # ``finish() -> dict | None``, a final result for it right now, as accept() gives one.
 
 
 def normalise_phrase(text: str) -> str:
@@ -286,6 +292,29 @@ def wake_phrase_end(result: dict[str, Any], words: Sequence[str],
     return None, 0
 
 
+class SaidName:
+    """Finds a wake phrase of three words in the recogniser's words so far, without waiting for the end of the
+    sentence: NAME_TIMES in a row and nobody talking any more, or NAME_TIMES_TALKING in a row. Measured with
+    recordings of people and near misses ("hey little boat", "a little bottle"): see docs/EARS.md."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def step(self, words: Sequence[str], phrases: Sequence[tuple[str, tuple[str, ...]]], quiet: bool) -> bool:
+        """``quiet``: nobody was talking during the last moments."""
+        long = [p for p in phrases if len(p[1]) > 2]
+        phrase = match_wake_phrase({"text": " ".join(words)}, long) if words else None
+        self._times = 0 if phrase is None else self._times + 1 if phrase == self._phrase else 1
+        self._phrase = phrase
+        if self._times < NAME_TIMES or stop_command(words) is not None:  # "hey little bot stop": SaidStop's
+            return False
+        return quiet or self._times >= NAME_TIMES_TALKING
+
+    def reset(self) -> None:
+        self._phrase: str | None = None
+        self._times = 0
+
+
 class VoskKeywordRecognizer:
     """Vosk ``KaldiRecognizer`` restricted to a grammar (wake phrases + distractors + [unk])."""
 
@@ -315,6 +344,13 @@ class VoskKeywordRecognizer:
         except ValueError:
             return ""
         return str(out.get("partial") or "") if isinstance(out, dict) else ""
+
+    def finish(self) -> dict[str, Any] | None:
+        try:
+            out = json.loads(self._rec.FinalResult() or "{}")
+        except ValueError:
+            return None
+        return out if isinstance(out, dict) else None
 
 
 class WakeWordService(Service):
@@ -369,7 +405,7 @@ class WakeWordService(Service):
         self._through = False  # the microphone comes without what the speaker plays (audio.ears)
         self._through_noted = False
         self._played_at = float("-inf")  # the speaker last played something then (only with the ears)
-        self._said_stop = SaidStop()
+        self._said_stop, self._said_name = SaidStop(), SaidName()
         self._stop_again_at = 0.0
         self.stops = 0
         self.last_stop: dict[str, Any] | None = None
@@ -670,6 +706,7 @@ class WakeWordService(Service):
         self._mic_failures = 0
         rec.reset()
         self._said_stop.reset()
+        self._said_name.reset()
         self._refresh_gain()
         self._through = bool(getattr(inp, "own_ears", False))
         self._listening, self._paused = True, ""
@@ -716,6 +753,7 @@ class WakeWordService(Service):
                     if not muted:
                         rec.reset()
                         self._said_stop.reset()
+                        self._said_name.reset()
                         pending, pending_n, muted = [], 0, True
                         heard.clear()
                         muted_since = now
@@ -747,11 +785,21 @@ class WakeWordService(Service):
                 del block
                 video = self._video_on()
                 playing = self._playing(inp, now)
-                if self._stop_heard(rec, inp, result):
-                    rec.reset()
-                    heard.clear()
-                    self._last_partial = ""
-                    continue
+                talking = False  # they went on talking after the wake phrase
+                if self._through:
+                    words = str((result or {}).get("text") or "").split() if result else self._so_far(rec)
+                    quiet = self._quiet(inp)
+                    if self._stop_heard(words, inp, final=bool(result), quiet=quiet):
+                        rec.reset()
+                        heard.clear()
+                        self._said_name.reset()
+                        self._last_partial = ""
+                        continue
+                    if result:
+                        self._said_name.reset()
+                    elif self._said_name.step(words, self._video_phrases if playing else self._phrases, quiet):
+                        self._said_name.reset()
+                        result, talking = self._finish(rec), not quiet
                 if not result:
                     if video and self.cfg.video_duck:
                         self._maybe_duck(rec)
@@ -765,7 +813,7 @@ class WakeWordService(Service):
                 if phrase is not None and not self._audio_busy and not self._stop.is_set():
                     # Not during a video without the ears: its sound reaches the microphone and would be sent too.
                     carry = None if video and not self._through else \
-                        self._carry_from(heard, result, phrase, rec.sample_rate)
+                        self._carry_from(heard, result, phrase, rec.sample_rate, talking)
                     self._detected(phrase, carry)
                     if carry is not None:
                         self._carry_on(inp, rec.sample_rate, carry)
@@ -792,6 +840,27 @@ class WakeWordService(Service):
         talked = getattr(inp, "talked", None)
         return talked is None or float(talked(HEARD_BACK_SECONDS)) >= seconds
 
+    @staticmethod
+    def _quiet(inp: Any) -> bool:
+        """Nobody has been talking for a moment: what they said is all they said."""
+        talked = getattr(inp, "talked", None)
+        return talked is None or float(talked(STOP_QUIET_SECONDS)) <= 0.0
+
+    @staticmethod
+    def _so_far(rec: KeywordRecognizer) -> list[str]:
+        """The recogniser's words for the sentence that is being said."""
+        partial = getattr(rec, "partial", None)
+        try:
+            return str(partial() or "").split() if partial is not None else []
+        except Exception:  # noqa: BLE001 - then the end of the sentence decides
+            return []
+
+    @staticmethod
+    def _finish(rec: KeywordRecognizer) -> dict[str, Any] | None:
+        """The recogniser's result for the sentence so far (its word times and how sure it is)."""
+        finish = getattr(rec, "finish", None)
+        return finish() if finish is not None else None
+
     def _match_playing(self, result: dict[str, Any], inp: Any) -> str | None:
         """The wake phrase in a final result while the speaker plays something that the ears take out."""
         phrase = match_wake_phrase(result, self._video_phrases, self.cfg.min_confidence)
@@ -811,21 +880,15 @@ class WakeWordService(Service):
             log.info("wake word: '%s' ignored while something plays (%s)", heard, why)
         return phrase
 
-    def _stop_heard(self, rec: KeywordRecognizer, inp: Any, result: dict[str, Any] | None) -> bool:
+    def _stop_heard(self, words: list[str], inp: Any, *, final: bool, quiet: bool) -> bool:
         """"Stop", "be quiet", "stop the video" ... was all they said, and there is something it stops: stop it."""
-        if not self._through or not self.cfg.stop_commands:
+        if not self.cfg.stop_commands:
             return False
-        if result:
+        if final:
             self._said_stop.reset()
-            command = stop_command(str(result.get("text") or "").split())
+            command = stop_command(words)
         else:
-            partial = getattr(rec, "partial", None)
-            try:
-                words = str(partial() or "").split() if partial is not None else []
-            except Exception:  # noqa: BLE001
-                words = []
-            talked = getattr(inp, "talked", None)
-            command = self._said_stop.step(words, talked is None or float(talked(STOP_QUIET_SECONDS)) <= 0.0)
+            command = self._said_stop.step(words, quiet)
         now = time.monotonic()
         if command is None or now < self._stop_again_at or not self._talked(inp, STOP_TALK_SECONDS):
             return False
@@ -1003,14 +1066,15 @@ class WakeWordService(Service):
         except (AttributeError, TypeError, ValueError):
             return 0.015 * QUIET_RATIO
 
-    def _carry_from(self, heard: PreRoll, result: dict[str, Any], phrase: str, rate: int) -> SpeechCarry:
+    def _carry_from(self, heard: PreRoll, result: dict[str, Any], phrase: str, rate: int,
+                    talking: bool = False) -> SpeechCarry:
         """What was said with the wake phrase, for the call: the sentence after it (by the recogniser's word
         times; the whole sentence when there are none)."""
         words = dict(self._phrases).get(phrase) or tuple(phrase.split())
         end, after = wake_phrase_end(result, words, self.cfg.min_confidence)
         cut = None if end is None else max(0, int((end - WAKE_CUT_MARGIN) * rate))
         carry = SpeechCarry(rate, phrase=phrase, quiet_level=self._quiet_level(),
-                            kept_talking=after > 0 or phrase == FOLLOW_UP, keep_voice=self._voices_on())
+                            kept_talking=after > 0 or talking or phrase == FOLLOW_UP, keep_voice=self._voices_on())
         carry.keep_wake_phrase(heard.before(cut))  # who said it (littlebot/voices/call.py); only with keep_voice
         for block in heard.since(cut):
             carry.add(block)
