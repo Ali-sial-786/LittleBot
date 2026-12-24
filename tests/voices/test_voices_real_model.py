@@ -1,13 +1,15 @@
-"""The real speaker model (sherpa-onnx + 3D-Speaker ERes2Net), when installed and downloaded; skipped otherwise.
+"""The real voice models (sherpa-onnx with WeSpeaker's and 3D-Speaker's CAM++), when installed and downloaded; skipped
+otherwise.
 
-Get it with: .venv/bin/python -m pip install -e '.[voices]' and .venv/bin/python scripts/download_models.py voices
-This only checks that the model loads and gives sensible voiceprints quickly; telling real people apart was
-measured by hand (docs/VOICES.md).
+Get them with: .venv/bin/python -m pip install -e '.[voices]' and .venv/bin/python scripts/download_models.py voices
+This only checks that they load and give sensible voiceprints quickly; how well they tell real people apart was measured
+separately (docs/VOICES.md).
 """
 
 from __future__ import annotations
 
 import time
+from typing import Any
 
 import numpy as np
 import pytest
@@ -15,12 +17,16 @@ import pytest
 pytest.importorskip("sherpa_onnx")
 
 from littlebot.core.paths import PROJECT_ROOT  # noqa: E402
-from littlebot.voices.engine import EngineUnavailable, SpeakerEngine  # noqa: E402
-from littlebot.voices.service import MODEL  # noqa: E402
+from littlebot.voices import likeness  # noqa: E402
+from littlebot.voices.engine import EngineUnavailable, SpeakerEngine, Together  # noqa: E402
+from littlebot.voices.service import MODEL, SECOND_MODEL  # noqa: E402
 
-MODEL_PATH = PROJECT_ROOT / MODEL
-needs_model = pytest.mark.skipif(not MODEL_PATH.is_file(), reason="voice model not downloaded "
-                                                                  "(scripts/download_models.py voices)")
+MODEL_PATH, SECOND_PATH = PROJECT_ROOT / MODEL, PROJECT_ROOT / SECOND_MODEL
+
+
+def needs(*files: Any) -> pytest.MarkDecorator:
+    return pytest.mark.skipif(not all(f.is_file() for f in files),
+                              reason="voice model not downloaded (scripts/download_models.py voices)")
 
 
 def babble(seed: int, seconds: float = 2.0) -> np.ndarray:
@@ -36,12 +42,17 @@ def babble(seed: int, seconds: float = 2.0) -> np.ndarray:
     return (0.1 * out / np.abs(out).max()).astype(np.float32)
 
 
-@needs_model
-def test_the_real_model_loads_and_gives_unit_voiceprints_quickly():
+@pytest.mark.parametrize("both", [pytest.param(False, marks=needs(MODEL_PATH)),
+                                  pytest.param(True, marks=needs(MODEL_PATH, SECOND_PATH))])
+def test_the_real_models_load_and_give_unit_voiceprints_quickly(both: bool):
     engine = SpeakerEngine(MODEL_PATH, threads=2)
-    assert engine.dim == 192 and engine.name == MODEL_PATH.name
+    if both:
+        engine = Together(engine, SpeakerEngine(SECOND_PATH, threads=2))
+    size = 704 if both else 512  # (what littlebot.voices.likeness was measured with)
+    assert engine.dim == size and engine.name == MODEL_PATH.name
     a = engine.embed(babble(1))
-    assert a.shape == (192,) and np.linalg.norm(a) == pytest.approx(1.0, abs=1e-4)
+    assert a.shape == (size,) and np.linalg.norm(a) == pytest.approx(1.0, abs=1e-4)
+    assert likeness.odds(a, 2.0, a, 2.0) > 3.0
     assert float(np.dot(a, engine.embed(babble(1)))) == pytest.approx(1.0, abs=1e-4)  # the same sound: the same
     t0 = time.perf_counter()
     for seed in range(5):

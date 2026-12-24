@@ -34,10 +34,6 @@ class AttentionSettings:
     least_s: float = 0.10  # never decided on less than this
     wait_s: float = 0.6  # by then it is decided
     pause_s: float = 0.2  # ... and when they fall silent for so long
-    # Somebody who knows better will tell (Attention.asks): it can wait for that, if they have said enough
-    asked_s: float = 1.4
-    asked_pause_s: float = 0.4
-    enough_s: float = 0.55
     lost_s: float = 0.16  # somebody else for this long: it isn't them any more
     over_s: float = 0.4  # nobody talking for this long: whoever talks next is judged anew
     told: float = 3.0  # what somebody who knows better says (told()) is worth so much in every moment until then
@@ -54,7 +50,6 @@ class Attention:
 
     def __init__(self, settings: AttentionSettings | None = None) -> None:
         self.s = settings or AttentionSettings()
-        self.asks = False  # somebody who knows better is asked about everybody who talks: told() will come
         self.reset()
 
     def reset(self) -> None:
@@ -65,7 +60,6 @@ class Attention:
         self._before = 0.0  # what speaks for them before they have said a word: for the one who is talking
         self.lead = 0.0  # how clearly it is them (above 0) or somebody else (the logarithm of the odds)
         self._quiet = 10 ** 6  # steps since anybody talked
-        self._talked = 0  # steps of talking since they began
         self._steps = 0  # since they began to talk (while SHUT: somebody else did)
         self._doubted = 0  # steps in a row that somebody else has led
         self._lowest = (0.0, 0)  # the lead when it was least like them, and how many steps ago
@@ -103,7 +97,7 @@ class Attention:
         self._begun += 1
         if talking and not self.somebody:
             self.state, self.lead, self._told = WAITING, 0.0, 0.0
-            self._steps = self._talked = self._doubted = 0
+            self._steps = self._doubted = 0
             self._before = self._likely + (s.first if self._begun * STEP_S <= s.first_s else 0.0)
             self._begun = 10 ** 6
         self._quiet = 0 if talking else self._quiet + 1
@@ -112,7 +106,6 @@ class Attention:
             self.state = OPEN
             return self.state
         if talking:
-            self._talked += 1
             now = max(-s.most, min(s.most, _odds(them) - _odds(others) + (self._told or self._before)))
             self.lead += min(1.0, STEP_S / s.smooth_s) * (now - self.lead)
         {WAITING: self._waiting, OPEN: self._open, SHUT: self._shut}[self.state]()
@@ -120,9 +113,7 @@ class Attention:
 
     def _waiting(self) -> None:
         s, heard = self.s, self._steps * STEP_S
-        asked = self.asks and (self._quiet == 0 or self._talked * STEP_S >= s.enough_s)
-        time_is_up = heard >= (s.asked_s if asked else s.wait_s) or \
-            self._quiet * STEP_S >= (s.asked_pause_s if asked else s.pause_s)
+        time_is_up = heard >= s.wait_s or self._quiet * STEP_S >= s.pause_s
         if heard < s.least_s:
             return
         if self.lead >= s.sure or time_is_up and self.lead >= -s.doubt:

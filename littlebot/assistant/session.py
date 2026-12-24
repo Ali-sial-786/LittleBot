@@ -305,7 +305,7 @@ class VoiceSession:
         self.meeting: Meeting | None = None
         if self.one is not None and getattr(self.cfg, "ask_names", True):
             self.meeting = Meeting(getattr(svc, "strangers", None) or Strangers(self._now),
-                                   people=lambda: people.rows(self.ctx), robot_name=str(self.ctx.config.robot_name))
+                                   robot_name=str(self.ctx.config.robot_name))
         self._partial = ""  # the words so far in the turn being heard
         self._busy_end_at: float | None = None  # their turn was ended by the floor (others still talking) then
         # The microphone heard while speech-to-text can't take it yet (still opening, or opening again), 16 kHz

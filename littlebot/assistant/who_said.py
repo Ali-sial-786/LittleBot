@@ -198,11 +198,8 @@ class WhoSaid:
         """What was said in ``part``, the first of the open ones, stays open in the stories, but nobody asks any more."""
         if not self._after or self._after[0][0] is not part:
             self.tell([part])
-        ways: dict[object, Story] = {}
-        for s in self._after[0][2]:
-            _add(ways, s.weight, s.voices, s.last, s.said[1:], s.theirs, s.others)
-        self._stories, self._begun = _likeliest(ways), self._begun or not part.blip
-        self._after = []
+        (_, _, self._stories), *self._after = [(p, version, _first_closed(stories)) for p, version, stories in self._after]
+        self._begun = self._begun or not part.blip
 
     def _go_on(self, stories: list[Story], part: Part) -> list[Story]:
         """Every story goes on in as many ways as there are people who may have said that."""
@@ -318,6 +315,14 @@ def _add(ways: dict[object, Story], weight: float, voices: tuple[Voice, ...], la
         same.theirs, same.others = theirs, others
     else:
         same.weight += math.log1p(math.exp(weight - same.weight))
+
+
+def _first_closed(stories: list[Story]) -> list[Story]:
+    """Stories that differ only in whose the first of the open parts was are one."""
+    ways: dict[object, Story] = {}
+    for s in stories:
+        _add(ways, s.weight, s.voices, s.last, s.said[1:], s.theirs, s.others)
+    return _likeliest(ways)
 
 
 def _likeliest(ways: dict[object, Story]) -> list[Story]:

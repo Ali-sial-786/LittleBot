@@ -218,6 +218,62 @@ async def test_learned_voiceprints_are_capped_and_never_push_out_the_recording(v
     assert c["learned"] == vstore.MAX_LEARNED and c["recorded"] == 4
 
 
+# ------------------------------------------------------------------ somebody new (littlebot/assistant/meeting.py)
+async def test_a_voiceprint_says_who_it_is_without_the_sound(voices):
+    """What a conversation adds up of a voice is asked about again and again: quick, and the same answer."""
+    ali, sara = add_person(voices, "Ali", "dad"), add_person(voices, "Sara", "mum")
+    v, seconds = await voices.voiceprint(say(0, 2.0), 48000)
+    assert 1.9 < seconds < 2.2
+    nobody = voices.tell(v, seconds)
+    assert nobody.reason == "nobody" and nobody.match is None and voices.compare(v, seconds) == []
+    assert len(voices.saved()) == 0
+    await enrol(voices, ali, 0)
+    await enrol(voices, sara, 1)
+    heard = voices.tell(v, seconds)
+    assert heard.match.name == "Ali" and heard.speech_s == seconds and heard.voiceprint is v
+    assert [r["name"] for r in voices.compare(v, seconds)] == ["Ali (dad)", "Sara (mum)"]
+    assert voices.compare(v, seconds)[0]["score"] == pytest.approx(1.0) and len(voices.saved()) == 2
+    short, seconds = await voices.voiceprint(say(0, 0.3), 48000)
+    assert short is None and 0.0 < seconds < 0.5
+
+
+async def test_somebody_new_tells_their_name_and_is_known_from_then_on(voices, caplog):
+    caplog.set_level(logging.DEBUG)
+    v, seconds = await voices.voiceprint(say(2, 2.0), 48000)
+    got = voices.meet("Tom", v, seconds, role="the neighbour")
+    assert got["ok"] and got["new"] and got["person"]["name"] == "Tom" and got["person"]["role"] == "the neighbour"
+    assert (await voices.identify(say(2, 2.0), 48000)).name == "Tom"
+    assert "Tom" not in caplog.text and "neighbour" not in caplog.text
+    # the next time they say it, it is the same Tom, with another voiceprint
+    again = voices.meet("tom", v, seconds)
+    assert again["ok"] and not again["new"] and again["person"]["id"] == got["person"]["id"]
+    assert voices.store.counts()[got["person"]["id"]]["samples"] == 2 and len(voices.store.people.people()) == 1
+
+
+async def test_a_name_that_is_taken_belongs_to_whoever_has_that_voice(voices):
+    tom = add_person(voices, "Tom", "uncle")
+    v, seconds = await voices.voiceprint(say(2, 2.0), 48000)
+    assert voices.meet("Tom", v, seconds)["person"]["id"] == tom  # on the list, without a voice so far: it is them
+    other, _ = await voices.voiceprint(say(1, 2.0), 48000)
+    got = voices.meet("Tom", other, seconds)
+    assert not got["ok"] and got["reason"] == "same_name" and len(voices.store.known()) == 1
+
+
+async def test_who_isnt_put_on_the_list(voices, vctx):
+    from littlebot.vision.faces import MAX_PEOPLE
+
+    v, seconds = await voices.voiceprint(say(2, 2.0), 48000)
+    vctx.settings.set("profile", {"nickname": "Bean"})
+    assert voices.meet("Bean", v, seconds)["reason"] == "child"  # the little one has their own page
+    assert voices.meet("  ", v, seconds)["reason"] == "name"
+    for i in range(MAX_PEOPLE):
+        add_person(voices, f"Guest {i}")
+    assert voices.meet("Tom", v, seconds)["reason"] == "full"
+    vctx.privacy.set(voice_recognition_enabled=False)
+    assert voices.meet("Tom", v, seconds)["reason"] == "off"
+    assert voices.store.known() == [] and len(voices.store.people.people()) == MAX_PEOPLE
+
+
 async def test_being_very_sure_improves_the_voiceprint_at_most_so_often(voices, monkeypatch):
     ali = add_person(voices, "Ali", "dad")
     await enrol(voices, ali, 0)

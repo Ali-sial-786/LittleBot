@@ -2606,7 +2606,7 @@ class LiveCall:
         from littlebot.assistant.meeting import Meeting, Strangers  # noqa: PLC0415
 
         strangers = getattr(getattr(self.ctx, "assistant", None), "strangers", None) or Strangers(self.svc._now)
-        return Meeting(strangers, people=lambda: [], robot_name=str(self.ctx.config.robot_name))
+        return Meeting(strangers, robot_name=str(self.ctx.config.robot_name))
 
     def _decider_sensors(self, on: bool) -> None:
         """While the call runs, each logged decision (littlebot/decide) also says who face and voice recognition

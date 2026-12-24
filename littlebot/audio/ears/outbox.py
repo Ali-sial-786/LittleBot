@@ -72,11 +72,6 @@ class Outbox:
         self._sent = self._number  # everything up to this block was sent (or is too late)
         self._pause = self._since_skip = 0
 
-    def last(self, seconds: float) -> np.ndarray:
-        """A copy of the last ``seconds`` of the microphone (at most KEEP_S)."""
-        blocks = [a for _, a, _ in self._ring][-max(1, round(seconds * RATE / HOP)):]
-        return np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.float32)
-
     def _queue(self, blocks: list[tuple[int, np.ndarray, bool]]) -> None:
         if not blocks:
             return

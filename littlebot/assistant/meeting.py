@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -88,12 +88,10 @@ class Strangers:
 
 
 class Meeting:
-    """One conversation's (session.py). ``people()``: who is on Who's who; ``strangers``: shared by all of them."""
+    """One conversation's (session.py). ``strangers``: shared by all of them."""
 
-    def __init__(self, strangers: Strangers, *, people: Callable[[], Sequence[dict[str, Any]]],
-                 robot_name: str = "LittleBot") -> None:
+    def __init__(self, strangers: Strangers, *, robot_name: str = "LittleBot") -> None:
         self.strangers = strangers
-        self._people = people
         self._robot = robot_name
         self.begin()
 

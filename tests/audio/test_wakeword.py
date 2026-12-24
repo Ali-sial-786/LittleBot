@@ -499,6 +499,23 @@ def test_wake_phrase_end_uses_the_recognisers_word_times():
     assert wakeword.wake_phrase_end(_res("hey", "little", "bot", conf=0.3), words, 0.5) == (None, 0)
 
 
+def test_how_long_the_wake_phrase_took():
+    """That much of what was heard before it was recognised is their voice (and what came before may be somebody else's)."""
+    words = ("hey", "little", "bot")
+
+    def took(*times: tuple[str, float, float]) -> float | None:
+        items = [{"word": w, "start": a, "end": b} for w, a, b in times]
+        return wakeword.wake_phrase_seconds({"text": " ".join(w for w, _, _ in times), "result": items}, words)
+
+    said = (("hey", 2.0, 2.2), ("little", 2.2, 2.5), ("bot", 2.5, 2.8))
+    assert took(*said) == pytest.approx(0.8)
+    assert took(("look", 0.0, 2.0), *said, ("what", 2.9, 3.1)) == pytest.approx(0.8)
+    # the silence before the first word of a sentence is counted into it
+    assert took(("hey", 0.0, 2.2), *said[1:]) == pytest.approx(0.9)
+    assert took(*said[:2]) is None and took() is None  # not said
+    assert wakeword.wake_phrase_seconds(_res("hey", "little", "bot"), words) is None  # no word times
+
+
 def test_preroll_keeps_only_the_sentence_being_recognised():
     from littlebot.audio.carry import PreRoll
 
@@ -549,6 +566,43 @@ def test_speech_carry_is_handed_over_once_and_dropping_forgets_it():
     d.add(np.ones(100, dtype=np.float32))
     d.drop("live voice could not start")
     assert d.dropped and len(d.take()) == 0 and not d.add(np.ones(10, dtype=np.float32))
+
+
+def test_the_wake_phrase_is_the_moment_of_their_voice():
+    """Speech-to-text hears the end of it, the ears learn the voice from all of it (littlebot/audio/ears/follow.py)."""
+    from littlebot.audio.carry import MOMENT_SECONDS, PHRASE_KEEP_SECONDS, SpeechCarry
+
+    before = np.arange(3 * 16000, dtype=np.float32)  # 3 s, the last of it is "Hey LittleBot"
+    for seconds, kept in ((0.9, 0.9), (0.2, PHRASE_KEEP_SECONDS), (5.0, MOMENT_SECONDS), (None, MOMENT_SECONDS)):
+        c = SpeechCarry(16000)
+        assert not len(c.moment())
+        c.keep_phrase([before[:20000], before[20000:]], seconds)
+        assert np.array_equal(c.moment(), before[-int(kept * 16000):])
+        assert np.array_equal(c.take_phrase(), before[-int(PHRASE_KEEP_SECONDS * 16000):])
+        c.moment()[:] = 0.0  # (a copy)
+        assert len(c.moment()) and c.moment()[-1] == before[-1]
+        c.drop("over")
+        assert not len(c.moment())
+        c.keep_phrase([before], seconds)
+        assert not len(c.moment())  # nothing once dropped
+
+
+def test_what_was_taken_can_be_put_back_without_the_others():
+    from littlebot.audio.carry import SpeechCarry
+
+    c = SpeechCarry(16000)
+    c.add(np.ones(4800, dtype=np.float32))
+    c.seal("the assistant took the microphone")
+    x = c.take()
+    assert len(x) == 4800 and not len(c.take())
+    x[:1600] = 0.0  # somebody else's words
+    c.put_back(x)
+    assert np.array_equal(c.take(), x) and not len(c.take())
+    c.put_back(x[:0])
+    assert not len(c.take())
+    c.drop("over")
+    c.put_back(x)
+    assert not len(c.take())
 
 
 async def test_said_in_one_breath_no_earcon_and_what_followed_goes_to_live_voice(rig, caplog):

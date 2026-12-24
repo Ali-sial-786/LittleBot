@@ -159,8 +159,8 @@ async def test_the_voice_that_is_saved_is_theirs_alone() -> None:
 
 
 # ------------------------------------------------------------ what they say
-def _meeting(people: list[dict[str, Any]] | None = None) -> Meeting:
-    return Meeting(Strangers(lambda: 0.0), people=lambda: people or [])
+def _meeting() -> Meeting:
+    return Meeting(Strangers(lambda: 0.0))
 
 
 @pytest.mark.parametrize(("text", "name"), [
