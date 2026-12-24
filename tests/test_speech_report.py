@@ -67,7 +67,8 @@ def test_report_counts_each_service(script, tmp_path, capsys):
     assert script.main(["--logs", str(tmp_path), "--no-journal"]) == 0
     out = capsys.readouterr().out
     assert "3 turns: 1 heard the same, 1 differently, 1 not by all of them" in out
-    rows = {line.split()[0]: line.split()[1:] for line in out.splitlines() if line.startswith("  ") and line.split()}
+    rows = {line.split()[0]: line.split()[1:] for line in out[out.index("3 turns:"):].splitlines()
+            if line.startswith("  ") and line.split()}
     assert out.count("failed: elevenlabs 1x (quota)") == 1  # the "(comparison) stopped" line isn't a second failure
     assert "failed: cartesia 1x (timeout)" in out
     assert rows["assemblyai"] == ["3", "0", "50", "%", "100", "0"]
@@ -84,6 +85,44 @@ def test_no_side_by_side_says_what_is_missing(script, tmp_path, capsys):
     script.main(["--logs", str(tmp_path), "--no-journal"])
     out = capsys.readouterr().out
     assert "assistant.log_words: true" in out and "Only one voice has spoken" in out
+
+
+def test_each_service_on_its_own_chats(script, capsys):
+    def ended(ms):
+        return f"assistant: their turn ended (3 words, 900 ms from its start, {ms} ms after their voice stopped)"
+
+    def listening(name):
+        return f"assistant: listening 310 ms after the wake word (speech-to-text: {name}; call audio 20 ms, more)"
+
+    script.report_answered(script.parse([
+        _line(0, listening("deepgram")), _line(1, ended(300)), _line(2, _turn(1, 2, "cartesia").replace(
+            "assemblyai", "deepgram")),
+        _line(10, listening("assemblyai")), _line(11, ended(1000)), _line(12, _turn(1, 2, "cartesia")),
+        _line(13, "assistant: speech-to-text assemblyai failed (timeout); switching"),
+        _line(14, ended(500)), _line(15, _turn(1, 2, "cartesia").replace("assemblyai", "elevenlabs")),
+        _line(20, listening("assemblyai")),
+        _line(21, "assistant no turn: stt=assemblyai listened_s=9.0 carry_s=0.0 mic_s=9.0 voice_s=2.5 quiet_ms=1"),
+        _line(30, "assistant no turn: stt=assemblyai listened_s=9.0 carry_s=0.0 mic_s=9.0 voice_s=0.1 quiet_ms=1"),
+    ]))
+    rows = {x.split()[0]: x.split()[6:] for x in capsys.readouterr().out.splitlines() if "20 Dec" in x}
+    assert rows["deepgram"] == ["1", "1", "0", "0", "300", "-"]
+    assert rows["assemblyai"] == ["2", "1", "1", "0", "1000", "-"]
+    assert rows["elevenlabs"] == ["0", "1", "0", "0", "500", "-"]
+
+
+def test_says_when_a_second_service_really_listened(script, capsys):
+    ready = "assistant stt: assemblyai, elevenlabs, vosk (no_model)"
+    script.report_compared(script.parse([
+        _line(0, "assistant stt: the elevenlabs comparison needs assistant.log_words: true"), _line(0.1, ready),
+        _line(60, "assistant stt: the elevenlabs comparison needs assistant.log_words: true"), _line(60.1, ready),
+        _line(70, "assistant stt: assemblyai listening for 20 keyterms"),
+        _line(71, "assistant stt: elevenlabs skipped (no_key)"),
+        _line(120, ready + "; elevenlabs also listens, to compare"),
+        _line(180, ready),
+    ]))
+    lines = [x.split("  ")[-1] for x in capsys.readouterr().out.splitlines() if "20 Dec" in x]
+    assert lines == ["NOT compared: elevenlabs was chosen, but writing the words in the log was off",
+                     "compared: elevenlabs listened too", "NOT compared: no second service"]
 
 
 def test_judge_hides_names_and_counts_picks(script, capsys):

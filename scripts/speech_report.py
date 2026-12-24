@@ -11,9 +11,9 @@ and which failed. The logs can't say who was *right* when they differ (the sound
 you those turns, with LittleBot's answer, as A and B in a random order and counts your picks.
 
 Speaking: only one voice answers at a time, so the log has times only for the voices that really spoke.
-``--voices N`` sends the last N different answers from the log to every voice in ``assistant.tts`` (it costs a few
-credits with each service, and each gets those words) and saves the sound in data/speech_test/ to listen to. Nothing
-is played. The cloud switch on the Privacy page is respected.
+``--voices N`` sends the last N different answers from the log (sample sentences when it has none) to every
+voice in ``assistant.tts`` (it costs a few credits with each service, and each gets those words) and saves the
+sound in data/speech_test/ to listen to. Nothing is played. The cloud switch on the Privacy page is respected.
 
 Reads data/logs/littlebot.log* and the service's journal (``--no-journal``: only the files).
 """
@@ -51,11 +51,27 @@ Turn = tuple[dt.datetime, dict[str, str]]
 STT_FAILED = re.compile(r"^assistant stt: (\w+) (?:stopped|did not connect|failed) \((.+?)\)")
 TTS_FAILED = re.compile(r"^assistant tts: (\w+) (?:failed(?: mid-sentence)? \((.+?)\)|is (out of credits))")
 TURN = re.compile(r"^assistant turn: by=(\S+) stt=(\S+) first_text_ms=(\d+|None) first_audio_ms=(-?\d+|None) .*?tts=(\S+)")
+NOT_COMPARED = re.compile(r"^assistant stt: the (.+) comparison needs assistant\.log_words")
+READY = re.compile(r"^assistant stt: (?:none configured|(?:assemblyai|elevenlabs|vosk|deepgram|cartesia|openai)"
+                   r"(?: \([^)]*\))?(?:, .*|;.*|$))")
+LISTENING = re.compile(r"^assistant: listening \d+ ms after the wake word \(speech-to-text: (\w+);")
+SWITCHED = re.compile(r"^assistant: speech-to-text (\w+) failed")
+ENDED = re.compile(r"^assistant: their turn ended \(.*?, (\d+) ms after their voice stopped")
+NO_TURN = re.compile(r"^assistant no turn: stt=(\S+) .*?\bvoice_s=([\d.]+)")
 SAID = re.compile(r"^assistant: said (.*)$", re.DOTALL)
 MAX_CHARS = 220  # of an answer, for --voices: a couple of sentences
 FIRST_SOUND_S = 10.0  # --voices: a voice gets this long to start ...
 WHOLE_S = 20.0  # ... and this long to finish
 MIN_TURNS = 20  # fewer than this say little
+SPOKE_S = 1.0  # a chat with no turn, though this much sound louder than a quiet room was heard
+# --voices when the log has no past answers: the kind of thing LittleBot says
+SAMPLES = (
+    "Good morning! It's twelve degrees outside, with a little rain this afternoon.",
+    "The sky looks blue because air scatters blue light more than red light.",
+    "Okay, I've set a timer for ten minutes.",
+    "Once upon a time, a tiny robot found a star that had fallen asleep in the garden.",
+    "I'm not sure I heard that. Could you say it again?",
+)
 
 
 # ------------------------------------------------------------------ reading
@@ -144,8 +160,75 @@ def leads(rows: list[tuple[dt.datetime, str, str]], turns: list[Turn]) -> dict[s
     return out
 
 
+def report_compared(recs: list[Record]) -> None:
+    """When a second service really listened alongside, from the lines LittleBot writes when it gets its ears ready."""
+    spans: list[list[Any]] = []  # [what, first seen, last seen], a new one each time it changes
+    off: str | None = None
+    for ts, msg in recs:
+        if m := NOT_COMPARED.match(msg):
+            off = f"NOT compared: {m.group(1)} was chosen, but writing the words in the log was off"
+            continue
+        if not (m := READY.match(msg)):
+            continue
+        listens = re.search(r"; (.+) also listens?, to compare$", msg)
+        what = f"compared: {listens.group(1)} listened too" if listens else off or "NOT compared: no second service"
+        off = None
+        if spans and spans[-1][0] == what:
+            spans[-1][2] = ts
+        else:
+            spans.append([what, ts, ts])
+    if spans:
+        print("  Was a second service listening? (from LittleBot's start-ups)")
+        for what, first, last in spans[-8:]:
+            print(f"    {first:%d %b %H:%M} - {last:%d %b %H:%M}  {what}")
+        print()
+
+
+def report_answered(recs: list[Record]) -> None:
+    """Each service on its own, over the chats it really listened to. They heard different turns, on different days."""
+    turns: dict[str, list[dt.datetime]] = defaultdict(list)
+    chats: Counter[str] = Counter()
+    nothing: Counter[str] = Counter()
+    ends: dict[str, list[int]] = defaultdict(list)
+    now: str | None = None  # the service listening at this point of the log
+    waiting: list[int] = []  # turns that ended while it wasn't known which one listened (just switched)
+    for ts, msg in recs:
+        if m := LISTENING.match(msg):
+            now, waiting = m.group(1), []
+            chats[now] += 1
+        elif SWITCHED.match(msg):
+            now, waiting = None, []
+        elif m := ENDED.match(msg):
+            (ends[now] if now else waiting).append(int(m.group(1)))
+        elif m := TURN.match(msg):
+            if now is None:
+                now = m.group(2)
+                ends[now] += waiting
+                waiting = []
+            turns[m.group(2)].append(ts)
+        elif (m := NO_TURN.match(msg)) and float(m.group(2)) >= SPOKE_S:
+            nothing[m.group(1)] += 1
+    names = [n for n in {**turns, **chats} if n not in ("-", "none")]
+    if not names:
+        return
+    failed = Counter(m.group(1) for _, msg in recs if (m := STT_FAILED.match(msg)))
+    print("  Each on the chats it really listened to:")
+    print(f"  {'service':12}{'used':>17}{'chats':>7}{'answers':>9}{'no words':>10}{'failures':>10}"
+          f"{'turn ends after, median ms':>28}{'slowest tenth':>15}")
+    for n in sorted(names, key=lambda n: -len(turns[n])):
+        used = f"{turns[n][0]:%d %b} - {turns[n][-1]:%d %b}" if turns[n] else "-"
+        w = sorted(ends[n])
+        mid = f"{statistics.median(w):.0f}" if w else "-"
+        slow = f"{w[int(0.9 * (len(w) - 1))]}" if len(w) >= 10 else "-"
+        print(f"  {n:12}{used:>17}{chats[n]:7}{len(turns[n]):9}{nothing[n]:10}{failed[n]:10}{mid:>28}{slow:>15}")
+    print("  'no words': something was loud enough to be speech, but no turn came of it (it can be the TV).")
+    print("  'turn ends after': from their voice stopping to LittleBot knowing they finished.\n")
+
+
 def report_listening(recs: list[Record]) -> list[Turn]:
     print("LISTENING (speech-to-text)")
+    report_answered(recs)
+    report_compared(recs)
     failed = Counter(m.groups() for _, msg in recs if (m := STT_FAILED.match(msg)))
     rows = heard_rows(recs)
     names = sorted({n for _, n, _ in rows})
@@ -315,11 +398,13 @@ def report_voices(results: dict[str, list[dict[str, Any]]], out: Path) -> None:
 
 
 async def voices(recs: list[Record], n: int, mode: str, out: Path) -> int:
-    print(f"\nEVERY VOICE, the last {n} different answers")
     texts = list(dict.fromkeys(shorten(s) for _, s in reversed(answers(recs))))[:n]
-    if not texts:
-        print("  No past answers in these logs: they are kept only with assistant.log_words: true.")
-        return 1
+    if texts:
+        print(f"\nEVERY VOICE, the last {len(texts)} different answers")
+    else:
+        texts = list(SAMPLES[:n])
+        print(f"\nEVERY VOICE, {len(texts)} sample sentences (no past answers in these logs: they are kept only with "
+              "assistant.log_words: true)")
     from littlebot.assistant.tts import build_tts_chain
 
     ctx = build_context(mode)
@@ -345,11 +430,14 @@ def main(argv: list[str] | None = None) -> int:
     if not recs:
         print(f"No assistant lines in {args.logs} or the journal.")
         return 1
-    print(f"Logs from {recs[0][0]:%d %b %H:%M} to {recs[-1][0]:%d %b %H:%M}\n")
+    print(f"Logs from {recs[0][0]:%d %b %H:%M} to {recs[-1][0]:%d %b %H:%M} "
+          f"({len({ts.date() for ts, _ in recs})} days with lines)\n")
     differ = report_listening(recs)
     report_speaking(recs)
     if args.judge > 0 and differ:
         judge(differ, answers(recs), args.judge)
+    elif args.judge > 0:
+        print("\nNothing to judge: no turns that two services heard differently.")
     if args.voices > 0:
         return asyncio.run(voices(recs, args.voices, args.mode, ROOT / "data" / "speech_test"))
     return 0
