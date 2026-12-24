@@ -40,6 +40,7 @@ import numpy as np
 from littlebot.audio.duplex import FRAME, HOPS, RATE, Duplex, DuplexSettings, Piece
 from littlebot.audio.ears.echo import HOP
 from littlebot.audio.ears.talk_over import TalkOverSettings
+from littlebot.audio.ears.words import KINDS
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.audio.listening import Listening
 
@@ -53,7 +54,8 @@ _MAX = 1 << 16
 # heard at, mic block at, speaker block at, mic level, voice level, voice waiting (s), flags, mouths
 _PIECE = struct.Struct("<dddfffBB")
 _MOUTH = struct.Struct("<df8s")
-_SENT, _VOICE_ON, _TALKING = 1, 2, 4
+_WORDS = struct.Struct(f"<{len(KINDS)}f")
+_SENT, _VOICE_ON, _TALKING, _HAS_WORDS = 1, 2, 4, 8
 
 
 # ---------------------------------------------------------------------------------------------- messages
@@ -71,11 +73,12 @@ class Report:
 
 def pack_report(r: Report) -> bytes:
     p, mouths = r.piece, r.mouths
-    flags = _SENT * p.sent | _VOICE_ON * p.voice_on | _TALKING * p.talking
+    flags = _SENT * p.sent | _VOICE_ON * p.voice_on | _TALKING * p.talking | _HAS_WORDS * (p.words is not None)
     head = _PIECE.pack(p.at, r.mic_at, r.speaker_at, p.level, r.level, r.waiting, flags, len(mouths))
     lips = b"".join(_MOUTH.pack(at, lvl, shape.encode()[:8]) for at, lvl, shape in mouths)
+    words = _WORDS.pack(*map(float, p.words)) if p.words is not None else b""
     send = p.send.astype("<i2").tobytes() if p.sent else b""  # silence is not worth copying
-    return b"".join((b"P", head, lips, p.room.astype("<i2").tobytes(), send))
+    return b"".join((b"P", head, lips, words, p.room.astype("<i2").tobytes(), send))
 
 
 def unpack_report(data: bytes, frame: int = FRAME, room: int = HOPS * HOP) -> Report:
@@ -86,6 +89,10 @@ def unpack_report(data: bytes, frame: int = FRAME, room: int = HOPS * HOP) -> Re
         when, lvl, shape = _MOUTH.unpack_from(data, pos)
         mouths.append((when, lvl, shape.rstrip(b"\0").decode()))
         pos += _MOUTH.size
+    words = None
+    if flags & _HAS_WORDS:
+        words = np.array(_WORDS.unpack_from(data, pos), dtype=np.float32)
+        pos += _WORDS.size
     heard = np.frombuffer(data, dtype="<i2", count=room, offset=pos).astype(np.int16)
     pos += 2 * room
     sent = bool(flags & _SENT)
@@ -93,7 +100,7 @@ def unpack_report(data: bytes, frame: int = FRAME, room: int = HOPS * HOP) -> Re
     if sent:
         send = np.frombuffer(data, dtype="<i2", count=frame, offset=pos).astype(np.int16)
     piece = Piece(send=send, room=heard, at=at, sent=sent, voice_on=bool(flags & _VOICE_ON),
-                  talking=bool(flags & _TALKING), level=mic)
+                  talking=bool(flags & _TALKING), level=mic, words=words)
     return Report(piece, mic_at, speaker_at, level, waiting, mouths)
 
 

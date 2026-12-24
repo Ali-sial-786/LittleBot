@@ -2,7 +2,7 @@
 
 :class:`Ears` takes the microphone and an exact copy of what the speaker plays, 10 ms at a time, and gives back
 the microphone without LittleBot's own voice, together with how likely it is that a person in the room is
-talking right now, *also while LittleBot talks*. Four steps:
+talking right now, *also while LittleBot talks*. Five steps:
 
 1. :class:`~littlebot.audio.ears.delay.DelayFinder` lines the two signals up (once per device, then remembered).
 2. :class:`~littlebot.audio.ears.echo.EchoCanceller` predicts the echo and :class:`EchoGain` keeps the
@@ -12,6 +12,8 @@ talking right now, *also while LittleBot talks*. Four steps:
    person is talking at all. It was trained on real recordings of loudspeakers in rooms with people talking
    over them.
 4. What isn't a person is turned down (never quite to nothing: a floor keeps the room audible).
+5. A second, even smaller network (:mod:`littlebot.audio.ears.words`) looks at the outcome and knows LittleBot's name
+   and the words that stop it.
 
 Nothing here has a threshold to tune for a room, a microphone or a volume. 16 kHz mono float32; about 1 ms of
 work per 10 ms of sound on a Raspberry Pi 5.
@@ -27,6 +29,7 @@ from littlebot.audio.ears.bands import BANDS, SPREAD, WINDOW, level, overlap_add
 from littlebot.audio.ears.delay import DelayFinder
 from littlebot.audio.ears.echo import HOP, RATE, SILENT, WIN, EchoCanceller, EchoGain
 from littlebot.audio.ears.net import ListeningNet
+from littlebot.audio.ears.words import WordSpotter
 
 #: What the network sees per frame: seven numbers per band (see :meth:`Analysis.step`).
 KINDS = 7
@@ -97,6 +100,7 @@ class Heard:
     level: float  # RMS of `audio`
     echo: float  # RMS of LittleBot's own voice in the microphone (predicted)
     since_played: float  # seconds since the speaker last made a sound, as heard at the microphone
+    words: np.ndarray | None = None  # how likely each of words.KINDS was just said (every other time)
 
 
 class Ears:
@@ -106,8 +110,10 @@ class Ears:
     earlier run (:attr:`delay` then; it is measured all the time and corrected if it was wrong).
     """
 
-    def __init__(self, delay: int | None = None, net: ListeningNet | None = None, max_delay_s: float = 0.7) -> None:
+    def __init__(self, delay: int | None = None, net: ListeningNet | None = None, max_delay_s: float = 0.7,
+                 words: WordSpotter | None = None) -> None:
         self._net = net if net is not None else ListeningNet()
+        self._words = words if words is not None else WordSpotter()
         self._analysis = Analysis()
         self._finder = DelayFinder(max_delay_s, known=delay)
         self._history = np.zeros(int(max_delay_s * RATE) + 2 * HOP, dtype=np.float32)
@@ -144,10 +150,12 @@ class Ears:
         self._silent = 0 if float(np.dot(aligned, aligned)) / HOP >= SILENT else self._silent + 1
         frame = self._analysis.step(aligned, mic)
         gain, talk = self._net.step(frame.features)
+        words = self._words.step(frame.features, gain, talk)
         gain = np.maximum(gain, self._floor(frame))
         spectrum = frame.rest * (SPREAD @ gain)
         audio, self._tail = overlap_add(self._tail, spectrum)
-        return Heard(audio, talk, float(np.sqrt(np.dot(audio, audio) / HOP)), frame.echo, self._silent * HOP / RATE)
+        return Heard(audio, talk, float(np.sqrt(np.dot(audio, audio) / HOP)), frame.echo, self._silent * HOP / RATE,
+                     words)
 
     def _floor(self, frame: Frame) -> np.ndarray:
         """Turn down only as much as there is echo to hide: nothing at all once the speaker is silent."""

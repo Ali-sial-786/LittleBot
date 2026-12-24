@@ -48,7 +48,8 @@ class EarsInput(SoundDeviceInput):
         self._again_at = float("-inf")
         self._noted = False
         self._ready = threading.Condition()
-        self._pieces: collections.deque[np.ndarray] = collections.deque(maxlen=250)  # 5 s
+        self._pieces: collections.deque[tuple[np.ndarray, np.ndarray | None]] = collections.deque(maxlen=250)  # 5 s
+        self.words: np.ndarray | None = None  # with what read() gave last: how likely each of ears.words.KINDS was said
         self._talking: collections.deque[bool] = collections.deque(maxlen=round(TALK_S / PIECE_S))
         self._piece_at = self._played_at = float("-inf")
         self._gone = False
@@ -140,7 +141,7 @@ class EarsInput(SoundDeviceInput):
             if p.voice_on:
                 self._played_at = self._piece_at
             self._talking.append(p.talking)
-            self._pieces.append(p.room.astype(np.float32) / 32768.0)
+            self._pieces.append((p.room.astype(np.float32) / 32768.0, p.words))
             self._ready.notify()
 
     def _event(self, what: str, info: dict[str, Any]) -> None:
@@ -156,13 +157,15 @@ class EarsInput(SoundDeviceInput):
 
     # ------------------------------------------------------------ like any microphone
     def read(self, timeout: float) -> np.ndarray | None:
+        self.words = None
         if self._sound is None:
             return super().read(timeout)
         with self._ready:
             if not self._pieces and not self._gone:
                 self._ready.wait(max(0.0, timeout))
             if self._pieces:
-                return self._pieces.popleft()
+                audio, self.words = self._pieces.popleft()
+                return audio
         if self._gone:
             why = "the sound process ended"
         elif self._now() - self._piece_at > self.stall_seconds:

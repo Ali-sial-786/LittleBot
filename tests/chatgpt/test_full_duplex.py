@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -20,6 +19,7 @@ pytest.importorskip("av")
 from littlebot.audio import devices as dev  # noqa: E402
 from littlebot.audio.duplex import FRAME, RATE  # noqa: E402
 from littlebot.audio.duplex_process import DuplexHere  # noqa: E402
+from littlebot.audio.ears.front import Heard  # noqa: E402
 from littlebot.audio.errors import AudioDeviceError  # noqa: E402
 from littlebot.chatgpt.full_duplex import EarsMemory, FullDuplexAudio  # noqa: E402
 from littlebot.chatgpt.live_audio import BargeInSettings  # noqa: E402
@@ -92,16 +92,16 @@ class PretendEars:
         self._phase = 0.0
         self._silent = 99.0
 
-    def step(self, ref: np.ndarray, mic: np.ndarray) -> SimpleNamespace:
+    def step(self, ref: np.ndarray, mic: np.ndarray) -> Heard:
         self.delay = 1000
         self._silent = 0.0 if float(np.abs(ref).max()) > 1e-4 else self._silent + 0.01
         if self.person is None:
-            return SimpleNamespace(audio=mic * 0.0, talk=0.02, level=0.0, echo=0.0, since_played=self._silent)
+            return Heard(audio=mic * 0.0, talk=0.02, level=0.0, echo=0.0, since_played=self._silent)
         likely, f0 = self.person
         ph = self._phase + 2 * np.pi * f0 * np.arange(1, len(mic) + 1) / 16000
         self._phase = float(ph[-1])
         audio = (0.05 * sum(np.sin(k * ph) / k for k in range(1, 6))).astype(np.float32)
-        return SimpleNamespace(audio=audio, talk=likely, level=0.05, echo=0.0, since_played=self._silent)
+        return Heard(audio=audio, talk=likely, level=0.05, echo=0.0, since_played=self._silent)
 
 
 class PretendStopWords:

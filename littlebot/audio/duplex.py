@@ -39,6 +39,7 @@ from littlebot.audio.ears.outbox import Outbox
 from littlebot.audio.ears.rates import Resampler
 from littlebot.audio.ears.reference import AHEAD_S, Reference
 from littlebot.audio.ears.talk_over import DUCKED, HELD, Talk, TalkOver, TalkOverSettings, UsualLevel
+from littlebot.audio.ears.words import SAID, STOPS, Hits, Lately
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.audio.playout import Playout
 
@@ -57,6 +58,8 @@ LEAD_S = 0.15  # what is handed over begins this long before the first sign of a
 AGAIN_S = 1.6  # after a mistake the voice says at most this much again ...
 AGAIN_WITHIN_S = 20.0  # ... if it wasn't silent for so long that it would sound odd
 WHO_AFTER_S = 0.4  # voice recognition is asked once this much of somebody was heard
+SAME_WORD_S = 1.0  # stop words this close together are one, heard in two ways
+SPOTTED_BEFORE_S, SPOTTED_MAYBE = 1.0, 0.25  # speech recognition's "stop": the ears had this much of it before
 LATE_BLOCKS = 25  # 0.5 s of microphone waiting for the ears: they can't keep up, skip some
 KEEP_BLOCKS = 4
 MAX_DELAY_S = 0.5  # a delay above this reported by PortAudio is nonsense
@@ -74,6 +77,7 @@ class Piece:
     voice_on: bool  # LittleBot's voice could be heard meanwhile
     talking: bool  # a person was talking
     level: float  # of the raw microphone (RMS)
+    words: np.ndarray | None = None  # how likely each of ears.words.KINDS was just said (between conversations)
 
 
 @dataclass
@@ -99,6 +103,8 @@ class Duplex:
         self._ears = ears
         self._lock = threading.RLock()  # the talk-over state and what is sent: the ears' thread and the owner's
         self.talk_over = TalkOver(self.settings.talk_over, UsualLevel(usual_level))
+        self._hits, self._lately = Hits(STOPS), Lately()
+        self._told_at = float("-inf")  # a stop word was heard then, and stopped the voice
         self._box = Outbox()
         # the speaker
         self.volume = 1.0
@@ -203,6 +209,9 @@ class Duplex:
         self.voice_heard_at = float("-inf")
         with self._lock:
             self.talk_over = TalkOver(self.settings.talk_over, self.talk_over.usual)
+            self._hits.reset()
+            self._lately.clear()
+            self._told_at = float("-inf")
             self._box = Outbox()
             self._set_goal()
 
@@ -311,13 +320,19 @@ class Duplex:
     def stop_now(self, at: float, said: str, own: bool = False) -> None:
         """The stop word ``said`` was understood in what was heard at ``at``: the voice stops now, and the event
         "stopped" tells so, or "unheard" when nobody was talking then (it was LittleBot's own voice). ``own``: the
-        voice said that word itself lately."""
+        voice said that word itself lately. The same word may be told twice (the ears know it at once, speech
+        recognition a second later): it counts once."""
         with self._lock:
+            if abs(at - self._told_at) < SAME_WORD_S:
+                return
+            if own and any(self._lately.best(kind, at - SPOTTED_BEFORE_S)[0] >= SPOTTED_MAYBE for kind in STOPS):
+                own = False  # the ears tell LittleBot's voice from a person's: this one came from the room
             was = self.talk_over.state
             talk = self.talk_over.stop_now(at, own)
             if talk is None:
                 self._emit("unheard", {"said": said})
                 return
+            self._told_at = at
             self._set_goal()
             if was != HELD:
                 self._begin(talk, self._now(), said=said)
@@ -441,14 +456,15 @@ class Duplex:
 
     def _hop(self, mic: np.ndarray, at: float) -> None:
         """10 ms of the microphone that began at ``at``."""
-        audio, talk, level, since = mic, 0.0, 0.0, float("inf")
+        audio, talk, level, since, words = mic, 0.0, 0.0, float("inf"), None
         if self._failed < FAILURES:
             try:
                 assert self._reference is not None
                 heard = self._ears.step(self._reference.read(HOP, at), mic)
-                audio, talk, level, since = heard.audio, heard.talk, heard.level, heard.since_played
+                audio, talk, level, words = heard.audio, heard.talk, heard.level, heard.words
+                since = heard.since_played
                 if self._ears.delay is None and since < UNSURE_S:
-                    talk = 0.0  # the first second with a new device: its echo can't be told from a person yet
+                    talk, words = 0.0, None  # the first second with a new device: echo and people can't be told apart
                 self._failed = 0
             except Exception:  # noqa: BLE001 - the conversation must go on, if need be one at a time
                 self._failed += 1
@@ -461,6 +477,8 @@ class Duplex:
         voice_on = since < TAIL_S
         with self._lock:
             self._decide(audio, talk, level, at, voice_on)
+            if words is not None:
+                self._spot(words, at, voice_on)
             self._out.append(self._box.take())
         self._room.append(audio)
         self._voice_on |= voice_on
@@ -491,6 +509,13 @@ class Duplex:
         else:
             self._box.finish()
         self._sent |= self._box.is_open
+
+    def _spot(self, words: np.ndarray, at: float, voice_on: bool) -> None:
+        """A stop word the ears know themselves (ears/words.py): there is no waiting for speech recognition."""
+        self._lately.add(words, at)
+        hit = self._hits.step(words, at)
+        if hit is not None and self.settings.can_stop and (voice_on or self.talk_over.state == HELD):
+            self.stop_now(at, SAID[hit.kind])
 
     def _begin(self, talk: Talk, at: float, said: str = "") -> None:
         """Somebody stopped the voice."""

@@ -88,6 +88,7 @@ from littlebot.audio import devices as dev
 from littlebot.audio import dsp
 from littlebot.audio.carry import QUIET_RATIO, PreRoll, SpeechCarry
 from littlebot.audio.devices import SoundDeviceInput
+from littlebot.audio.ears.words import SAID, Lately
 from littlebot.audio.errors import AudioDeviceError
 from littlebot.audio.stop_commands import PHRASES as STOP_PHRASES
 from littlebot.audio.stop_commands import SaidStop, StopCommand, stop_command
@@ -146,6 +147,17 @@ STOP_AGAIN_SECONDS = 1.0  # after a "stop" that worked, the next one counts this
 # times (0.1 s each) in a row and they have stopped talking...
 NAME_TIMES = 4
 NAME_TIMES_TALKING = 8  # ...or while they go on ("Hey LittleBot, what's ..."); "Hey LittleBot, stop" has ended by then
+
+# The ears know LittleBot's name and "stop" themselves (littlebot/audio/ears/words.py). When they are this sure, that is
+# enough, whatever the recogniser made of it. (Talking that isn't meant for LittleBot must not start a conversation.)
+NAME_SURE = 0.95
+STOP_SURE = 0.9
+NAME_LIKELY = 0.3  # ...and when the recogniser's words say the name too, this much is
+SPOTTED_FOR_S = 2.0  # what they spotted this long ago counts
+NAME_ENDS_S = 0.2  # they know the name this long after it ended, at most
+NAME_GOES_ON_S = 0.8  # still talking this long after it: "Hey LittleBot, what's ...", not "Hey LittleBot, stop"
+EARS_NAME = ("hey", "little", "bot")  # the wake phrase they learned
+STOP_ALL_S = 1.0  # more talking than this with a "stop": it was only part of what they said
 
 # Pauses after which the model is unloaded (they usually last long; ~130 MB back for a video).
 _LONG_PAUSES = {"disabled", "microphone_off", "video", "stopped"}
@@ -406,6 +418,7 @@ class WakeWordService(Service):
         self._through_noted = False
         self._played_at = float("-inf")  # the speaker last played something then (only with the ears)
         self._said_stop, self._said_name = SaidStop(), SaidName()
+        self._lately = Lately()  # the words the ears spotted themselves, at the recogniser's times
         self._stop_again_at = 0.0
         self.stops = 0
         self.last_stop: dict[str, Any] | None = None
@@ -705,8 +718,7 @@ class WakeWordService(Service):
                      "try" if self._mic_failures == 1 else "tries")
         self._mic_failures = 0
         rec.reset()
-        self._said_stop.reset()
-        self._said_name.reset()
+        self._forget_words()
         self._refresh_gain()
         self._through = bool(getattr(inp, "own_ears", False))
         self._listening, self._paused = True, ""
@@ -752,8 +764,7 @@ class WakeWordService(Service):
                 if self._muted():  # LittleBot is making sound: never listen to itself
                     if not muted:
                         rec.reset()
-                        self._said_stop.reset()
-                        self._said_name.reset()
+                        self._forget_words()
                         pending, pending_n, muted = [], 0, True
                         heard.clear()
                         muted_since = now
@@ -771,6 +782,9 @@ class WakeWordService(Service):
                     sound_at = now  # again after as long
                 pending.append(chunk)
                 pending_n += len(chunk)
+                spotted = getattr(inp, "words", None)
+                if spotted is not None:
+                    self._lately.add(spotted, self._fed / rec.sample_rate + pending_n / inp.sample_rate)
                 if pending_n < FEED_SAMPLES:
                     continue
                 block = np.concatenate(pending) if len(pending) > 1 else pending[0]
@@ -788,14 +802,18 @@ class WakeWordService(Service):
                 talking = False  # they went on talking after the wake phrase
                 if self._through:
                     words = str((result or {}).get("text") or "").split() if result else self._so_far(rec)
-                    quiet = self._quiet(inp)
-                    if self._stop_heard(words, inp, final=bool(result), quiet=quiet):
+                    quiet, at = self._quiet(inp), self._fed / rec.sample_rate
+                    if self._stop_heard(words, inp, final=bool(result), quiet=quiet, at=at):
                         rec.reset()
                         heard.clear()
-                        self._said_name.reset()
+                        self._forget_words()
                         self._last_partial = ""
                         continue
-                    if result:
+                    spotted_name = self._spotted_name(words, at, quiet)
+                    if spotted_name is not None:
+                        self._said_name.reset()
+                        result, talking = spotted_name, not quiet
+                    elif result:
                         self._said_name.reset()
                     elif self._said_name.step(words, self._video_phrases if playing else self._phrases, quiet):
                         self._said_name.reset()
@@ -826,6 +844,12 @@ class WakeWordService(Service):
             heard.clear()
             with contextlib.suppress(Exception):
                 inp.close()
+
+    def _forget_words(self) -> None:
+        """What was said until now is over and done with."""
+        self._said_stop.reset()
+        self._said_name.reset()
+        self._lately.clear()
 
     # ------------------------------------------------------------ while something plays: LittleBot's own ears
     def _playing(self, inp: Any, now: float) -> bool:
@@ -861,6 +885,39 @@ class WakeWordService(Service):
         finish = getattr(rec, "finish", None)
         return finish() if finish is not None else None
 
+    def _spotted_name(self, words: list[str], now: float, quiet: bool) -> dict[str, Any] | None:
+        """LittleBot's name as the ears heard it themselves, made to look like a result of the recogniser.
+        ``words``: the recogniser's, for the sentence so far; ``now``: in its seconds."""
+        if not any(p == EARS_NAME for _, p in self._phrases):  # LittleBot goes by another name here
+            return None
+        likely, at = self._lately.best("wake", now - SPOTTED_FOR_S)
+        agreed = match_wake_phrase({"text": " ".join(words)}, self._phrases) is not None
+        if likely < (NAME_LIKELY if agreed else NAME_SURE) or not (quiet or now - at >= NAME_GOES_ON_S):
+            return None
+        if stop_command(words) is not None or self._lately.latest("stop", NAME_LIKELY, at) is not None:
+            return None  # "Hey LittleBot, stop"
+        self._lately.clear()
+        end = at - NAME_ENDS_S
+        log.debug("wake word: LittleBot's own ears heard its name (%.2f%s)", likely,
+                  "" if agreed else ", by themselves")
+        return {"text": " ".join(EARS_NAME),
+                "result": [{"word": w, "conf": likely, "start": end, "end": end} for w in EARS_NAME]}
+
+    def _spotted_stop(self, inp: Any, now: float, quiet: bool) -> StopCommand | None:
+        """"Stop" or "be quiet" as the ears heard it themselves, when it was all they said."""
+        if not quiet:
+            return None
+        heard = [(at, SAID[kind]) for kind in ("stop", "quiet")
+                 if (at := self._lately.latest(kind, STOP_SURE, now - SPOTTED_FOR_S)) is not None]
+        if not heard:
+            return None
+        at, said = max(heard)
+        named = self._lately.best("wake", at - SPOTTED_FOR_S, at)[0] >= NAME_LIKELY
+        talked = getattr(inp, "talked", None)
+        if talked is not None and float(talked(SPOTTED_FOR_S)) > STOP_ALL_S * (2 if named else 1):
+            return None  # part of something longer
+        return StopCommand("", named, said)
+
     def _match_playing(self, result: dict[str, Any], inp: Any) -> str | None:
         """The wake phrase in a final result while the speaker plays something that the ears take out."""
         phrase = match_wake_phrase(result, self._video_phrases, self.cfg.min_confidence)
@@ -880,8 +937,9 @@ class WakeWordService(Service):
             log.info("wake word: '%s' ignored while something plays (%s)", heard, why)
         return phrase
 
-    def _stop_heard(self, words: list[str], inp: Any, *, final: bool, quiet: bool) -> bool:
-        """"Stop", "be quiet", "stop the video" ... was all they said, and there is something it stops: stop it."""
+    def _stop_heard(self, words: list[str], inp: Any, *, final: bool, quiet: bool, at: float) -> bool:
+        """"Stop", "be quiet", "stop the video" ... was all they said, and there is something it stops: stop it.
+        ``at``: now, in the recogniser's seconds."""
         if not self.cfg.stop_commands:
             return False
         if final:
@@ -889,6 +947,8 @@ class WakeWordService(Service):
             command = stop_command(words)
         else:
             command = self._said_stop.step(words, quiet)
+        if command is None:
+            command = self._spotted_stop(inp, at, quiet)
         now = time.monotonic()
         if command is None or now < self._stop_again_at or not self._talked(inp, STOP_TALK_SECONDS):
             return False

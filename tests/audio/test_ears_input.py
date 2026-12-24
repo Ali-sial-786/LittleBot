@@ -46,10 +46,12 @@ class Sound:
     def quit(self) -> None:
         self.quits += 1
 
-    def hear(self, n: int = 1, *, playing: bool = False, talking: bool = False, level: int = 3277) -> None:
+    def hear(self, n: int = 1, *, playing: bool = False, talking: bool = False, level: int = 3277,
+             words: np.ndarray | None = None) -> None:
         for _ in range(n):
             room = np.full(320, level, dtype=np.int16)
-            self.piece(Piece(send=room, room=room, at=0.0, sent=False, voice_on=playing, talking=talking, level=0.1))
+            self.piece(Piece(send=room, room=room, at=0.0, sent=False, voice_on=playing, talking=talking, level=0.1,
+                             words=words))
 
 
 class Time:
@@ -87,6 +89,19 @@ def test_what_the_ears_hear_is_what_is_read(mic, sound, clock):
     assert mic.read(0.0) is None  # nothing yet, and nothing wrong
     mic.close()
     assert not mic.is_open and sound.closed == 1 and not mic.own_ears
+
+
+def test_the_words_the_ears_know_come_with_the_sound_they_were_heard_in(mic, sound):
+    mic.open()
+    sound.hear(2)
+    words = np.array([0.9, 0.0, 0.0, 0.0], dtype=np.float32)
+    sound.hear(words=words)
+    sound.hear()
+    seen = []
+    for _ in range(5):
+        mic.read(0.0)
+        seen.append(mic.words)
+    assert [w is words for w in seen] == [False, False, True, False, False] and seen[0] is None and seen[-1] is None
 
 
 def test_it_knows_who_is_playing_and_who_is_talking(mic, sound, clock):

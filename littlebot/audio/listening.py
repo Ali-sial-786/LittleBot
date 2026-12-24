@@ -67,6 +67,7 @@ class Listening:
     def _fresh(self) -> None:
         self._pending = np.zeros(0, dtype=np.float32)
         self._room: list[np.ndarray] = []
+        self._words: np.ndarray | None = None
         self._playing = self._talking = False
         self._level = 0.0
         self._failed = 0
@@ -229,6 +230,8 @@ class Listening:
                 assert self._reference is not None
                 heard = self._ears.step(self._reference.read(HOP, at), mic)
                 audio, talk, since = heard.audio, heard.talk, heard.since_played
+                if heard.words is not None:
+                    self._words = heard.words
                 self._failed = 0
             except Exception:  # noqa: BLE001 - the owner decides what to do without the ears
                 self._failed += 1
@@ -244,8 +247,9 @@ class Listening:
     def _hand_over(self, at: float) -> None:
         room = _int16(np.concatenate(self._room))
         piece = Piece(send=room, room=room, at=at, sent=False, voice_on=self._playing, talking=self._talking,
-                      level=self._level)
+                      level=self._level, words=self._words)
         self._room.clear()
+        self._words = None
         self._playing = self._talking = False
         try:
             self._on_piece(piece)

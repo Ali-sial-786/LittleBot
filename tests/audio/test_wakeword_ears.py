@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "media"))
@@ -18,7 +19,9 @@ from test_wakeword import ExclusiveMic, _listening, _sounds, rig, until  # noqa:
 from test_wakeword_video import _video  # noqa: E402
 
 from littlebot.audio.devices import MockOutput  # noqa: E402
-from littlebot.audio.wakeword import NAME_TIMES, NAME_TIMES_TALKING, SaidName  # noqa: E402
+from littlebot.audio.ears.words import KINDS  # noqa: E402
+from littlebot.audio.wakeword import (NAME_LIKELY, NAME_SURE, NAME_TIMES, NAME_TIMES_TALKING, STOP_SURE,  # noqa: E402
+                                      SaidName)
 from littlebot.core.state import RobotState  # noqa: E402
 
 SONG = [("C4", 1.0), ("E4", 1.0), ("G4", 1.0), ("C5", 1.0)] * 10  # 40 beats
@@ -34,6 +37,11 @@ class HearingMic(ExclusiveMic):
         self.playing = False  # the speaker plays something
         self.talk_s = 0.0  # somebody in the room was talking for this long lately
         self.talking = False  # ...and still is
+        self.words: np.ndarray | None = None  # what the ears themselves made of it
+
+    def spot(self, **kinds: float) -> None:
+        """The ears know a word: ``wake=0.95``."""
+        self.words = np.array([kinds.get(k, 0.0) for k in KINDS], dtype=np.float32)
 
     def talked(self, seconds: float) -> float:
         return self.talk_s if seconds > 1.0 else seconds * self.talking
@@ -180,6 +188,51 @@ async def test_not_sure_enough_is_no_call_either_way(erig):
     await _stays(lambda: not r.live.calls)
 
 
+async def test_its_ears_know_its_name_whatever_the_recogniser_makes_of_it(erig):
+    r = await erig()
+    await _listening(r)
+    r.mic.talk_s = 0.7
+    r.rec.partial_text = "a little"  # "hey little bot" over a loud song
+    r.mic.spot(wake=NAME_SURE + 0.02)
+    await until(lambda: r.live.calls, what="live voice started")
+    r.mic.words = None
+    assert not r.live.carries[0].kept_talking and _sounds(r.out)[-1] == "sound:listen"
+
+
+async def test_less_sure_ears_and_the_recogniser_together_are_enough(erig):
+    r = await erig()
+    await _listening(r)
+    r.mic.talk_s = 0.7
+    r.mic.spot(wake=(NAME_LIKELY + NAME_SURE) / 2)
+    await _stays(lambda: not r.live.calls)
+    r.rec.partial_conf = 0.1  # (it isn't asked how sure it is)
+    r.rec.partial_text = "hey little bot"
+    await until(lambda: r.live.calls, what="live voice started")
+    r.mic.words = None
+
+
+async def test_a_name_the_ears_never_learned_is_left_to_the_recogniser(erig):
+    r = await erig(wake={"phrases": ["hey robot"], "video_phrases": []})
+    await _listening(r)
+    r.mic.talk_s = 0.7
+    r.mic.spot(wake=0.99)
+    await _stays(lambda: not r.live.calls)
+    r.rec.say("hey robot")
+    await until(lambda: r.live.calls, what="live voice started")
+    r.mic.words = None
+
+
+async def test_a_question_after_the_name_the_ears_know_goes_into_the_call(erig):
+    r = await erig()
+    await _listening(r)
+    r.mic.talk_s, r.mic.talking = 1.0, True
+    r.mic.spot(wake=0.97)
+    await asyncio.sleep(0.1)
+    r.mic.words = None
+    await until(lambda: r.live.calls, what="live voice started")  # still talking a moment later
+    assert r.live.carries[0].kept_talking and not _sounds(r.out)
+
+
 async def test_the_name_and_stop_in_one_breath_only_stops(erig):
     r = await erig()
     r.ctx.activities = Activity()
@@ -214,6 +267,31 @@ async def test_stop_ends_its_story_without_a_call(erig, caplog):
     await _stays(lambda: r.wake.status()["listening"], 0.2)  # and it goes on listening
 
 
+async def test_a_stop_only_its_ears_caught_ends_the_song(erig):
+    r = await erig()
+    await _listening(r)
+    await _singing(r)
+    r.mic.talk_s, r.mic.talking = 0.3, True
+    r.mic.spot(stop=STOP_SURE + 0.02)
+    await _stays(lambda: r.audio.making_sound, 0.3)  # they may go on
+    r.mic.talking = False
+    await until(lambda: not r.audio.making_sound, what="silence")
+    r.mic.words = None
+    assert r.wake.status()["last_stop"]["said"] == "stop" and not r.live.calls
+
+
+@pytest.mark.parametrize(("likely", "talk_s"), [(STOP_SURE - 0.1, 0.3), (0.99, 1.6), (0.99, 0.0)])
+async def test_a_stop_its_ears_doubt_or_that_was_part_of_more_stops_nothing(erig, likely, talk_s):
+    r = await erig()
+    await _listening(r)
+    await _singing(r)
+    r.mic.talk_s = talk_s
+    r.mic.spot(stop=likely)
+    await _stays(lambda: r.audio.making_sound and not r.live.calls)
+    r.mic.words = None
+    r.audio.stop_output()
+
+
 @pytest.mark.parametrize(("said", "talk_s"), [("stop hitting", 0.5), ("don't stop", 0.5), ("stop", 0.0)])
 async def test_what_is_not_meant_for_it_stops_nothing(erig, said, talk_s):
     """Said to somebody else, or by the song itself (nobody in the room talks)."""
@@ -246,6 +324,27 @@ async def test_a_video_is_stopped_by_name_only(erig):
     await until(lambda: media.status()["held"], what="the video paused")
     assert media.status()["held"]["reason"] == "asked to stop" and r.live.calls == []
     assert r.ctx.state.state == RobotState.IDLE  # the face is back
+    await media.close()
+
+
+async def test_its_ears_know_who_a_stop_was_meant_for(erig):
+    r = await erig()
+    media = await _video(r)
+    await _listening(r)
+    r.mic.playing, r.mic.talk_s = True, 0.5
+    r.mic.spot(stop=0.98)  # said to somebody in the room
+    await _stays(lambda: r.ctx.state.state == RobotState.PLAYING_MEDIA)
+    r.mic.words = None
+    await _stays(lambda: not r.live.calls, 0.2)
+    r.mic.talk_s, r.mic.talking = 1.2, True
+    r.mic.spot(wake=0.95)  # "Hey LittleBot, stop!"
+    await asyncio.sleep(0.2)
+    r.mic.spot(stop=0.97)
+    await asyncio.sleep(0.1)
+    r.mic.talking = False
+    await until(lambda: media.status()["held"], what="the video paused")
+    r.mic.words = None
+    assert media.status()["held"]["reason"] == "asked to stop" and r.live.calls == []
     await media.close()
 
 

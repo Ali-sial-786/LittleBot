@@ -52,8 +52,11 @@ def test_a_piece_survives_the_trip():
     assert (r.piece.at, r.piece.sent, r.piece.voice_on, r.piece.talking, r.piece.level) == (123.456, True, False, True, 0.25)
     assert (r.mic_at, r.speaker_at, r.level, r.waiting) == (123.4, 123.5, 0.125, 0.0625)
     assert r.mouths == [(123.6, 0.5, "ah"), (123.7, 1.0, "closed")]
-    piece.sent = False
-    assert not unpack_report(pack_report(Report(piece, 0.0, 0.0, 0.0, -1.0, []))).piece.send.any()  # silence isn't copied
+    assert r.piece.words is None
+    piece.sent, piece.words = False, np.array([0.5, 0.25, 0.0, 1.0], dtype=np.float32)
+    r = unpack_report(pack_report(Report(piece, 0.0, 0.0, 0.0, -1.0, [(1.0, 0.5, "ah")])))
+    assert not r.piece.send.any()  # silence isn't copied
+    assert np.array_equal(r.piece.words, piece.words) and np.array_equal(r.piece.room, piece.room)
 
 
 @needs_unix
