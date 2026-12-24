@@ -82,6 +82,14 @@ def build_defaults(cfg: LittleBotConfig) -> dict[str, Any]:
         "face.doze_enabled": True,
         "face.doze_after_seconds": 30,
         "face.awake_on_arrival_seconds": 20,
+        # night time: quieter and darker between two times of the day (littlebot/core/night.py). day: what the volumes
+        # and the brightness were before the night, kept until morning
+        "night.enabled": False,
+        "night.start": "19:30",
+        "night.end": "06:30",
+        "night.volume": 0.25,
+        "night.brightness": 0.3,
+        "night.day": {},
         # system
         "system.sleep_after_idle_minutes": cfg.system.sleep_after_idle_minutes,
         # live information (littlebot/info): the weather's home place as the parent chose it on the

@@ -310,7 +310,7 @@ label.field, .field { display: flex; flex-direction: column; gap: 6px; font-weig
 .field .hint { font-weight: 400; color: var(--text-3); font-size: .85rem; }
 .field .hint.error { color: var(--danger); }
 .field .hint.good { color: var(--ok); }
-input[type="text"], input[type="password"], input[type="url"], input[type="number"], input[type="month"], select, textarea {
+input[type="text"], input[type="password"], input[type="url"], input[type="number"], input[type="month"], input[type="time"], select, textarea {
   width: 100%; min-height: 46px; padding: 10px 14px; border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong); background: var(--bg-elev); color: var(--text);
   font: inherit; font-weight: 400; font-size: 1rem;

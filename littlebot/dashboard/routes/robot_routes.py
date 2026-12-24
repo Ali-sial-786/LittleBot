@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from littlebot import __version__
 from littlebot.core.backup import BackupError, copies, folder_of
 from littlebot.dashboard.deps import DashState, get_dash, log
-from littlebot.dashboard.models import PowerBody
+from littlebot.dashboard.models import NightBody, PowerBody
 from littlebot.dashboard.scrub import scrub, scrub_status
 
 router = APIRouter(prefix="/api", tags=["robot"])
@@ -107,6 +107,23 @@ async def system_events(dash: DashState = Depends(get_dash), n: int = Query(100,
          "data": scrub(dict(e.data))}
         for e in reversed(events)
     ]}
+
+
+# ----------------------------------------------------------------- night time (littlebot/core/night.py)
+@router.get("/system/night")
+async def night_time(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    return dash.need("night").status()
+
+
+@router.put("/system/night")
+async def change_night_time(body: NightBody, dash: DashState = Depends(get_dash)) -> dict[str, Any]:
+    """Quieter and darker between two times of the day."""
+    night = dash.need("night")
+    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+    if not changes:
+        raise HTTPException(status_code=422, detail="Nothing to change.")
+    log.info("night time changed from the dashboard: %s", changes)
+    return night.change(source="dashboard", **changes)
 
 
 # ----------------------------------------------------------------- backups (littlebot/core/backup.py)

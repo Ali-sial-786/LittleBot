@@ -45,6 +45,7 @@ SUBSYSTEMS: tuple[tuple[str, str], ...] = (
     ("wake", "littlebot.audio.wakeword"),  # after audio + live: it shares the mic and starts live voice
     ("power", "littlebot.power"),  # the battery monitor (quiet, "not fitted", on mains power); uses the rest when empty
     ("backup", "littlebot.core.backup"),  # a copy of the settings and the database every day
+    ("night", "littlebot.core.night"),  # quieter and darker between two times of the day (off until a parent wants it)
     ("health", "littlebot.core.health"),  # is anything wrong with LittleBot itself? looks at all of the above
 )
 

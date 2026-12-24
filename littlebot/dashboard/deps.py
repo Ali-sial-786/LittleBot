@@ -261,6 +261,8 @@ class DashState:
             out["power"] = power_view(ctx)
         out["alerts"] = self.alerts()
         out["health"] = _safe_status(ctx.health) if ctx.health is not None else {"ok": True, "problems": []}
+        night = getattr(ctx, "night", None)
+        out["night"] = {"active": night.active, "end": settings.get("night.end")} if night is not None else {"active": False}
         out["server_time"] = time.time()
         return out
 

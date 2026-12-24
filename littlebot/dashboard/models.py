@@ -102,6 +102,16 @@ class FaceSleepBody(Body):
     sleep_after_idle_minutes: float | None = Field(default=None, ge=0, le=720)  # 0: never
 
 
+class NightBody(Body):
+    """Night time: quieter and darker between two times of the day (littlebot/core/night.py)."""
+
+    enabled: bool | None = None
+    start: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    end: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    volume: float | None = Field(default=None, ge=0.05, le=1.0)
+    brightness: float | None = Field(default=None, ge=0.15, le=1.0)
+
+
 # ----------------------------------------------------------------- activities
 ACTIVITY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
 

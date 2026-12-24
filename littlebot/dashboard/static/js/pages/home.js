@@ -2,7 +2,7 @@
 
 import { get, post, put } from '../api.js';
 import {
-  append, banner, button, cameraState, clear, deviceState, fmtAge, fmtDuration, h, heldText, icon, miniFace, setText,
+  append, banner, button, cameraState, clear, deviceState, fmtAge, fmtClock, fmtDuration, h, heldText, icon, miniFace, setText,
   stateLabel, switchRow, titleCase,
 } from '../ui.js';
 
@@ -326,7 +326,8 @@ export default {
         setText(nameEl, s.name || 'LittleBot');
         setText(stateEl, stateLabel(s));
         const since = s.state?.since_seconds;
-        setText(sinceEl, s.state?.state === 'ERROR' && s.state?.last_error ? `Problem: ${s.state.last_error}` : since != null ? `for ${fmtDuration(since)}` : '');
+        const night = s.night?.active ? `${since != null ? ' · ' : ''}night time until ${fmtClock(s.night.end)}` : '';
+        setText(sinceEl, s.state?.state === 'ERROR' && s.state?.last_error ? `Problem: ${s.state.last_error}` : `${since != null ? `for ${fmtDuration(since)}` : ''}${night}`);
         const label = asleep ? 'Wake up' : 'Go to sleep';
         if (sleepBtn.dataset.label !== label) {
           sleepBtn.dataset.label = label;

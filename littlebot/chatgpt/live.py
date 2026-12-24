@@ -318,6 +318,9 @@ FINAL_TOOLS = frozenset({"show_on_screen"})  # a reply that wrote its answer and
 # Hand-offs that ask LittleBot to do something with the robot or the app, not to make a face or to look
 # ("start the peekaboo activity", "show me a video of a dog", "go to sleep"): LittleBot's tools answer them.
 CONTROL_WORDS = re.compile(r"\b(?:activit(?:y|ies)|games?|videos?|youtube|cartoons?|volume|louder|quieter|"
+                           r"brightness|(?:bright|dark|dim)\w*\b.{0,15}\bscreen|screen\b.{0,15}\b(?:bright|dark|dim)\w*|"
+                           r"night(?:[- ]?time)? mode|(?:turn|switch|set|start|stop)\b.{0,20}\bnight[- ]?time|"
+                           r"(?:quiet|silent) (?:time|mode|hours|from|until|till|at night)|"
                            r"(?:go(?:es|ing)?|went|put \w+) to (?:sleep|bed)|wake (?:up|\w+ up)|temperature|"
                            r"how hot|cpu|memory|wi-?fi|stop everything|debug(?:ging)?|(?:debug|your|the) logs?|"
                            r"(?:went|go(?:es|ne)?|going) wrong|(?:didn'?t|did not|doesn'?t|wasn'?t|isn'?t|won'?t) "

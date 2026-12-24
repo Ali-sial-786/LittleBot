@@ -1,7 +1,7 @@
-// Settings: password, sessions, dashboard access (LAN opt-in), weather & time, backups, system info, events, config, power.
+// Settings: password, sessions, dashboard access (LAN opt-in), weather & time, night time, backups, system info, events, config, power.
 
 import { get, post, put } from '../api.js';
-import { banner, button, clear, confirmDialog, fmtDuration, h, icon, pageHead, setText, titleCase, toast } from '../ui.js';
+import { banner, button, clear, confirmDialog, fmtClock, fmtDuration, h, icon, pageHead, rangeField, setText, switchRow, titleCase, toast } from '../ui.js';
 
 export default {
   mount(view, app) {
@@ -65,6 +65,48 @@ export default {
         wxBanner, h('div', { class: 'btn-row', style: { alignItems: 'center' } }, wxWhere, wxChange), wxForm, wxKv,
         h('div', { class: 'btn-row' }, button('Check the weather now', { kind: 'soft', iconName: 'cloud', onClick: checkWeather })), wxResult));
 
+    // Night time: quieter and darker between two times of the day (littlebot/core/night.py).
+    const percent = (v) => `${Math.round(v * 100)}%`;
+    const ntOn = switchRow({ title: 'Quieter and darker at night',
+      text: 'Between these times LittleBot talks and plays more quietly and its screen is darker. In the morning everything is as it was. It still listens and answers.',
+      onChange: (v) => saveNight({ enabled: v }, v ? 'Night time is on.' : 'Night time is off.') });
+    const ntStart = h('input', { type: 'time', id: 'night-start' });
+    const ntEnd = h('input', { type: 'time', id: 'night-end' });
+    for (const [input, name] of [[ntStart, 'start'], [ntEnd, 'end']]) {
+      input.addEventListener('change', () => { if (input.value) saveNight({ [name]: input.value }, 'Saved.'); });
+    }
+    const ntVolume = rangeField({ label: 'No louder than', min: 0.05, max: 1, step: 0.05, value: 0.25, format: percent, onChange: (v) => saveNight({ volume: v }) });
+    const ntBright = rangeField({ label: 'Screen no brighter than', min: 0.15, max: 1, step: 0.05, value: 0.3, format: percent, onChange: (v) => saveNight({ brightness: v }) });
+    const ntState = h('p', { class: 'muted', 'aria-live': 'polite', style: { margin: 0 } });
+    const ntMore = h('div', { class: 'stack', hidden: true },
+      h('div', { class: 'form-grid two' },
+        h('div', { class: 'field' }, h('label', { for: 'night-start', text: 'From' }), ntStart),
+        h('div', { class: 'field' }, h('label', { for: 'night-end', text: 'Until' }), ntEnd)),
+      h('div', { class: 'form-grid two' }, ntVolume.el, ntBright.el), ntState);
+    const nightCard = h('section', { class: 'card span-2', hidden: true }, h('div', { class: 'card-head' }, h('h2', {}, icon('moon'), 'Night time')),
+      h('div', { class: 'stack' }, ntOn.el, ntMore));
+
+    function renderNight(d) {
+      nightCard.hidden = false;
+      ntOn.input.checked = !!d.enabled;
+      ntMore.hidden = !d.enabled;
+      if (document.activeElement !== ntStart) ntStart.value = d.start;
+      if (document.activeElement !== ntEnd) ntEnd.value = d.end;
+      ntVolume.set(d.volume);
+      ntBright.set(d.brightness);
+      setText(ntState, d.active ? `It is night time now, until ${fmtClock(d.end)}. Turned up by hand, LittleBot stays that loud until morning.` : `It begins at ${fmtClock(d.start)}.`);
+    }
+
+    async function saveNight(changes, done) {
+      const r = await app.act(() => put('/system/night', changes), done);
+      if (r) renderNight(r);
+      return r !== null;
+    }
+
+    async function loadNight() {
+      try { renderNight(await get('/system/night')); } catch { /* not on this robot: no card */ }
+    }
+
     // Backups: LittleBot copies its settings every day; one can be made now and kept on another device.
     const bkState = h('p', { style: { margin: 0 }, text: 'Looking…' });
     const bkBanner = h('div');
@@ -90,6 +132,7 @@ export default {
               } })))),
         h('section', { class: 'card span-2' }, h('div', { class: 'card-head' }, h('h2', {}, icon('wifi'), 'Dashboard access')), accessBox),
         weatherCard,
+        nightCard,
         backupCard,
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('cpu'), 'System')), h('div', { class: 'stack' }, sysKv, services)),
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('power'), 'Restart or shut down')),
@@ -231,6 +274,7 @@ export default {
     loadSessions();
     loadSystem();
     loadWeather();
+    loadNight();
     loadBackups();
     return {};
   },

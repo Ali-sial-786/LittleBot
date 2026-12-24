@@ -124,6 +124,15 @@ TOOLS: tuple[_Tool, ...] = (
           _obj({"step": {**_PERCENT, "description": "percent, default 10"}})),
     _Tool("volume_down", "Make LittleBot quieter (default one step of 10 percent).",
           _obj({"step": {**_PERCENT, "description": "percent, default 10"}})),
+    _Tool("set_brightness", "How bright LittleBot's screen is, in percent ('make the screen darker').",
+          _obj({"percent": {**_PERCENT, "description": "15 to 100; about 20 more or less than now when they give no "
+                                                       "number (the answer says what it was)"}}, ("percent",))),
+    _Tool("night_time", "Night time: every day between two times LittleBot is quieter and its screen is darker. Switch it "
+          "on or off or change the times ('be quiet from eight until seven', 'night mode on'); without anything it "
+          "says how it is set.",
+          _obj({"on": {"type": "boolean"},
+                "start": {**_STR, "description": "24-hour time, e.g. 19:30"},
+                "end": {**_STR, "description": "24-hour time, e.g. 06:30"}})),
     _Tool("set_face", "Show a face or face animation on LittleBot's screen, e.g. happy, surprised, sleepy, wink, "
           "spin_eyes, peekaboo, hearts, confetti.", _obj({"face": _STR}, ("face",))),
     _Tool("go_to_sleep", "Put LittleBot to sleep (sleepy face, quiet) once you have said good night.", _obj()),
@@ -511,7 +520,8 @@ class RobotToolbox:
             (f"I can play the {approved} videos on my approved list." if approved else "No videos are set up yet."),
             (f"Games: {', '.join(n for n in game_names if n)[:300]}." if game_names else
              "Games are not available yet." if games is None else "No games are installed yet."),
-            "I can change my volume, go to sleep and wake up, stop everything, and tell you how I am "
+            "I can change my volume and the brightness of my screen, be quieter and darker at night, go to sleep and "
+            "wake up, stop everything, and tell you how I am "
             "(temperature, memory, Wi-Fi, what's connected).",
             "I can tell you the weather here or anywhere, today or in the next days, and the time and date"
             + (", and find out things that change, like news, sports scores or opening hours." if self.web_search
@@ -687,6 +697,41 @@ class RobotToolbox:
         await perform(self.ctx, action)
         self.done.append(f"showing {shown}")
         return _ok(f"LittleBot is showing {shown} on its face now")
+
+    async def _set_brightness(self, args: dict[str, Any]) -> str:
+        settings = self.ctx.settings
+        try:
+            percent = float(args.get("percent"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return _err("give the brightness as a percent from 15 to 100")
+        if not 0 <= percent <= 100:
+            return _err("give the brightness as a percent from 15 to 100")
+        was = float(settings.get("display.brightness"))
+        now = float(settings.set("display.brightness", max(0.15, percent / 100), source=SOURCE))
+        self.done.append("brightness changed")
+        return _ok(f"the screen's brightness is now {round(now * 100)}% (it was {round(was * 100)}%)")
+
+    async def _night_time(self, args: dict[str, Any]) -> str:
+        night = getattr(self.ctx, "night", None)
+        if night is None:
+            return _err("night time isn't available right now")
+        changes = {name: args[name] for name in ("start", "end") if args.get(name)}
+        if isinstance(args.get("on"), bool):
+            changes["enabled"] = args["on"]
+        elif changes:
+            changes["enabled"] = True  # they said when: then they want it
+        if changes:
+            try:
+                night.change(source=SOURCE, **changes)
+            except ValueError as e:
+                return _err(str(e))
+            self.done.append("night time changed")
+        st = night.status()
+        if not st["enabled"]:
+            return _ok("night time is switched off")
+        return _ok(f"night time is every day from {st['start']} until {st['end']}: the volume is then at most "
+                   f"{round(st['volume'] * 100)}% and the screen's brightness at most {round(st['brightness'] * 100)}%"
+                   + (". It is night time now" if st["active"] else ""))
 
     async def _go_to_sleep(self, args: dict[str, Any]) -> str:
         from littlebot.core.state import RobotState  # noqa: PLC0415

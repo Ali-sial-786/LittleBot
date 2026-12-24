@@ -41,5 +41,10 @@ def test_what_went_wrong_hand_offs_go_to_the_tools() -> None:
     for text in ("check the debug log: the video didn't play", "what went wrong with the camera?",
                  "why didn't the game work", "look at your logs", "the music isn't working"):
         assert CONTROL_WORDS.search(text), text
+    for text in ("make the screen darker", "dim your screen a bit", "what's the brightness?", "switch night mode on",
+                 "turn on night time", "be quiet from eight until seven", "please be quiet at night"):
+        assert CONTROL_WORDS.search(text), text
+    for text in ("which one is darker?", "why is it dark at night time?", "is the red one brighter?", "good night"):
+        assert not CONTROL_WORDS.search(text), text
     for text in ("what's a log cabin", "tell me a story"):
         assert not CONTROL_WORDS.search(text), text

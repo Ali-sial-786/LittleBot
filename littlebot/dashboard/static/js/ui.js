@@ -489,6 +489,13 @@ export function fmtDuration(sec) {
   return `${Math.floor(hrs / 24)} days`;
 }
 
+/** "19:30" the way this phone or computer writes times ("7:30 PM"). */
+export function fmtClock(hhmm) {
+  const [hours, minutes] = String(hhmm || '').split(':').map(Number);
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return String(hhmm || '');
+  return new Date(2000, 0, 1, hours, minutes).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
 // A video paused for a chat ("Hey LittleBot" while it played; media status `held`), in words.
 export function heldText(held) {
   if (!held) return '';
