@@ -33,15 +33,20 @@ A robot built from parts starts with [HARDWARE_ARRIVAL_CHECKLIST.md](HARDWARE_AR
 * `scripts/benchmark_face.py` once on the robot's own screen.
 * The text model's speed: `scripts/compare_text_models.py` (`docs/CLAUDE.md` section 6).
 * The power bank under load (`docs/POWER.md`).
+* Touchscreen (7" capacitive, USB): should work with no driver; check taps land right and the edge swipes.
+* The 7" screen's current draw on the Pi's USB (estimated 0.4-0.7 A): with a 3 A-only supply it is over
+  the 600 mA USB limit (`docs/POWER.md` section 2).
+* Enclosure: the 3D-printed head in `hardware/` holds the 3.5" screen on the Pi; the 7" screen needs a new
+  head (or a separate stand for now).
 
 ## P2 – servos (only after P0/P1 and the safety doc)
 
-1. Read `docs/MOTION_SAFETY.md`; build the separate servo supply with a common ground.
-2. `scripts/calibrate_servos.py --simulate`, then on hardware with horns removed.
-3. Set `motion.physical_enabled: true` (backend still `mock`), calibrate, then `backend: pca9685`.
+1. Read `docs/MOTION_SAFETY.md`; wire the servos to the RP2040 base and its 5 V.
+2. `scripts/base_test.py center` with the horns off; find each joint's range.
+3. Set `motion.servo_output: rp2040` (with `motion.physical_enabled: true`) in `config/local.yaml`.
 4. A parent arms motion from the dashboard each session.
-5. `python -m littlebot.motion off` switches every PCA9685 output off directly (used by
-   `scripts/safe_shutdown.sh --force`); verify it on the real chip during calibration.
+5. `python -m littlebot.motion off` sends STOP + OFF to the base directly (used by
+   `scripts/safe_shutdown.sh --force`); verify it on the robot.
 
 ## P3 – software improvements
 

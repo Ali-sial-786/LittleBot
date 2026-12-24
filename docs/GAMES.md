@@ -12,7 +12,7 @@ rounded, candy-coloured style; LittleBot's own eyes host every game.
 | Memory Lights | `memory` | 3 years+ | Simon-style: four pads (circle, heart, star, diamond) light up with tones; copy the pattern, one step longer each round. A mistake shows the right pad and starts again; best round is kept. |
 | Tic-Tac-Toe | `tictactoe` | 4 years+ | You are X. LittleBot always takes a win in front of it, otherwise plays perfectly only some of the time: it gets cleverer when you win and gentler when you lose. Who starts alternates. |
 | Reaction Race | `reaction` | 4 years+ | LittleBot's round face goes red ("Wait..."), then green - tap! Shows milliseconds; five tries per round with best and average. Tapping early says "Too soon!" and doesn't count. |
-| Rock Paper Scissors | `rps` | 4 years+ | With the camera on: tap Go (or say "go"), show rock, paper or scissors to the camera on "Shoot!" and LittleBot reads your hand on the robot (nothing is sent or kept; it asks you to tap what you showed when it can't tell). Without the camera or the hand models: tap a choice. LittleBot's own pick is random, made at the reveal. |
+| Rock Paper Scissors | `rps` | 4 years+ | With the camera on: tap Go (or say "go"), show rock, paper or scissors to the camera on "Shoot!" and LittleBot reads your hand on the robot (nothing is sent or kept). When it can't tell, it says why ("I couldn't see your hand") and asks what you showed; a move said as you show it counts too. Without the camera or the hand models: tap or say a choice. First to 3 wins the match ("Match point!", a celebration, then "go" for a rematch). LittleBot locks its pick in as the countdown starts, before it sees yours: at random, or in **tricky mode** ("tricky mode" / "easy mode") it learns your habits (what you play after a win or a loss, what you play most) and tries to beat them. In a voice chat it says each result itself ("I saw rock. Paper wraps rock: I win! 2 to 1 to me."). |
 
 The little-ones games need no reading and reward every tap (nothing is ever "wrong"). They also
 play by themselves, so a baby who only watches still sees bubbles pop and animals peek. They are
@@ -28,13 +28,26 @@ pop bubbles side by side. Sounds are LittleBot's gentle built-in effects at the 
 * **Dashboard** -> **Games** (in the side bar; on a phone under *More*): Play / Stop / Restart,
   the time left, and the game length (game default, 2, 3, 5 or 10 minutes; remembered in that
   browser). The big STOP button stops a game too.
+* **Talking games from a button**: the nine voice games (trivia, categories, two truths and a lie, higher or
+  lower, closest wins, hangman, twenty questions, riddles, would you rather) are listed next to the on-screen
+  games on the dashboard's Games page ("Talking games"), in the games card and in the settings panel's Games
+  tab. Play (`POST /api/games/voice/{id}/start`, `littlebot/games/voice/launch.py`) starts the game, LittleBot
+  says the first words and a voice chat opens so players answer without the wake word. Party games start in
+  their lobby ("who's playing?").
 * **Voice**: the AI tools call `ctx.games.list()`, `await ctx.games.start(id)` and `ctx.games.stop()`.
 * **Rock Paper Scissors with your hand**: needs the camera switched on (Privacy) and the hand models
   (`scripts/download_models.py hands`; the installer gets them). A few frames just after "Shoot!" are
   read on the robot (`littlebot/games/hand_sign.py`, ~30 ms each here), and the sign counts once two
   frames in a row agree. On TensorFlow's rock-paper-scissors test pictures (372 rendered hands) all were
   read right; made smaller, turned 25 degrees, mirrored or darker, 96-100% right, the rest "not sure",
-  none wrong. Not yet tried with the real camera and real hands.
+  none wrong. On the robot with real hands (23-24 October 2026, 21 rounds) it read a sign in 20; the
+  camera has been unplugged since, so the game is played by tap and voice until it is back.
+* **In the fast voice** (`littlebot/assistant`): while a game is on, words that are only a move or "go"
+  ("Rock!", "I'll go with paper", "one more time", "tricky mode") go straight to the game, never to the
+  brain (which would make up its own pick); anything else ("play some jazz") is answered as usual. The
+  game's ready words (`game.news`'s `say`) are said as they are, and the brain is told how the game is
+  played and the score. The voice chat shares the face and speaker with the game, both ways: starting a
+  game in a chat, or saying "Hey LittleBot" during a game, keeps the game on the screen.
 
 Each game ends by itself (babies' games after 3 minutes, the others after 5 unless a length is
 chosen; always between 30 s and 15 min): a short finale (confetti, LittleBot's happy eyes, a
@@ -42,17 +55,17 @@ summary like "12 bubbles popped") and then the face comes back with a happy expr
 
 ## Touch (UNVERIFIED on the robot)
 
-The MPI3508's resistive touch (ADS7846/XPT2046 on SPI) is optional and not yet set up or tested
-on the Pi 5 - see [DISPLAY_SETUP.md](DISPLAY_SETUP.md) section 5. When the kernel driver works
-and the compositor maps it to HDMI-A-1, SDL delivers each touch to the window as a finger event
-**and** a synthesised left mouse click; the display loop handles `MOUSEBUTTONDOWN`, so taps
-reach the games (and the existing face tap reaction) with no extra code. Things to check on the
-hardware:
+The 7" screen's capacitive touch is a USB multi-touch device: no driver, no overlay, not yet tested
+on the robot - see [DISPLAY_SETUP.md](DISPLAY_SETUP.md) section 3. The compositor maps it to the
+screen, and SDL delivers each touch to the window as a finger event **and** a synthesised left mouse
+click (the first finger only); the display loop handles `MOUSEBUTTONDOWN`, so taps reach the games
+(and the face's tap reaction) with no extra code. Things to check on the hardware:
 
 1. `sudo evtest` shows the touchscreen and sensible coordinates.
 2. Start Bubble Pop from the dashboard and tap a bubble: it should pop where you touched. If taps
-   land in the wrong place, calibrate (DISPLAY_SETUP.md 5.3/5.4) - targets are big (bubbles
-   have ~18 px of slack) but not that forgiving. `scripts/calibrate_touch.py` does it for you.
+   land in the wrong place, calibrate (DISPLAY_SETUP.md section 3) - targets are big (a bubble is
+   about 1-1.5 cm across on the 7" glass, with some slack) but not that forgiving.
+   `scripts/calibrate_touch.py` does it for you.
 3. If touches do nothing at all while `evtest` works, SDL may not be synthesising mouse events
    (`SDL_HINT_TOUCH_MOUSE_EVENTS=0`); handling `FINGERDOWN` in `face/display.py` would then be needed.
 
@@ -107,9 +120,8 @@ speaker when a game starts - e.g. a voice tool starts a game in the middle of Li
 the game takes only the screen and *shares* the rest, so the reply is not cut off, and leaves the
 robot state to the conversation. Likewise live voice (PARENT priority) starting during a game takes
 the face / speaker while the game stays on screen. When the conversation ends, the game takes them
-back. A local push-to-talk turn (`conversation`, CONVERSATION priority) is refused while a game
-holds the face - voice features that want LittleBot's face back should call `ctx.games.stop()`
-first.
+back. Voice features that want LittleBot's face back while a game holds it should call
+`ctx.games.stop()` first.
 
 ### Display hook
 
@@ -117,9 +129,11 @@ first.
 face_rect, dt)` draws the game *instead of* the face (overlays such as the setup code, debug and
 help still draw on top), left clicks / taps go to `games.handle_tap(nx, ny)` (never falling through
 to the face's giggle or the simulator's pretend camera face), keys go to `games.handle_key(name)`
-first, and the frame rate is held at `display.fps`. Games draw on a 720x480 canvas - exactly the
-robot's screen mode, so no scaling there; any other face rect (desktop window) gets a smooth-scaled
-copy. A game that throws is logged; after 30 bad frames it is stopped and the face returns.
+first, and the frame rate is held at `display.fps`. Games draw on a 1024x600 canvas - exactly the
+robot's 7" screen, so no scaling there; any other face rect (desktop window) gets a smooth-scaled
+copy. Sizes grow with the canvas (`k = h / 480`, 1.25 on the 7" screen) and positions come from its
+width and height; the board games use the extra width for side panels (scores, best times, the
+pattern's progress). A game that throws is logged; after 30 bad frames it is stopped and the face returns.
 
 Without a window (headless runs, tests) a small watchdog task keeps the game's clock running, so
 time limits and finales still happen.
@@ -137,13 +151,16 @@ always instant. Sounds that matter even when a little late (the giggle after "Mo
 
 `host.child_gaze()` returns where LittleBot should look to look at the child (from
 `vision.faces`, fresh for 2 s) - used by Follow the Star. Recognised speech (`audio.utterance`
-events) is passed to the running game's `hear(text)`: Rock Paper Scissors picks "rock", "paper"
-or "scissors" from it. Games never start listening themselves.
+events, and the fast voice's turns) is passed to the running game's `hear(text)`: Rock Paper Scissors
+takes "rock", "paper" or "scissors" when that is all the words say. `host.tell(note, say=...)` gives a
+voice chat what to say: the note for GPT-Live, which words it itself, and the ready words for the fast
+voice. Games never start listening themselves.
 
 ## Adding a game
 
 1. Subclass `littlebot.games.base.Game`; override `step(dt)` (logic), `render(surface)` (draw the
-   whole 720x480 canvas), `on_tap(x, y)` (canvas pixels) and optionally `on_key`, `hear`,
+   whole 1024x600 canvas; size things from `self.w` / `self.h`), `on_tap(x, y)` (canvas pixels;
+   tap targets at least ~90 px, ~110 px for babies) and optionally `on_key`, `hear`,
    `summary`, `finale_text`, `status_extra`. Keep update and draw separate; ask the host for
    sounds (`self.host.sound("pop")`).
 2. Add a `GameInfo` to `catalog.GAMES`.
@@ -157,3 +174,112 @@ come out thinner than their round caps; use `art.capsule`.
 
 Cost on a desktop CPU: 0.6-2.5 ms per frame (update + draw); expect roughly 3-4x on the Pi 5,
 well inside the 33 ms of a 30 fps frame. Colour Burst spends a few ms generating each new splash.
+
+# Voice games (for grown-ups and the family)
+
+Played by talking, with a card on the screen (`littlebot/games/voice`):
+
+* **Trivia**, alone or as **Trivia Night** with named players;
+* four party games for a room of people: **Categories**, **Two Truths and a Lie**, **Higher or Lower** and
+  **Closest Wins**;
+* **Hangman**, **Twenty Questions**, **Riddles** and **Would You Rather**.
+
+"Hint", "skip" / "I give up", "repeat", "what's my score" and "stop the game" work in every game. "Play again" (or
+"yes" to "Want another round?") starts another, with the same players and settings. "What's my high score in
+trivia?" reads the scores. The toddler touch games above are separate and unchanged.
+
+| Game | id | How it plays |
+|---|---|---|
+| Trivia | `trivia` | Alone: `voice_games.trivia_questions` (10) questions, A to D. With players: everyone takes turns for `voice_games.party_rounds` (3) rounds. Instant right/wrong with the answer and a one-line fun fact. 10 points a right answer, +5 from the third in a row, half after a fifty-fifty hint. A missed question can be **stolen** by the next player for 5 points. 22 topics (below) or any topic when the text model writes the questions; easy / medium / hard, for the game or per player. |
+| Categories | `categories` | "A fruit beginning with P!" Name something that fits: 10 points for one on LittleBot's list, 5 for a word it doesn't know that starts with the letter ("I'll allow it!"). Two tries; a wrong letter, a word from another category ("potato is a vegetable, not a fruit") or one already said is caught. Easy, medium or hard letters. |
+| Two Truths and a Lie | `two_truths` | Three statements, two true: say "one", "B" or "the second one" (or tap). 10 points for spotting the lie; a hint crosses out one truth (half points). |
+| Higher or Lower | `higher_lower` | A chain from one deck (planets' sizes, years, heights, speeds...): "Earth is 12,700 km across. Saturn: bigger or smaller?" Say higher / lower (or the deck's words: "older", "taller") or tap. 10 points a right call. |
+| Closest Wins | `closest_wins` | "How many keys are on a piano?" With players everyone guesses in turn, then the reveal: the closest gets 10, spot on 20, ties share. Alone: 20 for spot on, 10 within 5%, 5 within 20%. Numbers are read forgivingly ("1.5 million", "nineteen sixty nine", "5k"). |
+| Hangman | `hangman` | Five words a round, six lives each; the card shows the blanks, the letters tried and the hearts. "E", "is there an S", "T as in Tom", or the whole word. |
+| Twenty Questions | `twenty_questions` | LittleBot thinks of an animal, food, thing, vehicle or something in nature; you ask yes/no questions (the AI answers them honestly, it knows the secret), guesses are judged on the robot. Fewer questions, higher score. |
+| Riddles | `riddles` | Five riddles; any short answer is a guess; a hint comes by itself after two misses, the answer after three. |
+| Would You Rather | `would_you_rather` | Five pairs; LittleBot reacts with its own pick and the household tally ("most people here pick flying, 3 to 1"). Tap a side or say it. No score. |
+
+## Party play: players, rounds, topics
+
+Trivia and the four party games take named players. A **round** is everyone having one turn. The host calls the
+next player by name, reads the scores at the end of each round ("End of round 1! Sara 20, Ali 10. Final round!")
+and crowns the winner ("And the winner is... Sara, with 40 points!", or a tie). With one player or none the game
+plays as before. The setup is read on the robot (`littlebot/games/voice/party.py`, no model wait). Three ways in:
+
+1. **With the start**:
+   * "let's play trivia with Ali, Sara and Dad";
+   * "Ali and Sara want to play two truths and a lie";
+   * "let's play trivia with Ali and Sara, give Sara movies, Ali gets easy questions, 2 rounds";
+   * "can we play trivia with Ali, Sara and Dad, categories are science and history";
+   * "let's play 3 rounds of trivia", "let's play trivia, hard".
+2. **In a lobby** first: "trivia night" (also "quiz night", "family trivia"), or "let's play categories with the
+   family / with friends". LittleBot asks who's playing; then say any of:
+   * players: "Ali, Sara and Mom", "add Grandpa", "me and my dad", "Dad's out";
+   * length: "three rounds", "ten questions", "a short game";
+   * difficulty: "hard", "make it easier";
+   * topics for everyone: "categories are science and history", "let's do movies, music and sports";
+   * per player: "give Sara movies and Dad sports", "Sara gets easy movies", "hard questions for Ali",
+     "Sara wants dinosaurs";
+   * then "start" (or "let's go", "that's everyone"). "Just start" with nobody named plays alone.
+3. **During the game**: "give Sara history", "Mom wants to play", "remove Ali", "make it harder".
+
+**Trivia topics** (22): general, history, geography, science, space, nature, movies, TV, music, sports, food,
+literature, art, tech, pop culture, nostalgia (80s, 90s & 2000s), mythology, words, brands, cars, holidays,
+Canada. Many other names map onto them ("films", "planets", "animals", "the 90s", "books"). Any other topic
+("dinosaurs", "Taylor Swift") is written by the text model. Offline it falls back to the nearest category or a
+mix and says so ("I don't have dinosaur questions handy, so let's do a mix!").
+
+**The host.** In a game LittleBot sounds like a game show host: the tool results and the fast-path replies carry
+the host's lines, and the AI's prompt note tells it to stay warm, quick and a little theatrical, call players by
+name, cheer right answers and keep it to a line or two. Its usual persona isn't changed.
+
+### Phrases to try
+
+* "Let's play trivia" (alone, ten questions) / "quiz me on space" / "play hard history trivia"
+* "Trivia night" → "Ali, Sara and Dad" → "give Sara movies, Dad gets easy questions" → "two rounds" → "start"
+* "Let's play trivia with Mom and Dad, categories are music and food, 3 rounds, hard"
+* "Let's play categories with Ali and Sara" → "parrot" → "hint" → "skip"
+* "Me and Dad want to play two truths and a lie" → "the second one"
+* "Let's play higher or lower" → "higher" / "smaller"
+* "Let's play closest wins with Ali and Sara" → "about 300" → "1.5 million"
+* "What's the score", "play again", "stop the game"
+
+**Fast.** The new voice pipeline gives the person's words to the running game first
+(`VoiceGames.handle_utterance`): "B", "Paris" or "is there an E" are judged on the robot and the reply is spoken
+straight away, with no model call. Only words that aren't a move ("this one's hard!") go to the AI, which sees the
+game in its context. GPT-Live plays through the tools instead (`start_voice_game`, `game_answer`, `game_hint`,
+`game_skip`, `stop_voice_game`, `game_scores`), whose results carry the exact words to say. `start_voice_game`
+also takes `players`, `rounds`, `topics`, `player_settings` (a name with topics and a difficulty) and `setup`
+(the lobby first). Answers are matched forgivingly (`answers.py`): "bee", "option b", "the second one", "two",
+"jupitor", "da vinci", "nineteen sixty nine".
+
+**Questions.** With `voice_games.use_model_questions` on, Claude set up and the cloud allowed, Trivia asks the text
+model for questions in one structured call per topic and level (6 s at most; a built-in topic starts with a bank
+question and switches to the model's as they arrive). Otherwise, and whenever the model fails, the offline banks
+are used: `assets/games/trivia.json` (212 questions, at least 8 per category), `categories.json`,
+`two_truths.json`, `higher_lower.json` and `closest.json`. Recently asked items are remembered so a new round
+doesn't repeat them. All content is clean, family-friendly.
+
+**Scores** live in the robot's database (`voice_game_scores`: game, score, out_of, best_streak, detail,
+played_at; `voice_game_seen`; `voice_game_votes`). A party game records the top score with the players' scores and
+the winner ("Your best trivia: 40 points, by Sara"). Nothing said is stored.
+
+**Settings** (`voice_games:` in config): `enabled`, `trivia_questions`, `use_model_questions`, `hangman_words`,
+`riddles_per_round`, `would_you_rather_per_round`, `party_rounds` (3), `trivia_steals` (true), `sounds`.
+
+**Cards** (internal, never offered to the AI), in a night-time game-show look (navy, cyan, white):
+
+* `quiz`: the question and four tappable tiles, green / red on an answer. With players it adds a scores strip
+  and "Sara's turn" / "Ali steals!" in the title.
+* `party`: the lobby (players, with their own topic and level, and the settings), the party games' play view (a
+  big letter or the options to tap), and the final ranking.
+* `word_game`: blanks, letters tried, hearts.
+* `game_board`: riddles, would you rather, twenty questions.
+
+They follow the live game; a tap answers and the reply is spoken through `assistant.announce`.
+
+Adding a voice game: subclass `littlebot.games.voice.base.VoiceGame` (`_begin`, `move`, `hint`, `skip`,
+`describe`, `card_spec`), or `littlebot.games.voice.party.PartyGame` for named players (`_begin_play`, and
+`player_for` / `round_banner` / `final_words` for the host). Add it to `GAMES` (and `PARTY_GAMES`) in
+`littlebot/games/voice/skill.py`, and test it with `tests/games/voice_game_helpers.py`.

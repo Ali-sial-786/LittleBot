@@ -102,6 +102,18 @@ async def test_odd_people_are_refused(authed, engine, body):
     assert (await authed.get("/api/people")).json()["people"] == []
 
 
+async def test_a_child_who_talks_can_be_ticked_and_unticked(authed, engine):
+    d = (await authed.post("/api/people", json={"name": "Sam", "role": "Ali's nephew", "child": True})).json()
+    sam = d["person"]
+    assert sam["child"] is True and d["people"][0]["child"] is True
+    ali = (await authed.post("/api/people", json={"name": "Ali", "role": "dad"})).json()["person"]
+    assert ali["child"] is False
+    d = (await authed.put(f"/api/people/{sam['id']}", json={"role": "nephew"})).json()
+    assert d["person"]["child"] is True and d["person"]["role"] == "nephew"  # (only what was sent changes)
+    d = (await authed.put(f"/api/people/{sam['id']}", json={"child": False})).json()
+    assert d["person"]["child"] is False
+
+
 async def test_the_same_person_twice_is_refused(authed, engine):
     await authed.post("/api/people", json={"name": "Ali", "role": "dad"})
     r = await authed.post("/api/people", json={"name": "ali", "role": "Dad"})

@@ -350,8 +350,7 @@ async def test_api_keys_never_returned(authed, app, dctx, fakes):
             texts.append(r.text)
     for path in ("/api/session", "/api/health"):
         texts.append((await authed.get(path)).text)
-    texts.append((await authed.put("/api/ai/settings", json={"provider": "anthropic"})).text)
-    texts.append((await authed.post("/api/ai/test", json={"provider": "mock"})).text)
+    texts.append((await authed.put("/api/ai/settings", json={"share_child_name": True})).text)
     blob = "\n".join(texts)
     assert FAKE_ANTHROPIC_KEY not in blob and FAKE_OPENAI_KEY not in blob
     assert "TESTSECRET" not in blob

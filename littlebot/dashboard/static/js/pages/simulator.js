@@ -1,24 +1,19 @@
-// Simulator: pretend the child spoke, place a pretend face in the camera view, answer prompts.
+// Simulator: pretend the child spoke (to an activity, through the microphone), place a pretend face in the camera
+// view, answer prompts. The AI voice is tried with the wake word or the Assistant page's typed chat.
 
 import { post } from '../api.js';
 import { button, clear, h, icon, pageHead, setText, titleCase } from '../ui.js';
-
-const PTT_ERRORS = { nothing_heard: "LittleBot didn't hear anything. Try again and speak close to it.", microphone_disabled: 'The microphone is turned off in Privacy.', no_audio: 'No speaker or microphone is available.' };
 
 const PHRASES = ['hello', 'ball', 'more', 'dog', 'again', 'what is that?', 'bye-bye'];
 
 export default {
   mount(view, app) {
-    const chat = h('div', { class: 'chat', 'aria-live': 'polite' }, h('p', { class: 'empty', text: 'Type something a child might say and see how LittleBot answers.' }));
+    const chat = h('div', { class: 'chat', 'aria-live': 'polite' }, h('p', { class: 'empty', text: 'Type something a child might say: an activity that is listening hears it through the microphone.' }));
     const speech = h('input', { type: 'text', id: 'sim-text', maxlength: 200, autocomplete: 'off', placeholder: 'e.g. doggy!', enterkeyhint: 'send' });
-    const route = h('select', { id: 'sim-route', 'aria-label': 'Where the speech goes' },
-      h('option', { value: 'auto', text: 'Automatic' }),
-      h('option', { value: 'brain', text: 'Conversation' }),
-      h('option', { value: 'microphone', text: 'Microphone (for activities)' }));
     const form = h('form', { class: 'stack-sm' },
       h('label', { for: 'sim-text', class: 'field' }, 'Pretend your child says…'),
       h('div', { class: 'row nowrap' }, h('div', { class: 'grow' }, speech), h('button', { type: 'submit', class: 'btn primary icon', 'aria-label': 'Send' }, icon('send'))),
-      h('div', { class: 'row' }, h('span', { class: 'muted', text: 'Send to' }), h('div', { class: 'grow' }, route)));
+      h('p', { class: 'muted small' }, 'To talk to the AI voice, say “Hey LittleBot” or type on the ', h('a', { href: '#/assistant', text: 'Assistant page' }), '.'));
     const quick = h('div', { class: 'chips' }, PHRASES.map((p) => h('button', { type: 'button', class: 'chip', text: p, onclick: () => say(p) })));
     let first = true;
 
@@ -34,23 +29,11 @@ export default {
       if (!text) { speech.focus(); return; }
       bubble('Child', text, 'child');
       speech.value = '';
-      const r = await app.act(() => post('/sim/speech', { text, route: route.value }, { timeout: 40000 }));
+      const r = await app.act(() => post('/sim/speech', { text }, { timeout: 40000 }));
       if (!r) return;
-      if (r.route === 'microphone') bubble('LittleBot', '(heard through the microphone)', 'bot');
-      else bubble(`LittleBot${r.provider ? ` · ${r.provider}` : ''}`, r.reply || (r.error ? `(${r.error})` : '(no reply)'), 'bot');
+      bubble('LittleBot', '(heard through the microphone)', 'bot');
     }
     form.addEventListener('submit', (e) => { e.preventDefault(); say(speech.value); });
-    const ptt = button('Push to talk (real microphone)', {
-      kind: 'soft', iconName: 'mic',
-      onClick: async () => {
-        bubble('LittleBot', '(listening…)', 'bot');
-        const r = await app.act(() => post('/ai/push-to-talk', {}, { timeout: 60000 }));
-        if (!r) return;
-        if (r.error) { bubble('LittleBot', `(${r.detail || PTT_ERRORS[r.error] || r.error})`, 'bot'); return; }
-        if (r.heard) bubble('Child', r.heard, 'child');
-        bubble(`LittleBot${r.provider ? ` · ${r.provider}` : ''}`, r.reply || '(no reply)', 'bot');
-      },
-    });
 
     // camera view
     const mark = h('div', { class: 'face-mark', hidden: true });
@@ -88,7 +71,7 @@ export default {
     view.append(
       pageHead('Simulator', 'Try LittleBot without a child or devices: pretend speech, faces and caregiver answers.'),
       h('div', { class: 'grid two' },
-        h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('mic'), 'Speech')), h('div', { class: 'stack' }, chat, form, quick, h('div', {}, ptt))),
+        h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('mic'), 'Speech')), h('div', { class: 'stack' }, chat, form, quick)),
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('camera'), 'Camera')),
           h('div', { class: 'stack' }, cam,
             h('div', { class: 'btn-row' },

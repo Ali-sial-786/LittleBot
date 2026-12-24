@@ -105,7 +105,7 @@ def test_missing_subsystems_do_not_crash_status():
     bot = LittleBot(ctx)
     bot.build_subsystems(only={"face"})
     st = bot.status()
-    for name in ("audio", "vision", "motion", "media", "brain", "activities"):
+    for name in ("audio", "vision", "motion", "media", "activities"):
         assert st[name] == {"status": "unavailable"}
     bot.runtime.start()
     bot.runtime.run(bot.stop_all("test"))

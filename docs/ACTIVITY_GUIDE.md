@@ -94,13 +94,13 @@ activity lines in the same warm voice as in a voice chat ("bubbie"):
 
 * **What gets recorded:** every fixed line the activities say (with your child's nickname
   and favourites from the profile filled in, and one line per animal, colour or shape of the
-  lists they use), the screen games' animal noises, and the scripted chat replies and
+  lists they use), the screen games' animal noises, and the AI voice's fixed lines and
   greetings. About 1,000 lines in all, roughly **1½ hours** the first time; the activities
   for your child's age come first (about 350 lines, half an hour for a baby). Stop any time
   and press the button again later to carry on.
 * **Your child's name** is only sent to ChatGPT with your OK: tick *Also record the lines
   with …'s name* on the card (it is ticked already if you share the name with the AI on the
-  AI page). Without it, the handful of lines with the name keep the robot voice.
+  Assistant page). Without it, the handful of lines with the name keep the robot voice.
 * **Still robotic?** Lines that can't be known in advance keep the robot voice: what your
   child just said ("You said *ball*!"), two or three animals picked at once, and anything the
   AI makes up. A line the voice didn't say right (LittleBot checks what it said) is listed on

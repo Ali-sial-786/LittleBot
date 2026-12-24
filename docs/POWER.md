@@ -68,20 +68,24 @@ and prefer a supply that negotiates 5 A properly.
 
 | Consumer | Path | Typical | Peak | Measured |
 |---|---|---|---|---|
-| Pi 5 (2 GB) idle, desktop | USB-C in | 0.5-0.6 A | - | TO MEASURE |
+| Pi 5 (4 GB) idle, desktop | USB-C in | 0.5-0.6 A | - | TO MEASURE |
 | Pi 5 busy (face + vision + Chromium) | USB-C in | 1.0-1.5 A | ~2 A | TO MEASURE |
 | Active cooler fan | Pi (shares the USB current limit) | 0.05 A | 0.1 A | TO MEASURE |
-| MPI3508 screen (backlight) | GPIO 5 V pins | 0.15-0.3 A | - | TO MEASURE |
+| GeeekPi 7" screen (backlight, touch; its speakers if used) | its USB port on the Pi (**shares the USB limit**) | 0.4-0.7 A | ~1 A with its speakers loud | TO MEASURE |
 | U20CAM-1080P camera (USB 2.0 UVC) | USB | 0.15-0.25 A | 0.3 A | TO MEASURE |
 | Mini USB microphone | USB | 0.02-0.1 A | - | TO MEASURE |
 | Mini USB speaker | USB | 0.1-0.3 A | 0.5 A at high volume | TO MEASURE |
-| **USB total** (camera + mic + speaker) | | **~0.3-0.65 A** | **~0.9 A** | TO MEASURE |
+| **USB total** (screen + camera + mic + speaker) | | **~0.7-1.35 A** | **~1.9 A** | TO MEASURE |
 | Servos (3x MG90S) | **separate supply** - never the Pi | 0.1-0.3 A moving each | ~0.7-0.8 A stall each | TO MEASURE |
 
-The USB total sits **right at the 600 mA limit** a 3 A supply allows - which is why a
-3 A-only power bank may work at low volume and then drop the speaker or camera when the
-speaker gets loud. Plug the camera into a **blue USB 3 port** (lower latency, and keep it
-away from the speaker's cable); a powered USB hub is the fallback if the budget does not fit.
+With the 7" screen on a USB port the USB total is **well over the 600 mA limit** a 3 A supply allows
+(the old 3.5" screen took its 0.2 A from the GPIO 5 V pins instead). So the robot needs a supply that
+negotiates **5 A** (the official 27 W PSU, or a UPS HAT / bank that really gives 5 A, section 1), or the
+screen powered from its own 5 V supply when it has a separate power socket. On a 3 A-only supply expect
+the screen to flicker or the camera / speaker to drop out. The screen's estimate is from similar 7"
+1024x600 panels (the backlight is most of it): measure it with a USB power meter at the brightness you use.
+Plug the camera into a **blue USB 3 port** (lower latency, and keep it away from the speaker's cable); a
+powered USB hub is the fallback if the budget does not fit.
 
 ## 3. Bring-up on the official PSU
 
@@ -133,29 +137,18 @@ If the bank fails: use the official PSU, a bank that explicitly supports **5 V /
 USB-PD for the Pi 5**, or a powered USB hub for the peripherals. Do not "fix" a failing
 bank with `usb_max_current_enable=1`.
 
-## 5. Servo power (later - read [MOTION_SAFETY.md](MOTION_SAFETY.md) first)
+## 5. Servo power (read [MOTION_SAFETY.md](MOTION_SAFETY.md) first)
 
 MG90S servos pull large current spikes (up to ~0.7-0.8 A each when stalled, *estimate*).
 Powered from the Pi they cause brown-outs, resets and SD corruption.
 
-- **Separate regulated 5-6 V supply** for the servos, rated >= 3 A for three MG90S
-  (e.g. a 5 V 3-4 A adapter, or a UBEC from a battery). Connect it to the PCA9685's
-  **V+ screw terminal**, never to the Pi's 5 V pins.
-- **PCA9685 logic**: VCC from the Pi's **3.3 V** (pin 1), SDA pin 3, SCL pin 5. With the
-  screen plugged onto the header these pins are under it: use a stacking header, a GPIO
-  splitter or wires soldered under the Pi (see [MOTION_SAFETY.md](MOTION_SAFETY.md) section 2).
-- **Common ground**: connect the servo supply's GND, the PCA9685 GND and a Pi GND pin
-  together - without it the PWM signal has no reference.
-- Add a 470-1000 uF electrolytic capacitor across V+/GND on the PCA9685 (most boards
-  have a footprint for it) to absorb spikes.
-- Put an **easy-to-reach switch** (and ideally a fuse) in the servo supply: it is the
-  real emergency stop. The PCA9685 keeps sending its last PWM pulses even if the Pi
-  crashes, so a software stop alone is not enough.
-- `motion.physical_enabled` stays `false` until the wiring checks in MOTION_SAFETY.md are
-  done; calibration then runs with `physical_enabled: true` and `backend: mock`.
-  `diagnose.py` shows "calibration pending" at that stage and FAILs `backend: pca9685` +
-  `physical_enabled: true` without a valid `config/calibration.yaml`. The installer never
-  enables motion.
+- On v5 the three servos run from the base's 6 x AA pack through its 5 V converter (Wagos C and D in
+  [hardware/enclosure_v5/WIRING.md](../hardware/enclosure_v5/WIRING.md)), with the RP2040 that drives them. Never
+  from the Pi or the UPS HAT: the two systems share only ground, through the UART's GND wire.
+- The base's **drive switch** is the real emergency stop: it cuts the wheels, the servos and the RP2040 at once. The
+  RP2040 keeps the servos at their last angle if the Pi crashes, so a software stop alone is not enough.
+- `motion.physical_enabled` stays `false` until the wiring checks in MOTION_SAFETY.md are done, and the servos also
+  need `motion.servo_output: rp2040`. The installer never enables motion.
 
 ## 6. Safe shutdown
 
@@ -183,6 +176,18 @@ safe to unplug. The Pi 5's power button also works: a short press starts a clean
 shutdown (on the desktop it may first show the shutdown menu - press again; the app then
 receives SIGTERM from systemd); holding it down forces power off - emergencies only.
 
+**Telling a power cut afterwards.** The Pi keeps no journal across a restart, so a cut leaves
+no trace of its own. LittleBot writes its last sign of life to `data/power_last.json` once a
+minute (the time, the battery's percent, the pack's and each cell's volts, the charger) and
+marks it clean when it stops. At the next start, if the last run never stopped and the Pi
+started after it, the log says `power: the power was cut at about ...` with that last reading
+(`littlebot/power/last_seen.py`). Each cold start also shows up as `the Pi reports
+under-voltage since boot` and the echo canceller being moved back to the speaker. On
+2026-11-02 the robot cut out six times in a day when it was picked up or bumped, full and on
+the UPS HAT (E), with nothing in the log before: the HAT powers the Pi through spring pogo
+pins underneath, so check that all four standoffs are screwed tight and the Pi can't shift on
+the pins, and that the cells sit firmly in their holders.
+
 ## 7. Battery and child safety
 
 - Use a branded power bank with over-current/over-temperature protection; never a
@@ -195,6 +200,16 @@ receives SIGTERM from systemd); holding it down forces power off - emergencies o
   no loose cables a child can reach, wrap around a neck, or chew.
 
 ## 8. Running on the battery
+
+> **Changed 2026-10-30:** the v2 enclosure now holds a **Waveshare UPS HAT (E)** (4 × 21700 cells)
+> in the base, with the Pi screwed onto it and powered through its pogo pins (5 V, 6 A
+> recommended). Charge through the **UPS's** USB-C (up to 40 W PD), never the Pi's: in the robot,
+> a USB-C extension runs from the UPS's USB-C to the socket behind the base's rear slot, and the
+> charger plugs in there (`hardware/enclosure_v2/README.md`, *The Pi and the UPS in the base*). Section 8.1
+> (`PSU_MAX_CURRENT=5000`) applies to it as well: Waveshare's own instructions say the same.
+> The UPS reports its battery over I2C (address 0x2D, pins 3/5); LittleBot doesn't read it yet,
+> so the battery card stays empty until that reader is written. The 2S pack + RP2040-Zero
+> monitor below is the earlier plan.
 
 The cordless build: a **2S1P 21700 pack** (7.2 V nominal, 8.4 V full, about 36 Wh) with its
 own BMS, a 2S USB-C charger board, and a **Pololu 5 V / 5 A step-down regulator** feeding
@@ -297,6 +312,26 @@ battery is said out loud and whether it shuts down when empty, in the Battery ca
 `power.shutdown_when_empty`); they apply at once. Everything else is in the `power:` section
 of the config (`littlebot/core/config.py`, `PowerConfig`).
 
+**LittleBot rests in the dark after 3 minutes of nothing happening** (`face.screen_off_after_seconds`,
+180; 0 = never; dashboard: Face page, "Dozing and sleep"), in IDLE and while asleep. The face
+switches to its dark colours and closes its eyes; **the screen itself stays on** and the wake
+word keeps listening. "Hey LittleBot", a chat, a card, a video, a game, someone walking in or
+moving in front of the camera, or a touch lights it again at once, in the theme it had. The log
+says `face: resting in the dark (...)` / `face: lit again (...)`.
+
+LittleBot does not switch the screen's signal off by itself: the 7" panel answers a missing
+signal with a bright blue "No Signal" page, which is brighter than the face and looks broken.
+On an LCD the dark face saves little power (the backlight stays lit either way); its point is a
+dim, quiet robot in a dark room.
+
+For a screen that really sleeps without a signal, set `face.screen_rest` to `off` (settings
+table; the default is `dark`). LittleBot then switches the HDMI signal off (`wlopm --off
+HDMI-A-1`) and stops drawing the face; the first touch on the dark screen only lights it (no
+giggle); the log says `face: screen off (...)` / `face: screen on (...)`. Measured with the
+earlier 3.5" screen (2026-11-03, UPS HAT readings, three rounds of 15 s): about **0.4 W less**
+(6.95 W on, 6.56 W off); that screen's backlight stayed lit. The screen is switched back on
+whenever LittleBot starts or stops.
+
 ### 8.5 The power-off
 
 There was no power-off in LittleBot before (the dashboard's Shutdown only stops the app, and
@@ -304,6 +339,8 @@ There was no power-off in LittleBot before (the dashboard's Shutdown only stops 
 exits exactly like a normal stop (subsystems stopped, servos safe, database closed) and only
 then runs `systemctl --no-ask-password poweroff`, logged at CRITICAL level. No sudo.
 
+- The same power-off is behind **Switch off** in the settings panel on the robot's screen (a 3 second hold,
+  **Robot**, then a second tap to confirm), where LittleBot runs as its service.
 - It only does this when `power.allow_poweroff` allows it. The default (empty) means: on the
   Raspberry Pi (`mode: pi`) yes, in the desktop simulation never (there it only logs and goes
   to sleep). Set `power.allow_poweroff: false` to never switch the Pi off.

@@ -2,17 +2,25 @@
 
 Responsibilities
 ----------------
-* choose the output stage (``MockPCA9685`` simulation unless backend == "pca9685" AND
-  physical_enabled AND a valid calibration file - then ``PCA9685Driver``);
+* choose the servo output (``SimulatedServos`` unless ``motion.servo_output: rp2040`` AND
+  ``physical_enabled`` AND the RP2040 base answered at start - then ``RP2040Servos`` on the wheels' link);
 * keep outputs de-energised until a parent arms motion (``motion.physical_armed``,
   never persisted) - the second key of the two-key design (docs/MOTION_SAFETY.md);
+* send each servo's target to the base only when it changed and at most ~10 times a second, with the joint's
+  ``max_speed_dps`` (the firmware ramps between targets); before a servo's first move after start or OFF, its
+  current (or neutral) pose, because the firmware jumps there without ramping;
 * plan smooth, limit-respecting movements (minimum-jerk, speed + acceleration limits,
   hard clamps, per-tick rate limiter) and run them on an asyncio scheduler at
   ``update_hz`` that sleeps completely when nothing moves;
 * gestures (keyframes), arbitration (``Resource.MOTION`` leases), cancel / STOP_ALL /
-  emergency stop, and ``motion.*`` events for the simulator panel and dashboard.
+  emergency stop, and ``motion.*`` events for the simulator panel and dashboard;
+* ``look_at(x, y)``: head pan (``head``) / tilt (``head_tilt``) toward a gaze target with the
+  "eyes lead, head follows" rule (``motion/look.py``); look moves are polite: they never
+  interrupt a gesture and give way to any other command on the head;
+* the wheels (``motion/drive.py``, ``self.drive``): built here so the e-stop, STOP_ALL, the
+  arming key and shutdown cover them too. The drive opens the base's link; the servos use the same one.
 
-Threading: commands are coroutines on the runtime loop. ``cancel``, ``emergency_stop``,
+Threading: commands are coroutines on the runtime loop. ``look_at``, ``cancel``, ``emergency_stop``,
 ``reset_emergency_stop`` and ``status`` are safe from any thread. ``emergency_stop``
 switches the outputs off synchronously in the caller's thread before anything else.
 Bus events are published after internal state is consistent (outbox), never while the
@@ -28,6 +36,7 @@ import logging
 import math
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from littlebot.core.arbiter import Lease, Priority, Resource
@@ -37,65 +46,48 @@ from littlebot.core.events import Event, Subscription, Topics
 from littlebot.core.runtime import cancel_and_wait
 from littlebot.core.service import Service, ServiceStatus
 from littlebot.motion import gestures as G
-from littlebot.motion.drivers import DriverError, MockPCA9685, PCA9685Driver, ServoDriver
+from littlebot.motion.drive import Drive, create_drive
+from littlebot.motion.drivers import DriverError, RP2040Servos, ServoOutput, SimulatedServos
 from littlebot.motion.interpolation import (
     BrakeSegment, MinJerkSegment, Segment, limit_step, make_brake, plan_duration,
 )
-from littlebot.motion.joints import (
-    Calibration, CalibrationError, JointSpec, MotionConfigError, build_joint_specs, load_calibration,
-    resolve_path,
-)
+from littlebot.motion.joints import HEAD_PAN, HEAD_TILT, JointSpec, MotionConfigError, build_joint_specs
+from littlebot.motion.look import LookPlanner, LookSettings
+from littlebot.motion.pack import SAY as PACK_SAY
+from littlebot.motion.pack import MotorPack
+from littlebot.motion.rp2040 import RP2040Link
 
 LEASE_OWNER = "motion"
 ARMED_KEY = "motion.physical_armed"
 HOMING_PRIORITY = -1  # anything supersedes the STOP_ALL return-to-neutral
-PULSE_EPS_US = 0.5  # don't rewrite a channel for sub-microsecond changes
+SEND_INTERVAL_S = 0.1  # at most ~10 servo targets a second per servo (the base's firmware ramps in between)
+SEND_EPS_DEG = 0.2  # don't resend a servo for a smaller change
 STALL_FACTOR = 3.0  # a tick later than 3 periods = the loop stalled: pause motion instead of jumping
 RATE_LIMIT_MARGIN = 1.05
 NEUTRAL_SPEED = 0.6
 _EPS_DEG = 1e-3
 
-DriverFactory = Callable[[MotionConfig], ServoDriver]
+LinkFactory = Callable[[str], RP2040Link]
+SWITCH_ON_HINT = "set motion.servo_output: rp2040 in config/local.yaml once the arms and head are wired"
 
 
-def default_driver_factory(cfg: MotionConfig) -> ServoDriver:
-    return PCA9685Driver(bus_number=cfg.i2c_bus, address=cfg.i2c_address, frequency_hz=cfg.pwm_frequency)
-
-
-# --------------------------------------------------------------------------- backend gate
-@dataclass
-class BackendDecision:
-    use_physical: bool
-    reason: str
-    calibration: Calibration | None = None
-    calibration_error: str | None = None
-
-
-def decide_backend(cfg: MotionConfig) -> BackendDecision:
-    """Gate 1 of the two-key design. Pure: never touches hardware or imports smbus2."""
-    path = resolve_path(cfg.calibration_file)
-    calibration: Calibration | None = None
-    cal_error: str | None = None
-    if path.is_file():
-        try:
-            calibration = load_calibration(path, known_joints=cfg.servos.keys())
-        except CalibrationError as e:
-            cal_error = str(e)
-    if cfg.backend != "pca9685":
-        return BackendDecision(False, "simulation only: no servos connected yet (motion.backend is 'mock')", calibration, cal_error)
+# --------------------------------------------------------------------------- servo output gate
+def choose_servo_output(cfg: MotionConfig, drive: Drive) -> tuple[ServoOutput, str]:
+    """Gate 1 of the two-key design: the servo output and, when simulated, why. Real servos need
+    ``servo_output: rp2040`` AND ``physical_enabled`` AND a base that answered (the wheels' link is open)."""
+    if cfg.servo_output != "rp2040":
+        return SimulatedServos(), f"simulation only: the arms and head are off (motion.servo_output is off; {SWITCH_ON_HINT})"
     if not cfg.physical_enabled:
-        return BackendDecision(False, "simulation only: physical motion is switched off (motion.physical_enabled is false; see docs/MOTION_SAFETY.md)",
-                               calibration, cal_error)
-    if not path.is_file():
-        return BackendDecision(False, f"simulation only: calibration file {cfg.calibration_file} not found "
-                                      "- run scripts/calibrate_servos.py", None, None)
-    if calibration is None:
-        return BackendDecision(False, f"simulation only: calibration invalid: {cal_error}", None, cal_error)
-    missing = sorted(set(cfg.servos) - set(calibration.servos))
-    if missing:
-        err = f"calibration missing joints: {', '.join(missing)}"
-        return BackendDecision(False, f"simulation only: {err}", calibration, err)
-    return BackendDecision(True, "physical motion enabled", calibration, None)
+        return SimulatedServos(), ("simulation only: physical motion is switched off (motion.physical_enabled is false; "
+                                   "see docs/MOTION_SAFETY.md)")
+    if cfg.drive.backend != "rp2040":
+        return SimulatedServos(), ("simulation only: the servos share the RP2040 base's connection, but "
+                                   "motion.drive.backend is not rp2040")
+    link = getattr(drive.wheels, "link", None)
+    if link is None or getattr(link, "closed", False):
+        note = drive.status().get("note") or "the RP2040 base did not answer at start"
+        return SimulatedServos(), f"simulation only: {note}"
+    return RP2040Servos(link), "physical servos on the RP2040 base"
 
 
 # --------------------------------------------------------------------------- internals
@@ -111,7 +103,7 @@ class _Step:
 @dataclass(eq=False)
 class _Job:
     id: int
-    kind: str  # gesture | move | neutral | homing
+    kind: str  # gesture | move | neutral | homing | look
     name: str | None
     joints: frozenset[str]
     steps: list[_Step]
@@ -138,8 +130,15 @@ class _Joint:
     segment: Segment | None = None
     job_id: int | None = None
     known: bool = False  # position belief trustworthy (False at start / after e-stop)
-    energised: bool = False  # receiving pulses
-    last_pulse: float | None = None
+    energised: bool = False  # holding a position (the servo got a target since start / OFF)
+    last_sent: float | None = None  # the servo angle last sent (None: nothing since it was energised)
+    last_sent_t: float = -math.inf
+    prime: float | None = None  # energised just now: send this joint angle first (the firmware jumps to it)
+
+    def forget_output(self) -> None:
+        self.last_sent = None
+        self.last_sent_t = -math.inf
+        self.prime = None
 
     @property
     def target(self) -> float:
@@ -155,7 +154,7 @@ class _Outbox:
 class MotionController(Service):
     name = "motion"
 
-    def __init__(self, ctx: Any, *, clock: Clock | None = None, driver_factory: DriverFactory | None = None) -> None:
+    def __init__(self, ctx: Any, *, clock: Clock | None = None, link_factory: LinkFactory | None = None) -> None:
         super().__init__()
         # core.service.Service keeps its lifecycle state in the *instance attribute*
         # ``status``, which would shadow MotionAPI.status(). Keep it as ``service_status``.
@@ -164,49 +163,25 @@ class MotionController(Service):
         self.ctx = ctx
         self.cfg: MotionConfig = ctx.config.motion
         self._clock = clock or Clock(1.0)  # motion ALWAYS runs in real time (speed limits are physical)
-        self._driver_factory = driver_factory or default_driver_factory
+        self._link_factory = link_factory
         self._lock = threading.RLock()
         self._io_lock = threading.RLock()
         self._latch_lock = threading.Lock()
         self._outbox = _Outbox()
         self._ids = itertools.count(1)
 
-        # Gate 1: which backend, which limits.
-        self._decision = decide_backend(self.cfg)
-        self._calibration = self._decision.calibration
-        self._calibration_error = self._decision.calibration_error
         self._config_error: str | None = None
-        self._sim_reason = self._decision.reason
         try:
-            self._specs = build_joint_specs(self.cfg, self._calibration)
-        except (MotionConfigError, CalibrationError) as e:
-            if self._calibration is not None:
-                self._calibration_error = f"calibration rejected: {e}"
-                self._calibration = None
-                if self._decision.use_physical:
-                    self._decision = BackendDecision(False, f"simulation only: {self._calibration_error}")
-                    self._sim_reason = self._decision.reason
-                try:
-                    self._specs = build_joint_specs(self.cfg, None)
-                except MotionConfigError as e2:
-                    self._config_error = str(e2)
-            else:
-                self._config_error = str(e)
-            if self._config_error:
-                self._specs = {n: JointSpec.from_config(n, sc) for n, sc in self.cfg.servos.items()}
-                self.log.error("motion disabled - invalid configuration: %s", self._config_error)
-        if self._calibration_error:
-            self.log.warning("calibration not used: %s", self._calibration_error)
+            self._specs = build_joint_specs(self.cfg)
+        except MotionConfigError as e:
+            self._config_error = str(e)
+            self._specs = {n: JointSpec.from_config(n, sc) for n, sc in self.cfg.servos.items()}
+            self.log.error("motion disabled - invalid configuration: %s", self._config_error)
         gesture_errors = [] if self._config_error else G.validate_gestures(self._specs)
         for err in gesture_errors:
             self.log.warning("gesture check: %s (will be clamped)", err)
 
         self._joints: dict[str, _Joint] = {n: _Joint(spec=s, angle=s.neutral) for n, s in self._specs.items()}
-        self._driver: ServoDriver = MockPCA9685(frequency_hz=self.cfg.pwm_frequency, address=self.cfg.i2c_address)
-        self._driver_closed = False
-        self._physical = False
-        self._backend_error: str | None = None
-
         self._armed = bool(ctx.settings.get(ARMED_KEY, False))
         self._estop = False
         self._estop_source: str | None = None
@@ -215,6 +190,15 @@ class MotionController(Service):
         self._jobs: list[_Job] = []
         self._gesture_job: _Job | None = None
         self._lease: Lease | None = None
+        self._look = LookPlanner(LookSettings.from_config(self.cfg.look))
+        self._relax_why: str | None = None  # relax() asked while something moved: released at the next idle
+        # Gate 1: the wheels open the base's link; the servos use it when servo_output is rp2040.
+        self._drive: Drive = self._make_drive()
+        self._servos: ServoOutput = SimulatedServos()
+        self._servos_closed = False
+        self._physical = False
+        self._sim_reason = ""
+        self._backend_error: str | None = None
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._loop_thread: int | None = None
@@ -222,6 +206,8 @@ class MotionController(Service):
         self._wake: asyncio.Event | None = None
         self._executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._release_handle: asyncio.TimerHandle | None = None
+        self._pack: MotorPack | None = None  # the motor pack's watch (only with the real base)
+        self._pack_task: asyncio.Task[None] | None = None
         self._subs: list[Subscription] = []
         self._started = False
         self._stopped = False
@@ -233,6 +219,7 @@ class MotionController(Service):
         self.ticks = 0
         self.idle = True
 
+        self._open_servos()
         if self._config_error:
             self.set_status(ServiceStatus.FAILED, "invalid motion configuration")
 
@@ -243,36 +230,17 @@ class MotionController(Service):
         self._started = True
         self._stopped = False
         self._closing = False
-        if self._driver_closed:  # restarted after stop(): start again from a fresh, de-energised simulation driver
-            with self._io_lock:
-                self._driver = MockPCA9685(frequency_hz=self.cfg.pwm_frequency, address=self.cfg.i2c_address)
-                self._driver_closed = False
-                self._physical = False
+        if self._servos_closed:  # restarted after stop(): open the base again (wheels, then servos)
+            self._drive = self._make_drive()
+            self._open_servos()
         self._bind_loop()
-        if self._decision.use_physical and not self._config_error:
-            try:
-                driver = await asyncio.to_thread(self._driver_factory, self.cfg)
-            except Exception as e:  # noqa: BLE001 - missing smbus2, no chip, wrong chip...
-                self._backend_error = f"PCA9685 unavailable: {e}"
-                self._sim_reason = f"simulation only: {self._backend_error}"
-                self.log.warning("%s - using the simulated servo driver", self._backend_error)
-            else:
-                old = self._driver
-                with self._io_lock:
-                    self._driver = driver
-                    self._physical = True
-                try:
-                    old.close()
-                except Exception:  # noqa: BLE001
-                    pass
-                self.log.warning("PHYSICAL servo output active (%s); outputs stay off until a parent arms motion",
-                                 driver.describe())
         bus = self.ctx.bus
         self._subs = [
             bus.subscribe(Topics.STOP_ALL, self._on_stop_all),
             bus.subscribe(Topics.SETTINGS_CHANGED, self._on_settings_changed),
         ]
         self._armed = bool(self.ctx.settings.get(ARMED_KEY, False))
+        self._start_pack_watch()
         self._update_health()
         with self._lock:
             self._queue_positions(False)
@@ -294,19 +262,26 @@ class MotionController(Service):
         task, self._task = self._task, None
         if task is not None:
             await cancel_and_wait(task)
-        driver = self._driver
+        pack_task, self._pack_task = self._pack_task, None
+        if pack_task is not None:
+            await cancel_and_wait(pack_task)
+        servos = self._servos
         with self._io_lock:
-            self._driver_closed = True  # no further writes from the controller; close() switches outputs off
+            self._servos_closed = True  # no further writes from the controller; close() makes the servos limp
         try:
-            if getattr(driver, "blocking_io", False):
-                await asyncio.to_thread(driver.close)
+            if servos.blocking_io:
+                await asyncio.to_thread(servos.close)
             else:
-                driver.close()
+                servos.close()
         except Exception:  # noqa: BLE001
-            self.log.exception("closing servo driver failed")
+            self.log.exception("closing the servo output failed")
         if self._executor is not None:
             self._executor.shutdown(wait=False, cancel_futures=True)
             self._executor = None
+        try:
+            await self._drive.close()  # the wheels close the base's link last
+        except Exception:  # noqa: BLE001
+            self.log.exception("closing the wheels failed")
         self._started = False
         self.set_status(ServiceStatus.STOPPED)
 
@@ -371,6 +346,53 @@ class MotionController(Service):
         step = _Step(targets={n: s.neutral for n, s in self._specs.items()}, speed=NEUTRAL_SPEED)
         return await self._submit("neutral", None, frozenset(self._specs), [step], priority, owner)
 
+    def look_at(self, x: float, y: float, *, priority: int | None = None, owner: str | None = None) -> bool:
+        """Head pan / tilt toward a gaze target (0..1 view coordinates, 0.5 = centre): see MotionAPI and
+        motion/look.py. Cheap and thread-safe (call it at camera rate): it records the target and starts
+        a smooth head move only when the eyes-lead-head-follows rule says so. ``priority`` defaults to
+        Priority.REACTIVE. False when refused (e-stop, not armed, no head joint, lease, invalid input)."""
+        try:
+            fx, fy = float(x), float(y)
+        except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            return False
+        pan, tilt = self._specs.get(HEAD_PAN), self._specs.get(HEAD_TILT)
+        if self._physical:  # real servos: a joint with no servo (v5 has no tilt) can't turn the camera, so
+            real = set(self._servos.channels)  # following with it never ends and only holds the real one up
+            pan = pan if pan is not None and pan.channel in real else None
+            tilt = tilt if tilt is not None and tilt.channel in real else None
+        if pan is None and tilt is None:
+            return False
+        prio = int(Priority.REACTIVE if priority is None else priority)
+        with self._lock:
+            if self._refusal() or self._lease_refusal(prio, owner) or self._loop is None:
+                return False
+            heads = [n for n, spec in ((HEAD_PAN, pan), (HEAD_TILT, tilt)) if spec is not None and n in self._joints]
+            busy = any(self._joints[n].segment is not None or self._joints[n].job_id is not None for n in heads) or \
+                any(job.joints & frozenset(heads) for job in self._jobs)
+            targets = self._look.update(
+                fx, fy, self._clock.now(), pan=pan, tilt=tilt,
+                pan_angle=self._joints[HEAD_PAN].angle if pan is not None else None,
+                tilt_angle=self._joints[HEAD_TILT].angle if tilt is not None else None, busy=busy)
+        if targets:
+            self._dispatch(self._start_look, targets, prio, owner)
+        return True
+
+    def _start_look(self, targets: dict[str, float], prio: int, owner: str | None) -> None:
+        try:
+            self._bind_loop()
+        except RuntimeError:  # no running loop in this thread (never started)
+            return
+        step = _Step(targets=dict(targets), speed=self._look.s.speed)
+        self._admit_job("look", None, frozenset(targets), [step], prio, owner)
+
+    @property
+    def drive(self) -> Drive:
+        """The wheels (simulated unless motion.drive.backend=rp2040 + physical_enabled + the base answered; real
+        wheels then move only once armed)."""
+        return self._drive
+
     def cancel(self) -> None:
         """Stop commanded motion smoothly where it is (decelerate within limits).
 
@@ -406,6 +428,10 @@ class MotionController(Service):
                 self.log.warning("EMERGENCY STOP (source=%s): outputs off, motion latched", source)
                 self._disarm(f"emergency stop ({source})")
             self.ctx.bus.publish(Topics.MOTION_ESTOP, {"active": True, "source": str(source)}, source="motion")
+        try:
+            self._drive.emergency_stop(str(source))  # the wheels too, in this thread
+        except Exception:  # noqa: BLE001
+            self.log.exception("wheel emergency stop failed - switch the motor supply off")
         self._update_health()
         self._dispatch(self._halt, "emergency stop")
 
@@ -420,17 +446,14 @@ class MotionController(Service):
             if self._jobs or any(j.segment is not None for j in self._joints.values()):
                 self.log.info("emergency stop reset refused: motion not idle yet")
                 return False
-        if self._error or self._physical:
-            probe = getattr(self._driver, "probe", None)
-            if callable(probe) and not self._driver_closed:
-                try:
-                    with self._io_lock:
-                        probe()
-                        self._driver.all_off()
-                except Exception as e:  # noqa: BLE001
-                    self._error = f"servo driver still failing: {e}"
-                    self.log.warning("emergency stop reset refused: %s", self._error)
-                    return False
+        if (self._error or self._physical) and not self._servos_closed:
+            try:  # the servo output must take a line again before anything may move
+                with self._io_lock:
+                    self._servos.all_off()
+            except Exception as e:  # noqa: BLE001
+                self._error = f"servo output still failing: {e}"
+                self.log.warning("emergency stop reset refused: %s", self._error)
+                return False
         with self._lock:
             source = self._estop_source
             self._estop = False
@@ -439,14 +462,17 @@ class MotionController(Service):
             for j in self._joints.values():
                 j.known = False
                 j.energised = False
-                j.last_pulse = None
+                j.forget_output()
                 j.velocity = 0.0
+            self._look.reset()
+        self._drive.reset_emergency_stop()
         self.log.warning("emergency stop reset (was: %s)", source)
         self.ctx.bus.publish(Topics.MOTION_ESTOP, {"active": False, "source": "reset"}, source="motion")
         self._update_health()
         return True
 
     def status(self) -> dict[str, Any]:
+        channels = set(self._servos.channels)
         with self._lock:
             joints = {
                 n: {
@@ -454,20 +480,22 @@ class MotionController(Service):
                     "min": j.spec.min_angle, "max": j.spec.max_angle, "neutral": j.spec.neutral,
                     "channel": j.spec.channel, "known": j.known, "energised": j.energised,
                     "position": round(j.spec.normalise(j.angle), 3), "positive_toward": j.spec.positive_toward,
-                    "pulse_us": round(j.last_pulse, 1) if (j.energised and j.last_pulse is not None) else None,
+                    "live": self._physical and j.spec.channel in channels,  # a real servo follows this joint
+                    "servo_deg": round(j.last_sent, 1) if (j.energised and j.last_sent is not None) else None,
                 }
                 for n, j in self._joints.items()
             }
             moving = self._moving_locked()
             gesture = self._gesture_job.name if self._gesture_job is not None else None
             energised = any(j.energised for j in self._joints.values()) and self._outputs_allowed()
+            look = self._look.status()
         try:
-            driver = self._driver.describe()
+            driver = self._servos.describe()
         except Exception as e:  # noqa: BLE001
             driver = {"error": str(e)}
         return {
-            "backend": "pca9685" if self._physical else "mock",
-            "configured_backend": self.cfg.backend,
+            "backend": "rp2040" if self._physical else "simulation",
+            "servo_output": self.cfg.servo_output,
             "physical_enabled": bool(self.cfg.physical_enabled),
             "armed": bool(self._armed),
             "estop": self._estop,
@@ -477,14 +505,21 @@ class MotionController(Service):
             "joints": joints,
             "simulation_only": not self._physical,
             "reason": self._reason(),
+            "refusal": self.refusal(),
             "error": self._error or self._config_error or self._backend_error,
             "outputs_energised": energised,
             "gestures": self.gestures(),
-            "calibration": {"file": self.cfg.calibration_file, "loaded": self._calibration is not None,
-                            "error": self._calibration_error},
             "driver": driver,
             "update_hz": self.cfg.update_hz,
+            "look": look,
+            "drive": self._drive.status(),
+            "pack": self._pack.status() if self._pack is not None else None,
         }
+
+    def refusal(self) -> str | None:
+        """Why a servo command would be refused right now (None = it would run, simulated or real)."""
+        with self._lock:
+            return self._refusal()
 
     # ---------------------------------------------------------------- Service health
     def set_status(self, status: ServiceStatus, detail: str = "") -> None:  # see note in __init__
@@ -497,8 +532,9 @@ class MotionController(Service):
 
     # ---------------------------------------------------------------- extras
     @property
-    def driver(self) -> ServoDriver:
-        return self._driver
+    def servos(self) -> ServoOutput:
+        """The servo output in use (SimulatedServos, or RP2040Servos on the base's link)."""
+        return self._servos
 
     @property
     def specs(self) -> dict[str, JointSpec]:
@@ -512,20 +548,43 @@ class MotionController(Service):
     async def _submit(self, kind: str, name: str | None, joints: frozenset[str], steps: list[_Step],
                       priority: int | None, owner: str | None) -> bool:
         self._bind_loop()
+        job = self._admit_job(kind, name, joints, steps, priority, owner)
+        if job is None or job.future is None:
+            return False
+        fut = job.future
+        try:
+            return await fut
+        except asyncio.CancelledError:
+            # The caller was cancelled: stop its motion smoothly, then propagate.
+            self._cancel_job(job.id, "caller cancelled")
+            raise
+
+    def _admit_job(self, kind: str, name: str | None, joints: frozenset[str], steps: list[_Step],
+                   priority: int | None, owner: str | None) -> _Job | None:
+        """Admission + queueing (on the runtime loop, loop bound). None when refused."""
         prio = int(Priority.ACTIVITY if priority is None else priority)
         label = f"{kind} {name}" if name else kind
         assert self._loop is not None
         with self._lock:
             reason = self._refusal()
             if reason:
-                return self._refused(label, reason)
+                self._refused(label, reason)
+                return None
             for other in self._jobs:
-                if other.joints & joints and other.priority > prio:
-                    return self._refused(label, f"{other.label} has higher priority ({other.priority} > {prio})")
+                if not other.joints & joints:
+                    continue
+                if kind == "look" and other.kind != "look":
+                    return None  # polite: a look never interrupts a gesture / move (the eyes keep following)
+                if other.kind == "look":
+                    continue  # ... and gives way to any command on the head (superseded below)
+                if other.priority > prio:
+                    self._refused(label, f"{other.label} has higher priority ({other.priority} > {prio})")
+                    return None
             admission = self._admit(prio, owner)
             if admission is None:
                 holder = self.ctx.arbiter.holder(Resource.MOTION)
-                return self._refused(label, f"motion reserved by {holder.owner if holder else '?'}")
+                self._refused(label, f"motion reserved by {holder.owner if holder else '?'}")
+                return None
             mode, borrowed = admission
             if kind == "gesture" and steps:
                 # A gesture interrupting another gesture also brings home the joints the old one
@@ -547,18 +606,56 @@ class MotionController(Service):
                     self._finish_job(other, False, brake=True, reason=f"superseded by {label}")
             self._cancel_release_timer()
             self._wake_scheduler()
-            fut = job.future
         self._flush()
-        try:
-            return await fut
-        except asyncio.CancelledError:
-            # The caller was cancelled: stop its motion smoothly, then propagate.
-            self._cancel_job(job.id, "caller cancelled")
-            raise
+        return job
 
     def _refused(self, label: str, reason: str) -> bool:
         self.log.info("%s refused: %s", label, reason)
         return False
+
+    def _lease_refusal(self, prio: int, owner: str | None) -> str | None:
+        """Would ``_admit`` refuse? (read-only: used by look_at before it plans anything)"""
+        holder = self.ctx.arbiter.holder(Resource.MOTION)
+        if holder is None or holder.owner == LEASE_OWNER or (owner is not None and holder.owner == owner):
+            return None
+        return f"motion reserved by {holder.owner}" if holder.priority > prio else None
+
+    def _drive_gate(self) -> str | None:
+        if self._closing:
+            return "motion service stopped"
+        if self._config_error:
+            return "invalid motion configuration"
+        if self._estop:
+            return f"emergency stop latched ({self._estop_source})"
+        return None
+
+    def _make_drive(self) -> Drive:
+        return create_drive(self.cfg.drive, physical_enabled=bool(self.cfg.physical_enabled), bus=self.ctx.bus,
+                            clock=self._clock, gate=self._drive_gate, armed=lambda: bool(self._armed),
+                            link_factory=self._link_factory)
+
+    def _open_servos(self) -> None:
+        """The servo output for this configuration (on the drive's link when real), fresh and de-energised."""
+        servos, reason = choose_servo_output(self.cfg, self._drive)
+        if self._config_error and servos.physical:
+            servos, reason = SimulatedServos(), "simulation only: invalid motion configuration"
+        with self._io_lock:
+            self._servos = servos
+            self._servos_closed = False
+            self._physical = bool(servos.physical)
+        self._sim_reason = reason
+        # Configured for real servos but they could not be used (the base didn't answer...): worth a DEGRADED status.
+        wanted = self.cfg.servo_output == "rp2040" and self.cfg.physical_enabled
+        self._backend_error = reason.removeprefix("simulation only: ") if wanted and not self._physical else None
+        with self._lock:
+            for j in self._joints.values():
+                j.energised = False
+                j.forget_output()
+        if self._physical:
+            self.log.warning("PHYSICAL servo output active (%s); servos stay limp until a parent arms motion",
+                             servos.describe())
+        elif self._backend_error:
+            self.log.warning("servos simulated: %s", self._backend_error)
 
     def _refusal(self) -> str | None:
         if self._closing:
@@ -696,7 +793,8 @@ class MotionController(Service):
             j.job_id = None
             j.energised = False
             j.known = False
-            j.last_pulse = None
+            j.forget_output()
+        self._look.reset()
         if self._lease is not None:
             lease, self._lease = self._lease, None
             lease.release()
@@ -710,7 +808,9 @@ class MotionController(Service):
 
     def _stop_all(self, source: str) -> None:
         """Parent STOP (not latched): cancel everything smoothly, then drift back to neutral slowly."""
+        self._drive.stop()
         with self._lock:
+            self._look.reset()
             self._cancel_jobs_locked(f"stop all ({source})")
             if (self.cfg.stop_all_returns_to_neutral and self._refusal() is None and self._task is not None
                     and self._loop is not None):
@@ -740,6 +840,8 @@ class MotionController(Service):
             self.log.warning("motion ARMED by a parent%s", "" if self._physical else " (simulation only)")
         else:
             self.log.warning("motion disarmed%s", ": outputs off" if self._physical else "")
+            if self._drive.wheels.physical:
+                self._drive.stop()
             if self._physical:
                 self._all_off_now()
                 self._dispatch(self._halt, "disarmed")
@@ -797,7 +899,7 @@ class MotionController(Service):
             if writes:
                 await self._write(writes)
 
-    def _tick(self, now: float, period: float) -> list[tuple[int, float]]:
+    def _tick(self, now: float, period: float) -> list[tuple[int, float, float]]:
         with self._lock:
             self.ticks += 1
             dt = period if self._last_tick is None else now - self._last_tick
@@ -851,16 +953,9 @@ class MotionController(Service):
                 if job.state == "pending" and self._joints_free(job.joints):
                     self._start(job, now)
 
-            # 4. outputs for energised joints whose pulse changed
-            writes: list[tuple[int, float]] = []
-            for j in self._joints.values():
-                if not j.energised:
-                    continue
-                pulse = j.spec.angle_to_pulse(j.angle)
-                at_rest = j.segment is None
-                if j.last_pulse is None or abs(pulse - j.last_pulse) >= PULSE_EPS_US or (at_rest and pulse != j.last_pulse):
-                    writes.append((j.spec.channel, pulse))
-                    j.last_pulse = pulse
+            # 4. outputs: a servo's new target when it changed, at most every SEND_INTERVAL_S while it moves (the
+            # firmware ramps in between at the joint's max speed); the final resting angle goes out at once.
+            writes = self._outputs_due(now)
 
             moving = self._has_work()
             if moving and now - self._last_positions >= 1.0 / float(self.cfg.positions_hz):
@@ -870,6 +965,29 @@ class MotionController(Service):
                 self._queue_positions(False)
             self._was_moving = moving
             return writes
+
+    def _outputs_due(self, now: float) -> list[tuple[int, float, float]]:
+        """(channel, servo degrees, deg/s) for every energised joint whose servo should hear from us now."""
+        writes: list[tuple[int, float, float]] = []
+        for j in self._joints.values():
+            if not j.energised:
+                continue
+            dps = round(j.spec.speed_limit * float(self.cfg.speed_scale), 1)
+            if j.prime is not None:  # first target after start / OFF: the pose it was energised at (no ramp)
+                deg = round(j.spec.servo_angle(j.prime), 1)
+                j.prime = None
+            else:
+                deg = round(j.spec.servo_angle(j.angle), 1)
+                if j.last_sent is not None:
+                    change = abs(deg - j.last_sent)
+                    if change < 1e-9:
+                        continue
+                    at_rest = j.segment is None
+                    if not at_rest and (change < SEND_EPS_DEG or now - j.last_sent_t < SEND_INTERVAL_S - 1e-9):
+                        continue
+            writes.append((j.spec.channel, deg, dps))
+            j.last_sent, j.last_sent_t = deg, now
+        return writes
 
     def _joints_free(self, joints: frozenset[str]) -> bool:
         return all(self._joints[n].segment is None and self._joints[n].job_id is None for n in joints)
@@ -886,7 +1004,8 @@ class MotionController(Service):
                 j.velocity = 0.0
                 j.energised = True
                 j.known = True
-                j.last_pulse = None
+                j.forget_output()
+                j.prime = j.angle  # the firmware jumps to the first target: make it where we believe it is
                 settle = True
         if job.kind == "gesture":
             self._gesture_job = job
@@ -943,7 +1062,40 @@ class MotionController(Service):
                 j.segment = MinJerkSegment(start=start, end=target, t0=now, duration=duration)
         job.phase, job.phase_end = "move", now + duration
 
+    def relax(self, why: str = "asked to") -> None:
+        """Let the servos go limp as soon as nothing is moving (at once when nothing is): no more pulses, so no
+        hum and no electrical noise from holding. They stay where they are (the arms hang at rest, the head's gears
+        hold it); the next movement re-energises them at the angle they were left at. Thread-safe.
+
+        Body language asks for this while LittleBot listens: holding servos a few centimetres from the microphone
+        drown a voice from across the room."""
+        self._dispatch(self._relax, str(why))
+
+    def _relax(self, why: str) -> None:
+        with self._lock:
+            if self._has_work():
+                self._relax_why = why  # a movement is finishing: released when it has (_on_idle)
+                return
+        self._release_now(why)
+
+    def _release_now(self, why: str) -> None:
+        self._relax_why = None
+        with self._lock:
+            if self._has_work():
+                return
+            live = [j for j in self._joints.values() if j.energised]
+            for j in live:
+                j.energised = False  # still `known`: next move re-energises at the same angle
+                j.forget_output()
+        if not live:
+            return
+        self._cancel_release_timer()
+        self._all_off_now()
+        self.log.info("servos released (%s)", why)
+
     def _on_idle(self) -> None:
+        if self._relax_why is not None:
+            self._release_now(self._relax_why)
         secs = float(self.cfg.release_when_idle_seconds)
         if secs > 0 and self._loop is not None and self._release_handle is None:
             if any(j.energised for j in self._joints.values()):
@@ -956,7 +1108,7 @@ class MotionController(Service):
                 return
             for j in self._joints.values():
                 j.energised = False  # still `known`: next move re-energises at the same angle
-                j.last_pulse = None
+                j.forget_output()
         self._all_off_now()
         self.log.info("servos released after %.1fs idle", self.cfg.release_when_idle_seconds)
 
@@ -965,43 +1117,92 @@ class MotionController(Service):
             self._release_handle.cancel()
             self._release_handle = None
 
+    # ================================================================ the motor pack
+    def _start_pack_watch(self) -> None:
+        """Read the motor pack every ``pack_check_seconds`` through the base's link (only when the wheels are real)."""
+        secs = float(self.cfg.pack_check_seconds)
+        link = getattr(self._drive.wheels, "link", None)
+        if secs <= 0 or self._loop is None or link is None or not hasattr(link, "read_pack"):
+            return
+        if self._pack is None:
+            extras = getattr(self.ctx, "extras", None) or {}
+            data = getattr(self.ctx.config, "data_path", None)
+            given = extras.get("motor_pack_file")
+            path = Path(given) if given else (Path(data) / "motor_pack.json" if data else None)
+            self._pack = MotorPack(link.read_pack, low_volts=self.cfg.pack_low_volts,
+                                   empty_volts=self.cfg.pack_empty_volts, path=path, lowbat=link.lowbat_recent)
+        else:  # started again: the link is a new one
+            self._pack._read, self._pack._lowbat = link.read_pack, link.lowbat_recent
+        if self._pack_task is None or self._pack_task.done():
+            self._pack_task = self._loop.create_task(self._pack_loop(secs), name="motion-pack")
+
+    async def _pack_loop(self, secs: float) -> None:
+        pack = self._pack
+        assert pack is not None
+        while not self._closing:
+            fell = await asyncio.to_thread(pack.check)
+            if fell and not self._closing:
+                await self._pack_fell(fell, pack.volts)
+            await asyncio.sleep(secs)
+
+    async def _pack_fell(self, level: str, volts: float | None) -> None:
+        """The pack has just fallen to ``low`` (say so) or ``empty`` (and switch the motors off: flat NiMH cells
+        driven lower are harmed, and the base already holds the wheels still under 5.8 V)."""
+        reading = f"{volts:.2f} V" if volts is not None else "no reading"
+        if level == "empty":
+            self._release_now("the motor pack is empty")
+            self._disarm(f"the motor pack is empty ({reading})")
+        live = getattr(self.ctx, "live", None)
+        try:
+            if live is not None and live.status().get("active"):
+                return  # mid-conversation: the log, the dashboard and the screen say it
+        except Exception:  # noqa: BLE001
+            pass
+        audio = getattr(self.ctx, "audio", None)
+        if audio is None or not hasattr(audio, "say"):
+            return
+        try:
+            await asyncio.wait_for(audio.say(PACK_SAY[level]), 20.0)
+        except Exception:  # noqa: BLE001
+            self.log.debug("couldn't say the motor pack is %s", level, exc_info=True)
+
     # ================================================================ outputs
     def _outputs_allowed(self) -> bool:
         return not self._estop and not self._closing and (not self._physical or self._armed)
 
-    async def _write(self, writes: list[tuple[int, float]]) -> None:
+    async def _write(self, writes: list[tuple[int, float, float]]) -> None:
         try:
-            if getattr(self._driver, "blocking_io", False):
+            if self._servos.blocking_io:
                 assert self._loop is not None
                 if self._executor is None:
                     self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1,
                                                                            thread_name_prefix="motion-io")
-                await self._loop.run_in_executor(self._executor, self._write_pulses, writes)
+                await self._loop.run_in_executor(self._executor, self._write_angles, writes)
             else:
-                self._write_pulses(writes)
-        except Exception as e:  # noqa: BLE001 - I2C failure must latch, never crash
+                self._write_angles(writes)
+        except Exception as e:  # noqa: BLE001 - a link failure must latch, never crash
             self._fault(f"servo driver error: {e}", "driver_error")
 
-    def _write_pulses(self, writes: list[tuple[int, float]]) -> None:
+    def _write_angles(self, writes: list[tuple[int, float, float]]) -> None:
         with self._io_lock:
-            if not self._outputs_allowed() or self._driver_closed:
+            if not self._outputs_allowed() or self._servos_closed:
                 return
-            for channel, pulse in writes:
-                self._driver.set_pulse_us(channel, pulse)
+            for channel, degrees, dps in writes:
+                self._servos.set_angle(channel, degrees, dps)
 
     def _all_off_now(self) -> None:
-        if self._driver_closed:
+        if self._servos_closed:
             return
         try:
             with self._io_lock:
-                self._driver.all_off()
+                self._servos.all_off()
         except Exception as e:  # noqa: BLE001
             msg = f"could not switch servo outputs off: {e}"
             if self._error and msg not in self._error:
                 self._error = f"{self._error}; {msg}"
             elif not self._error:
                 self._error = msg
-            self.log.error("%s - use the hardware power switch / OE pin", msg)
+            self.log.error("%s - switch the robot off at its battery switch", msg)
 
     def _fault(self, message: str, source: str) -> None:
         self.log.error("%s -> emergency stop", message)
@@ -1064,6 +1265,6 @@ class MotionController(Service):
 
 
 __all__ = [
-    "MotionController", "BackendDecision", "decide_backend", "default_driver_factory", "LEASE_OWNER", "ARMED_KEY",
+    "MotionController", "choose_servo_output", "LEASE_OWNER", "ARMED_KEY",
     "DriverError",
 ]

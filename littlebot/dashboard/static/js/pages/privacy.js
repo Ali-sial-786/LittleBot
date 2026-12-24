@@ -2,9 +2,11 @@
 
 import { get, post, put } from '../api.js';
 import { banner, button, confirmDialog, h, icon, pageHead, switchRow } from '../ui.js';
+import { remotePanel } from './remote_panel.js';
 
 export default {
   mount(view, app) {
+    const remote = remotePanel(app); // away from home through Tailscale (docs/REMOTE.md)
     const flag = (key, title, text, okText) => switchRow({
       title, text,
       onChange: async (v) => {
@@ -97,6 +99,7 @@ export default {
               cards.el, pictures.el, showing, h('div', { class: 'mt-2' }, closeBtn),
               browser.el, browserShowing, h('div', { class: 'mt-2' }, browserClose),
               keepSignins.el, h('div', { class: 'mt-2' }, browserForget)),
+            remote.el,
             h('section', { class: 'card' },
               h('div', { class: 'card-head' }, h('h2', {}, icon('history'), 'Clear history')),
               h('p', { class: 'muted', text: 'Removes any stored activity history and conversation memory from the robot.' }),
@@ -151,6 +154,7 @@ export default {
         if (s.privacy) fill(s.privacy);
         if (s.browser && s.browser.status !== 'unavailable') fillBrowser(s.browser);
       },
+      destroy() { remote.destroy(); },
     };
   },
 };

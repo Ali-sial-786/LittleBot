@@ -17,7 +17,7 @@ What doesn't change:
 
 * the **live voice** is always GPT-Live;
 * **camera looks** ("what am I holding?") are always ChatGPT;
-* the typed / push-to-talk chat has its own setting (`ai.provider`, which can already be `anthropic`).
+* the AI voice ([ASSISTANT.md](ASSISTANT.md)) uses this same text model for its brain.
 
 > **Status.** Tested against Anthropic's real API from a laptop (with a real GPT-Live call, 2026-10-29),
 > **not yet on the robot**. Run `scripts/compare_text_models.py` (below) once the key is set to see it work
@@ -133,7 +133,7 @@ tokens in and under 200 out:
 
 | Request | About | Cost each (uncached / cached) |
 |---|---|---|
-| card decision | 2,700 tokens in | ≈ $0.0003 / $0.00005 |
+| card decision | about 4,500 tokens in (the 7" cards' fuller catalogue) | ≈ $0.0005 / $0.0001 |
 | hand-off (tools offered) | 3,700 tokens in | ≈ $0.0004 / $0.0001 |
 | decider question | a few hundred tokens | < $0.0001 |
 | web search | | $10 per 1,000 searches (1 cent each), on top |

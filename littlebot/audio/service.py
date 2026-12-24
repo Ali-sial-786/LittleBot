@@ -62,6 +62,7 @@ import numpy as np
 
 from littlebot.audio import devices as dev
 from littlebot.audio import dsp
+from littlebot.audio import ec_route
 from littlebot.audio.devices import (
     InputBackend, MockOutput, NullInput, NullOutput, OutputBackend, PlaybackControl, SoundDeviceInput,
     SoundDeviceOutput,
@@ -75,6 +76,30 @@ from littlebot.audio.vad import EnergyVAD, VADState
 from littlebot.audio.voice_lines import VoiceLineStore, default_folder, get_store, line_hash
 from littlebot.core.events import Event, Subscription, Topics
 from littlebot.core.service import Service, ServiceStatus
+
+AI_VOICE_WAIT_S = 8.0  # the assistant's voice must have a line ready by then, or the built-in voice says it
+AI_VOICE_KEEP = 300  # lines kept in memory (each is also a file in data/ai_voice)
+AI_VOICE_FILES = 3000  # files kept there; the oldest go first
+
+
+def _load_line(path: Path) -> tuple[np.ndarray, int] | None:
+    try:
+        with np.load(path) as f:
+            return f["pcm"].astype(np.float32) / 32767.0, int(f["rate"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _save_line(folder: Path, key: str, samples: np.ndarray, rate: int) -> None:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16)
+        np.savez_compressed(folder / f"{key}.npz", pcm=pcm, rate=np.int32(rate))
+        files = sorted(folder.glob("*.npz"), key=lambda f: f.stat().st_mtime)
+        for old in files[:-AI_VOICE_FILES]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        logging.getLogger("littlebot.audio").debug("an AI voice line wasn't kept", exc_info=True)
 
 log = logging.getLogger("littlebot.audio")
 
@@ -103,6 +128,10 @@ def _voice_line_store(ctx: Any) -> VoiceLineStore:
         return get_store(ctx)
     except Exception:  # noqa: BLE001 - a context without extras (some tests): a private store
         return VoiceLineStore(default_folder(ctx.config.data_path))
+
+
+def _ms(seconds: float) -> int:
+    return int(seconds * 1000)
 
 
 def _resolve(fut: "concurrent.futures.Future[bool]", value: bool) -> None:
@@ -156,6 +185,7 @@ class AudioService(Service):
         self._bus = ctx.bus
         self._clock = ctx.clock
         self.reconnect_seconds = 5.0
+        ec_route.set_copy_to_mic(bool(getattr(self.cfg, "reference_to_mic", False)))
         dev.set_echo_cancel(getattr(self.cfg, "echo_cancel", "auto"))  # PipeWire's echo-cancelled devices: auto | on | off
 
         # --- volume / rate / gain (parent settings, clamped) ---
@@ -183,6 +213,7 @@ class AudioService(Service):
 
             self._stt, self._stt_local = stt, (local_stt(self.cfg.stt) if stt.is_cloud else stt)
         self._mock_tts = MockTTS()
+        self._ai_lines: collections.OrderedDict[str, tuple[np.ndarray, int]] = collections.OrderedDict()
         self.last_tts_error = ""
         self.last_stt_error = ""
         self._bank = sound_bank or SoundBank(user_dir=Path(ctx.config.data_path) / "sounds")
@@ -315,6 +346,7 @@ class AudioService(Service):
         mic = getattr(self._inp, "device_name", None)
         if dev.is_echo_cancel_device(spk, "output") and dev.is_echo_cancel_device(mic, "input"):
             log.info("audio: echo cancelling on (PipeWire: %s / %s)", mic, spk)
+            ec_route.ensure_soon()  # and it plays on the USB speaker (WirePlumber can link it elsewhere at boot)
         elif isinstance(self._out, SoundDeviceOutput) or isinstance(self._inp, SoundDeviceInput):
             log.info("audio: echo cancelling off (%s)", dev.echo_cancel_note())
 
@@ -351,6 +383,10 @@ class AudioService(Service):
     def ears_between(self) -> bool:
         """People can be heard between conversations while the speaker plays something (docs/EARS.md)."""
         return self.cfg.ears == "auto" and dev.plays_through_pipewire(self._out)
+
+    def ears_calls(self) -> bool:
+        """... and in conversations."""
+        return self.cfg.ears != "off"
 
     def _heard_through(self) -> bool:
         """What LittleBot plays right now is taken out of the microphone."""
@@ -542,28 +578,36 @@ class AudioService(Service):
         (they return False) and listen() returns None. A background listener (wake word) gives
         the microphone back first.
         """
+        t0 = time.monotonic()
         was_lent = self._suspended is not None
         self._suspended = owner
         self.stop_output()
         self._cancel_listen(f"suspended for {owner}")
         if not was_lent:
             await self._claim_mic_async("lent")
-        await asyncio.to_thread(self._release_devices, wait)
-        log.info("audio: speaker and microphone lent to %s", owner)
+        claimed = time.monotonic()
+        steps = await asyncio.to_thread(self._release_devices, wait)
+        log.info("audio: speaker and microphone lent to %s (%d ms: wake word %d, playback %d, speaker %d, mic %d)",
+                 owner, _ms(time.monotonic() - t0), _ms(claimed - t0), *steps)
 
-    def _release_devices(self, wait: float) -> None:
-        deadline = time.monotonic() + max(0.0, wait)
+    def _release_devices(self, wait: float) -> tuple[int, int, int]:
+        """Close the devices once the sound playing has stopped: (ms waited for it, closing the speaker, the mic)."""
+        t0 = time.monotonic()
+        deadline = t0 + max(0.0, wait)
         while time.monotonic() < deadline:
             with self._cv:
                 if self._current is None:
                     break
             time.sleep(0.02)
+        t1 = time.monotonic()
         out = self._out
         if out is not None:
             with contextlib.suppress(Exception):
                 out.release()
             self._released = True
+        t2 = time.monotonic()
         self._close_input()
+        return _ms(t1 - t0), _ms(t2 - t1), _ms(time.monotonic() - t2)
 
     def resume(self, owner: str) -> None:
         if self._suspended == owner:
@@ -937,6 +981,8 @@ class AudioService(Service):
         r = clamp_rate(rate if rate is not None else self._tts_rate, self._tts_rate)
         voice = await asyncio.to_thread(self._recorded_line, clean)  # the ChatGPT voice, if this line was recorded
         if voice is None:
+            voice = await self._ai_voice(clean)  # the assistant's natural voice (kept: an activity's lines repeat)
+        if voice is None:
             try:
                 voice = await asyncio.to_thread(self._synthesize, clean, r)
             except Exception as e:  # noqa: BLE001
@@ -947,6 +993,69 @@ class AudioService(Service):
         if self._stop_counter != marker:
             return False  # stop_output() was pressed while the voice was being prepared
         return await self._enqueue(_Item("speech", clean, samples, sr), wait=True)
+
+    async def _ai_voice(self, text: str) -> tuple[np.ndarray, int, str] | None:
+        """``text`` in the assistant's voice (littlebot/assistant: the one that answers "Hey LittleBot"), so the
+        activities, the games and LittleBot's own announcements sound like it and not like the built-in voice ("too
+        robotic", the owner, 2026-12-09). Each line is made once and kept (memory, and data/ai_voice). None: no such
+        voice now (offline, the cloud switched off, no key, it didn't answer in AI_VOICE_WAIT_S): the built-in voice
+        says it, as before."""
+        assistant = getattr(self.ctx, "assistant", None)
+        if assistant is None or not self._cloud_speech_allowed():
+            return None
+        try:
+            if self.ctx.config.is_offline or not assistant.use_cascade():
+                return None
+            tts = assistant.tts()
+        except Exception:  # noqa: BLE001
+            return None
+        spoken = self._cloud_text(text)
+        key = line_hash(spoken)
+        kept = self._ai_lines.get(key)
+        if kept is not None:
+            self._ai_lines.move_to_end(key)
+            return kept[0], kept[1], "assistant"
+        folder = Path(self.ctx.config.data_path) / "ai_voice"
+        loaded = await asyncio.to_thread(_load_line, folder / f"{key}.npz")
+        if loaded is None:
+            async def make() -> tuple[np.ndarray, int] | None:
+                chunks = [np.asarray(c, dtype=np.float32) async for c in tts.stream(spoken)]
+                if not chunks:
+                    return None
+                return np.concatenate(chunks), int(getattr(tts, "sample_rate", 48000))
+
+            try:
+                loaded = await asyncio.wait_for(make(), AI_VOICE_WAIT_S)
+            except Exception as e:  # noqa: BLE001 - the built-in voice says it
+                log.info("the assistant's voice didn't say a line (%s); the built-in voice does", type(e).__name__)
+                return None
+            if loaded is None:
+                return None
+            loaded = (dsp.pad(dsp.as_mono_float(loaded[0]), loaded[1], before=0.02, after=0.08), loaded[1])
+            await asyncio.to_thread(_save_line, folder, key, loaded[0], loaded[1])
+        self._ai_lines[key] = loaded
+        while len(self._ai_lines) > AI_VOICE_KEEP:
+            self._ai_lines.popitem(last=False)
+        return loaded[0], loaded[1], "assistant"
+
+    async def play_speech(self, samples: np.ndarray, sample_rate: int, text: str = "", *, wait: bool = True) -> bool:
+        """Speak audio that is already made (the assistant's cloud voice, littlebot/assistant): as ``say``, with the
+        same events, mouth, volume and stop, but no text-to-speech here."""
+        x = dsp.as_mono_float(np.asarray(samples, dtype=np.float32))
+        if not len(x):
+            return True
+        self._ensure_ready()
+        if isinstance(self._out, NullOutput):
+            return False
+        return await self._enqueue(_Item("speech", clean_text(text) or "speech", x, int(sample_rate)), wait=wait)
+
+    def sound_samples(self, name: str) -> tuple[np.ndarray, int] | None:
+        """A sound effect's samples (``SOUND_NAMES``), for a stream that isn't this service's (the assistant's call
+        audio plays its game sounds itself). None: unknown."""
+        try:
+            return self._bank.cached(name) or self._bank.get(name)
+        except Exception:  # noqa: BLE001
+            return None
 
     def _recorded_line(self, text: str) -> tuple[np.ndarray, int, str] | None:
         """The recording of ``text`` in the ChatGPT voice (data/voice_lines), padded like spoken text."""
@@ -967,6 +1076,8 @@ class AudioService(Service):
         self._voice_noted.add(key)
         if used.startswith("recorded:"):
             how = f"the recorded ChatGPT voice ({used.split(':', 1)[1]})"
+        elif used == "assistant":
+            how = "the assistant's voice"
         else:
             how = f"text-to-speech ({used}; not recorded)"
         log.info("speech in %s: %r [%s]", how, self._loggable(text), key)

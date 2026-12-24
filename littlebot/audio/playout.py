@@ -15,6 +15,9 @@ every late piece is a gap in the middle of a word. :class:`Playout` keeps a litt
 * can go back to the last pause (:meth:`Playout.rewind`), for a voice that was stopped in the middle of a word and
   goes on after all.
 
+``paced``: whoever pushes the voice keeps a little ahead of the speaker itself (the assistant, which has whole
+sentences ready). Then there is nothing to wait for and nothing to catch up with: it is played as it is.
+
 ``push`` is called where the sound arrives, ``pull`` by the audio thread. Samples are mono float32.
 """
 
@@ -29,6 +32,7 @@ import numpy as np
 
 BASE_S = 0.06  # the reserve on a perfect network
 MOST_S = 0.30
+PACED_S = 0.02  # ... and for a voice whose sender keeps ahead itself
 SPARE_S = 0.02  # on top of the lateness that was measured
 WINDOW = 400  # arrivals the lateness is measured over (8 s of 20 ms pieces)
 SHARE = 0.97  # of them this share arrives within the reserve
@@ -74,8 +78,11 @@ def without_a_period(x: np.ndarray, w: int, rate: int) -> np.ndarray:
 class Playout:
     """See the module docstring. ``rate``: samples per second of everything pushed and pulled."""
 
-    def __init__(self, rate: int = 48000, *, now: Callable[[], float] = time.monotonic, base_s: float = BASE_S) -> None:
+    def __init__(self, rate: int = 48000, *, now: Callable[[], float] = time.monotonic, base_s: float = BASE_S,
+                 paced: bool = False) -> None:
         self.rate = int(rate)
+        self.paced = paced
+        base_s = PACED_S if paced else base_s
         self.base_s = base_s
         self.target_s = base_s
         self.longest_s = LONGEST_S
@@ -111,7 +118,8 @@ class Playout:
             return
         now = self._now()
         with self._lock:
-            self._measure(now, len(x) / self.rate)
+            if not self.paced:
+                self._measure(now, len(x) / self.rate)
             if not self._chunks and not self._playing and self._first_at is None:
                 self._first_at = now
             self._chunks.append(x)
@@ -223,7 +231,9 @@ class Playout:
         out = np.empty(n, dtype=np.float32)
         have = 0
         while have < n and self._queued:
-            if self._queued > (self.target_s + CATCH_UP_S) * self.rate:
+            if self.paced:
+                pass
+            elif self._queued > (self.target_s + CATCH_UP_S) * self.rate:
                 self._catch_up()
             elif self._queued < (self.target_s - SLOW_DOWN_S) * self.rate:
                 self._slow_down()
@@ -256,7 +266,8 @@ class Playout:
             self.gaps += 1
             self._dry_at = self._now()
             self._ring = self._go_on(tail)
-            self.target_s = min(MOST_S, self.target_s + 0.02)
+            if not self.paced:
+                self.target_s = min(MOST_S, self.target_s + 0.02)
         else:
             self._ring = np.zeros(0, dtype=np.float32)
 

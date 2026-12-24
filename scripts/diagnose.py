@@ -440,7 +440,7 @@ PACKAGE_SPECS: list[tuple[str, list[str], str, str]] = [
     ("psutil", ["psutil"], "FAIL", "system monitor"),
     ("cv2", ["opencv-python-headless", "opencv-python", "opencv-contrib-python-headless"], "WARN", "camera + face detection (vision extra or apt python3-opencv)"),
     ("sounddevice", ["sounddevice"], "WARN", "microphone/speaker (audio extra)"),
-    ("smbus2", ["smbus2"], "INFO", "PCA9685 servo driver (pi extra)"),
+    ("smbus2", ["smbus2"], "INFO", "UPS HAT battery gauge (pi extra)"),
     ("vosk", ["vosk"], "INFO", "optional offline speech recognition"),
     ("littlebot", ["littlebot"], "FAIL", "the app itself (pip install -e .)"),
 ]
@@ -547,26 +547,6 @@ except Exception as e:
     print(json.dumps({"error": "config invalid: %s" % (str(e).splitlines()[0] if str(e) else type(e).__name__,)}))
     raise SystemExit(0)
 d = cfg.public_dict()
-calib = Path(cfg.motion.calibration_file)
-if not calib.is_absolute():
-    calib = PROJECT_ROOT / calib
-d["_calibration_exists"] = calib.is_file()
-d["_calibration_path"] = str(calib)
-d["_calibration_valid"] = None
-d["_calibration_error"] = None
-if calib.is_file():
-    try:  # same validation the motion module applies before it will energise anything
-        from littlebot.motion.joints import build_joint_specs, load_calibration
-    except Exception as e:
-        d["_calibration_error"] = "motion module unavailable: %s" % (e,)
-    else:
-        try:
-            cal = load_calibration(calib, known_joints=list(cfg.motion.servos), require_all=True)
-            build_joint_specs(cfg.motion, cal)
-            d["_calibration_valid"] = True
-        except Exception as e:
-            d["_calibration_valid"] = False
-            d["_calibration_error"] = (str(e).splitlines() or [type(e).__name__])[0][:300]
 d["_local_yaml"] = (CONFIG_DIR / "local.yaml").is_file()
 d["_data_path"] = str(cfg.data_path)
 print(json.dumps(d))
@@ -588,44 +568,24 @@ def check_config(r: Report, ctx: Ctx) -> None:
               hint="cp config/hardware.example.yaml config/local.yaml (install_pi.sh does this) and set device names.")
 
     motion = res.get("motion", {})
-    backend = motion.get("backend")
     physical = bool(motion.get("physical_enabled"))
-    calib_path = res.get("_calibration_path")
-    calib_exists = bool(res.get("_calibration_exists"))
-    calib_valid = res.get("_calibration_valid")
-    calib_err = res.get("_calibration_error")
-    if not calib_exists:
-        calib_state = "missing"
-    elif calib_valid:
-        calib_state = "valid"
-    elif calib_valid is False:
-        calib_state = f"INVALID ({calib_err})"
-    else:
-        calib_state = f"present, not validated ({calib_err})"
-    details = {"backend": backend, "physical_enabled": physical, "calibration_file": calib_path,
-               "calibration": calib_state}
-    calib_ok = calib_exists and calib_valid is True
-    if physical and backend == "pca9685" and not calib_ok:
-        r.add(S, "motion_safety", "FAIL",
-              f"backend=pca9685 + physical_enabled=true but calibration is {calib_state}", details,
-              hint="Set motion.backend: mock until scripts/calibrate_servos.py has written a valid "
-                   "config/calibration.yaml (docs/MOTION_SAFETY.md section 5; format: config/calibration.example.yaml).")
-    elif physical and backend == "pca9685":
-        r.add(S, "motion_safety", "WARN", "physical servo motion CONFIGURED (backend=pca9685, calibration valid)", details,
-              hint="Outputs still need a parent to arm motion in the dashboard. Only with the separate servo supply, "
-                   "a reachable power switch and an adult present (docs/MOTION_SAFETY.md section 8).")
-    elif physical and not calib_ok:
-        r.add(S, "motion_safety", "WARN", f"calibration pending (physical_enabled=true, backend={backend}, calibration {calib_state})",
-              details, hint="This is the calibration stage: run scripts/calibrate_servos.py (docs/MOTION_SAFETY.md section 5); "
-                            "keep backend: mock until it has written a valid calibration.")
+    wheels = (motion.get("drive") or {}).get("backend")
+    servos = motion.get("servo_output")
+    details = {"physical_enabled": physical, "drive_backend": wheels, "servo_output": servos}
+    if servos == "rp2040" and wheels != "rp2040":
+        r.add(S, "motion_safety", "WARN", f"servo_output=rp2040 but motion.drive.backend={wheels}: servos stay simulated",
+              details, hint="The servos share the RP2040 base's UART with the wheels: set motion.drive.backend: rp2040 "
+                            "(config/pi.yaml has it), or motion.servo_output: off.")
+    elif physical and "rp2040" in (wheels, servos):
+        live = " and ".join(n for n, on in (("wheels", wheels == "rp2040"), ("servos", servos == "rp2040")) if on)
+        r.add(S, "motion_safety", "WARN", f"physical motion CONFIGURED ({live} on the RP2040 base)", details,
+              hint="Nothing moves until a parent arms the motors on the dashboard (Camera & drive page), again after "
+                   "every start or emergency stop. Keep the floor clear and an adult close (docs/MOTION_SAFETY.md).")
     elif physical:
-        r.add(S, "motion_safety", "INFO", f"calibration valid; motion still simulated (backend={backend})", details,
-              hint="Switch to backend: pca9685 only after MOTION_SAFETY.md checklist part D.")
+        r.add(S, "motion_safety", "INFO", "physical_enabled=true but nothing real configured (wheels and servos simulated)",
+              details, hint="Set motion.drive.backend: rp2040 (wheels) / motion.servo_output: rp2040 (servos) once wired.")
     else:
-        status = "WARN" if calib_exists and calib_valid is False else "PASS"
-        r.add(S, "motion_safety", status, f"physical motion disabled (backend={backend}; calibration {calib_state})", details,
-              hint="Re-run scripts/calibrate_servos.py to rewrite config/calibration.yaml." if status == "WARN" else None)
-
+        r.add(S, "motion_safety", "PASS", "physical motion disabled (wheels and servos simulated)", details)
     dash = res.get("dashboard", {})
     host, port, lan = dash.get("host"), dash.get("port"), bool(dash.get("lan_access"))
     loopback = host in ("127.0.0.1", "localhost", "::1")
@@ -654,7 +614,7 @@ def check_config(r: Report, ctx: Ctx) -> None:
         r.add(S, "volume_ceiling", "PASS", f"volume={vol} max_volume={vmax}")
     priv = res.get("privacy", {})
     r.add(S, "privacy_defaults", "INFO",
-          f"camera={priv.get('camera_enabled')} mic={priv.get('microphone_enabled')} cloud={priv.get('cloud_enabled')} ai.provider={res.get('ai', {}).get('provider')}")
+          f"camera={priv.get('camera_enabled')} mic={priv.get('microphone_enabled')} cloud={priv.get('cloud_enabled')} voice={res.get('assistant', {}).get('pipeline', 'auto')}")
 
 
 def check_power(r: Report, ctx: Ctx) -> None:
@@ -849,11 +809,12 @@ def check_display(r: Report, ctx: Ctx) -> None:
         if c["status"] != "connected":
             continue
         edid = c["edid"]
-        has_native = "480x320" in c["modes"]
+        has_native = "1024x600" in c["modes"]  # the 7" GeeekPi panel's own pixels
         msg = (f"{c['connector']} connected; modes: {', '.join(c['modes'][:6]) or 'none'}"
                + (f"; EDID '{edid.get('name') or edid.get('manufacturer')}' preferred {edid.get('preferred')}" if edid else "; no EDID"))
         r.add(S, f"connector_{c['connector']}", "PASS", msg, c,
-              hint=None if has_native else "480x320 is not advertised by EDID. See docs/DISPLAY_SETUP.md (try 720x480 or a video= mode).")
+              hint=None if has_native else "1024x600 (the 7\" panel's own size) is not advertised by EDID. LittleBot asks "
+                                           "for it anyway (display.output_mode); else see docs/DISPLAY_SETUP.md (a video= mode).")
         if c["connector"] == "HDMI-A-2" and ctx.is_pi:
             r.add(S, "hdmi_port", "INFO", "screen is on HDMI1 (HDMI-A-2)",
                   hint="HDMI0 (next to the USB-C power socket) is HDMI-A-1; video= settings must name the connector in use.")
@@ -922,7 +883,9 @@ def _input_devices() -> list[dict[str, str]]:
 def check_touch(r: Report, ctx: Ctx) -> None:
     S = "touch"
     devs = _input_devices()
-    touch = [d for d in devs if re.search(r"ads7846|xpt2046|touch", d.get("name", ""), re.I)]
+    # The 7" screen's capacitive touch is a USB device ("...CTP..." / "...Touch..."); ads7846 is the old 3.5" screen's
+    touch = [d for d in devs if re.search(r"touch|ctp|ilitek|goodix|egalax|ft5x06|ads7846|xpt2046", d.get("name", ""), re.I)
+             and not re.search(r"touchpad", d.get("name", ""), re.I)]
     overlay = [ln for ln in boot_config_lines() if ln.startswith("dtoverlay=ads7846")]
     spi_on = any(re.match(r"dtparam=spi=on", ln) for ln in boot_config_lines())
     if touch:
@@ -933,13 +896,18 @@ def check_touch(r: Report, ctx: Ctx) -> None:
                   f"{d['name']} ({ev or 'no event node'}{'' if readable else ', not readable by this user'})", d,
                   hint=None if readable else "Add the user to the 'input' group (sudo usermod -aG input $USER) and log in again.")
     else:
-        hint = ("The touch layer is optional: the app works without it. See docs/DISPLAY_SETUP.md (ads7846 overlay, UNVERIFIED on Pi 5)."
-                if ctx.is_pi else None)
-        status = "WARN" if overlay else ("INFO" if ctx.is_pi else "SKIP")
-        r.add(S, "device", status, "no touchscreen input device found" + (" although the ads7846 overlay is configured" if overlay else ""),
+        hint = ("Touch is optional: the app works without it. The 7\" screen's touch is USB: plug the screen's touch USB "
+                "port into one of the Pi's USB ports (docs/DISPLAY_SETUP.md)." if ctx.is_pi else None)
+        r.add(S, "device", "INFO" if ctx.is_pi else "SKIP", "no touchscreen input device found",
               {"input_devices": [d.get("name") for d in devs][:20]}, hint=hint)
     if ctx.is_pi:
         r.add(S, "boot_config", "INFO", f"spi={'on' if spi_on else 'off'}; ads7846 overlay: {overlay[0] if overlay else 'not configured'}")
+        if overlay:  # the old 3.5" screen's resistive touch: with that screen gone it only reads noise
+            r.add(S, "old_touch_overlay", "WARN", "dtoverlay=ads7846 is still in config.txt (the old 3.5\" screen's touch)",
+                  {"line": overlay[0]},
+                  hint="The 7\" screen's touch is USB. Remove the ads7846 line (and dtparam=spi=on unless something else "
+                       "uses SPI) from /boot/firmware/config.txt and reboot: with no 3.5\" screen on the header it can "
+                       "turn noise into phantom taps (docs/DISPLAY_SETUP.md).")
         if os.path.isdir("/sys/module/ads7846"):
             r.add(S, "driver", "INFO", "ads7846 kernel module loaded")
 
@@ -1256,18 +1224,19 @@ def check_audio(r: Report, ctx: Ctx) -> None:
 def check_i2c(r: Report, ctx: Ctx) -> None:
     S = "i2c"
     buses = sorted(glob.glob("/dev/i2c-*"))
-    backend = ctx.cfg("motion", "backend", default="mock")
-    bus_no = ctx.cfg("motion", "i2c_bus", default=1)
-    addr = ctx.cfg("motion", "i2c_address", default=0x40)
+    # The servos and wheels are on the RP2040 base (UART); I2C is only for the UPS HAT's battery gauge.
+    monitor = ctx.cfg("power", "monitor", default="auto")
+    bus_no = ctx.cfg("power", "i2c_bus", default=1)
+    addr = ctx.cfg("power", "i2c_address", default=0x2D)
     enabled = any(re.match(r"dtparam=i2c(_arm)?=on", ln) for ln in boot_config_lines())
     if buses:
         r.add(S, "buses", "PASS" if f"/dev/i2c-{bus_no}" in buses else "INFO", ", ".join(buses))
-    elif backend == "pca9685":
-        r.add(S, "buses", "FAIL", "no /dev/i2c-* but motion.backend=pca9685",
+    elif monitor == "ups_hat_e":
+        r.add(S, "buses", "FAIL", "no /dev/i2c-* but power.monitor=ups_hat_e",
               hint="Enable I2C: sudo raspi-config nonint do_i2c 0 (or scripts/install_pi.sh --enable-i2c), then reboot.")
     else:
         r.add(S, "buses", "SKIP" if not ctx.is_pi else "INFO",
-              "I2C not enabled (fine: servos are not used yet)" if ctx.is_pi else "no I2C buses")
+              "I2C not enabled (fine without the UPS HAT)" if ctx.is_pi else "no I2C buses")
     if ctx.is_pi:
         r.add(S, "boot_config", "INFO", f"dtparam=i2c_arm=on {'present' if enabled else 'absent'}")
     tool = shutil.which("i2cdetect")
@@ -1285,7 +1254,7 @@ def check_i2c(r: Report, ctx: Ctx) -> None:
     found = sorted({f"0x{h}" for h in re.findall(r"\b([0-7][0-9a-f])\b", "\n".join(ln.split(":", 1)[1] for ln in out.splitlines() if ":" in ln))})
     want = f"0x{addr:02x}"
     r.add(S, "scan", "PASS" if want in found else "WARN",
-          f"bus {bus_no}: {', '.join(found) or 'no devices'}; PCA9685 at {want} {'found' if want in found else 'not found'}",
+          f"bus {bus_no}: {', '.join(found) or 'no devices'}; UPS HAT at {want} {'found' if want in found else 'not found'}",
           {"addresses": found})
 
 
@@ -1437,8 +1406,7 @@ DEVICE_SCRIPTS: list[tuple[str, str, bool]] = [
     ("download_models.py", "vision", True),  # --list only reports local model files (no download)
     ("benchmark_face.py", "face", False),   # heavy, opens a window
     ("face_preview.py", "face", False),     # opens a window
-    ("calibrate_servos.py", "motion", False),   # never run automatically: may move servos
-    ("servo_test_pattern.py", "motion", False),  # never run automatically: moves servos
+    ("base_test.py", "motion", False),      # never run automatically: moves the wheels and servos
 ]
 
 
@@ -1451,7 +1419,7 @@ def check_device_scripts(r: Report, ctx: Ctx) -> None:
             r.add(S, fname, "SKIP", f"{rel} not available yet ({owner} subsystem)")
             continue
         if not auto:
-            note = "never run automatically (it can move servos)" if owner == "motion" else "run it manually"
+            note = "never run automatically (it can move the motors)" if owner == "motion" else "run it manually"
             r.add(S, fname, "INFO", f"{rel} present - {note}: .venv/bin/python {rel} --help")
             continue
         if ctx.args.skip_scripts:

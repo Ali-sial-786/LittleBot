@@ -150,10 +150,12 @@ def test_download_models_voices_fetches_the_speaker_model(dl, tmp_path, monkeypa
     fetched: list[str] = []
     monkeypatch.setattr(dl, "download", lambda m, dest, **kw: fetched.append(m.filename) or True)
     assert dl.main(["voices", "--dest", str(tmp_path)]) == 0
-    assert fetched == ["3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx"]
+    assert fetched == ["wespeaker_en_voxceleb_CAM++.onnx"]
     assert "pip install -e '.[voices]'" in capsys.readouterr().out
     m = dl.MODELS["speaker"]
-    assert m.size == 26_485_263 and len(m.sha256) == 64 and "Apache" in m.license
+    assert m.size == 29_281_675 and len(m.sha256) == 64 and "WeSpeaker" in m.license
+    assert dl.MODELS["speaker_best"].size == 114_336_566  # the most accurate one, on request
+    assert dl.MODELS["speaker_small"].size == 26_485_263  # the one before it, still listed
     from littlebot.voices.service import MODEL, VoiceRecognition
 
     assert VoiceRecognition(ctx).model_path().name == Path(MODEL).name == fetched[0]  # where voices look for it

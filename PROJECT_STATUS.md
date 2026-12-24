@@ -51,9 +51,9 @@ checked through rendered screenshots.
 | 10 | Test microphone and speaker | 🧪 / ⛔ | `scripts/check_audio.py`, dashboard Audio page tests; verified against a fake PortAudio and espeak-ng. No audio devices in this environment. |
 | 11 | Camera detects faces (webcam) | 🧪 / ⛔ | YuNet and Haar detect the face in OpenCV's sample photo; capture/reconnect paths tested with a fake camera driver. No webcam here. |
 | 12 | Eyes follow a detected face | ✅ (simulated faces) | Simulated faces flow through the real vision tracker → behaviours → face gaze (with correct mirroring). Real camera ⛔. |
-| 13 | Mock AI conversation without keys | ✅ | Mock provider, push-to-talk with simulated mic, state transitions LISTENING→THINKING→SPEAKING→IDLE. |
-| 14 | Real AI providers configurable | 🧪 / ⛔ | Anthropic (Messages API, `claude-haiku-5-5`) and OpenAI adapters tested with `httpx.MockTransport` (success, 401, 429, 5xx, timeouts). No API keys here. |
-| 15 | Simulated head and arm movements | ✅ | Register-level PCA9685 mock, gestures, simulator side panel + dashboard SVG. |
+| 13 | AI conversation | ✅ / 🧪 | The AI voice (`littlebot/assistant`) with scripted test providers: streaming sentences, safety checks, parent alerts, PII scrubbing, the daily cap. The old mock push-to-talk voice was removed (2026-11-29). |
+| 14 | Real AI providers configurable | 🧪 | Claude (`claude-haiku-5-5`, Haiku 4.5) with ChatGPT behind it (`littlebot/brain/text_model.py`); run on a laptop with real keys (`docs/CLAUDE.md`). |
+| 15 | Simulated head and arm movements | ✅ | Simulated servos, gestures, simulator side panel + dashboard controls. |
 | 16 | Emergency stop in simulation | ✅ | Keyboard E, dashboard, API; latched until reset; integration-tested. |
 | 17 | Missing devices don't crash the app | ✅ | Real backends with no devices degrade to "unavailable"/simulated; robot keeps working (`test_missing_real_devices_degrade_without_crashing`). |
 | 18 | Automated tests pass | ✅ | 2,562 passed, 2 skipped, 0 failed (see below). |
@@ -65,14 +65,14 @@ checked through rendered screenshots.
 | Subsystem | Status | What's verified | Awaiting hardware / credentials |
 |---|---|---|---|
 | Core (config, events, state, arbiter, settings, storage) | ✅ | Config layering + env overrides + secrets, bus delivery modes, transition rules, leases/preemption, SQLite persistence | – |
-| Face (`littlebot/face`) | ✅ | All expressions/states/animations render; deterministic animator; thread-safe API; display loop; simulator panel; on-screen setup code | 480×320 HDMI panel, fullscreen on Pi, touch input, Pi FPS/CPU |
+| Face (`littlebot/face`) | ✅ | All expressions/states/animations render; deterministic animator; thread-safe API; display loop; simulator panel; on-screen setup code | 7" 1024×600 HDMI panel, fullscreen on Pi, USB touch input, Pi FPS/CPU |
 | Activities (`littlebot/activities`) | ✅ | 43 YAML activities (6 m – 5 y), pause/resume/stop/interrupt, caregiver prompts, branching, songs, profile placeholders, opt-in history | Real-world use with a caregiver and child |
 | Dashboard (`littlebot/dashboard`) | ✅ | 80+ endpoints, setup-code first run, Host allowlist, body caps, global login lockout, scrypt passwords, server-side sessions, CSRF + Origin checks, rate limits, CSP, no secrets in responses, phone-first UI | Phone access over home Wi-Fi (`--lan`) |
 | Audio (`littlebot/audio`) | 🧪 | 20 synthesised gentle sound effects, melody synth, espeak-ng voice (real), half-duplex, volume ceiling, privacy, device fallback, OpenAI TTS/STT (mock transport) | USB speaker + mic on Pi (PipeWire/ALSA), VAD threshold, real STT (Vosk/OpenAI) |
 | Vision (`littlebot/vision`) | 🧪 | Detector on sample photos, tracker + presence hysteresis, mirroring, reconnect, privacy release, pause during video, reduced rate while asleep | USB UVC camera, Pi CPU, mirror direction on the assembled robot, gestures (experimental) |
-| Media (`littlebot/media`) | 🧪 / ⛔ | Allowlist parsing, age gate, session/daily limits, official IFrame player page with stubbed YT, kiosk/desktop backends, Chromium cleanup | Real playback (blocked from sandbox), Pi 5 2 GB memory/CPU with Chromium |
-| Brain (`littlebot/brain`, `safety/content.py`) | ✅ (mock) / 🧪 (cloud) | Mock conversations, code-enforced reply validation, PII scrubbing, rate/budget limits, provider gating by age/privacy/offline | Real Anthropic/OpenAI calls (needs a paid API key) |
-| Motion (`littlebot/motion`) | 🧪 | Datasheet-exact PCA9685 register emulation, limits, eased interpolation, gestures, latched e-stop, two-key arming | PCA9685 + MG90S servos, calibration, mechanical safety (**physical motion disabled**) |
+| Media (`littlebot/media`) | 🧪 / ⛔ | Allowlist parsing, age gate, session/daily limits, official IFrame player page with stubbed YT, kiosk/desktop backends, Chromium cleanup | Real playback (blocked from sandbox), Pi 5 4 GB memory/CPU with Chromium |
+| AI voice + brain (`littlebot/assistant`, `littlebot/brain`, `safety/content.py`) | 🧪 | Code-enforced reply validation, PII scrubbing, parent alerts, daily cap, gating by age/privacy/offline (`assistant/care.py`) | Real calls on the robot (needs paid API keys) |
+| Motion (`littlebot/motion`) | 🧪 | Limits, eased interpolation, gestures, latched e-stop, two-key arming, the RP2040 base link (wheels + servos) | MG90S servos on the RP2040 base, their ranges, mechanical safety (**physical motion disabled**) |
 | Pi deployment (`scripts/`, `docs/`) | 🛠️ | Shell scripts `bash -n` + shellcheck clean, systemd units verified with `systemd-analyze`, installer dry run, diagnose/perf tools run here | Everything on the actual Pi 5 |
 
 ## Test suite
@@ -130,12 +130,14 @@ tunnels; rebinding pages never send "localhost"); LAN mode is plain HTTP (truste
 - **LittleBot's own ears, its word spotter and the smoother voice have not run on the robot yet.** Their numbers come
   from simulated rooms and recordings (`docs/EARS.md`); `audio.ears: off` brings the old way back.
 - Performance numbers are desktop measurements unless they say otherwise (`docs/PERFORMANCE.md`).
-- **YouTube playback is unverified** (sandbox network blocked by YouTube). Chromium on a 2 GB Pi 5 is
-  expected to be tight; fallbacks are documented in `docs/YOUTUBE_ON_PI.md`.
+- **YouTube playback is unverified** (sandbox network blocked by YouTube). Chromium on the 4 GB Pi 5 should
+  fit (it was expected to be tight on 2 GB); fallbacks are documented in `docs/YOUTUBE_ON_PI.md`.
 - **Speech recognition**: with default settings and no Vosk model or cloud key, real microphone speech
-  is detected but not transcribed (push-to-talk then says it didn't hear). Simulated speech always works.
+  is detected but not transcribed. Simulated speech (the Simulator page) always works.
 - **Gesture (wave) detection** is experimental and off by default.
-- **Display**: the MPI3508 may not accept 480×320 over HDMI; 720×480 fallback documented. Touch on Pi 5 unverified.
+- **Display**: the 7" GeeekPi 1024×600 HDMI screen (Nov 2026, replacing the 3.5" MPI3508): cards and games
+  draw at its 1024×600, the face at 546×320 scaled up. Its mode, USB touch and current draw are unverified on
+  the robot. The 3D-printed head was designed for the 3.5" screen and doesn't take the 7" one.
 - **Power**: the power bank is unverified; a 5 V/3 A source limits USB peripherals to 600 mA total.
 - **Servos**: physical motion is disabled in configuration and requires calibration plus per-session parent arming.
 - **Physical toy safety is not established by software tests.** The enclosure must be evaluated for small

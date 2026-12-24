@@ -60,7 +60,7 @@ carries on behind it (``behind``): the watchdog keeps its clock running, so a ti
 voice at zero, LittleBot is kept awake for it, and the card comes back by itself once the screen has been free
 for BACK_AFTER (the card on top went, the video ended). Put away by hand (a tap on the presenter's eyes, Esc, the
 voice's "close": HIDDEN) it comes back only when a timer rings. A timer that already rang is let go when its card
-leaves. STOP ALL, sleep, the parent's switch and shutdown (ENDS_BEHIND) end the timers behind the screen too. A
+leaves; a reminder or alarm still ringing when another card covers it comes back once the screen is free. STOP ALL, sleep, the parent's switch and shutdown (ENDS_BEHIND) end the timers behind the screen too. A
 new timer joins the card behind the screen (littlebot/screens/cards/timer.py build), and ``command(...,
 card=...)`` steers it ("cancel the egg timer").
 
@@ -101,7 +101,7 @@ CARD_CLOSED = "screen.card_closed"  # {kind, reason}
 SCREEN_NEWS = "screen.news"  # {kind, title, text}: a quiet note for the live voice (CardHost.tell)
 KEEP_AWAKE = "screen.keep_awake"  # {kind}: a sticky card (a running timer) is still up
 
-VOICE_OWNERS = frozenset({"conversation", "live_voice"})
+VOICE_OWNERS = frozenset({"conversation", "live_voice", "assistant"})  # assistant: littlebot/assistant/session.py
 VOICE_RESOURCES = (Resource.FACE, Resource.AUDIO_OUT, Resource.MICROPHONE)
 GAME_STARTED = "game.started"  # littlebot.games.service.GAME_STARTED
 _STOP_STATES = {RobotState.SLEEPING.value, RobotState.ERROR.value, RobotState.PLAYING_MEDIA.value}
@@ -112,8 +112,8 @@ HEADLESS_AFTER = 0.6  # s without a drawn frame -> the watchdog advances the car
 KEEP_AWAKE_EVERY = 60.0
 MAX_DT = 0.1
 MAX_FRAME_ERRORS = 30
-TAP_MARGIN = 10  # px around the presenter's box that still count as a tap on the eyes
-DRAG_SLOP = 14  # canvas px a finger moves before a press becomes a drag (not a tap)
+TAP_MARGIN = 14  # px around the presenter's box that still count as a tap on the eyes
+DRAG_SLOP = 16  # canvas px (about 2.5 mm on the 7" glass) a finger moves before a press becomes a drag
 VOICE_FRESH = 0.35  # s a lip-sync level stays valid (the voice publishes ~30 a second while talking)
 MOUTH_RATE = 28.0
 INTRO_SECONDS = 1.0  # full frame rate while the card and presenter pop in
@@ -128,6 +128,9 @@ COVERED = ("replaced", "video started", "game started", "activity started", "rob
 HIDDEN = ("tap", "keyboard", "asked to", "asked in the voice chat", "parent")
 ENDS_BEHIND = ("stop all", "switched off", "shutdown", "robot sleeping", "robot error")
 MAX_BEHIND = 3
+# Cards the parent's "info cards" switch doesn't stop: LittleBot's own settings panel (a long hold), where that
+# switch is turned back on.
+ALWAYS_SHOWN = frozenset({"settings"})
 BACK_AFTER = 1.0  # s the screen stays free before a covered card comes back (a video or a game is taking it)
 
 
@@ -177,6 +180,10 @@ class _Behind:
     ticked: float
     awake_t: float
     free_since: float | None = None  # since when nothing else has had the screen
+    # Ringing already when it was covered: they moved on to something else, so it comes back once the screen is
+    # free, not at once (a ringing reminder took the screen back from the weather card they had just asked for
+    # within a quarter of a second; the robot, 2026-10-31). Ringing that starts behind the screen still comes at once.
+    rang: bool = False
 
 
 class _Host:
@@ -333,7 +340,7 @@ class ScreenService(Service):
 
     async def show(self, spec: dict[str, Any], *, source: str = "voice") -> dict[str, Any]:
         """Build ``spec`` and show it, replacing any current card (see the module docstring)."""
-        err = self._blocked()
+        err = self._blocked(str(spec.get("card") or "") if isinstance(spec, dict) else "")
         if err is not None:
             return self._result(False, err)
         from littlebot.screens import base  # noqa: PLC0415
@@ -346,7 +353,7 @@ class ScreenService(Service):
 
     def show_card(self, card: Card, *, source: str = "voice") -> dict[str, Any]:
         """Show an already-built card (it gets this service's host), replacing any current one."""
-        err = self._blocked()
+        err = self._blocked(str(getattr(card, "kind", "") or ""))
         if err is not None:
             return self._result(False, err)
         with self._lock:
@@ -467,7 +474,8 @@ class ScreenService(Service):
             return False
         now = self._clock()
         self._behind = [b for b in self._behind if b.card is not card][-(MAX_BEHIND - 1):]
-        self._behind.append(_Behind(card=card, hidden=hidden, ticked=now, awake_t=s.awake_t))
+        self._behind.append(_Behind(card=card, hidden=hidden, ticked=now, awake_t=s.awake_t,
+                                    rang=bool(getattr(card, "ringing", False))))
         log.info("card %s carries on behind the screen (%s)", card.kind, reason)
         return True
 
@@ -508,7 +516,8 @@ class ScreenService(Service):
                     awake.append(card.kind)
                 b.free_since = (b.free_since if b.free_since is not None else now) if free else None
                 back_now = not b.hidden and b.free_since is not None and now - b.free_since >= BACK_AFTER
-                if back is None and (ringing or back_now):
+                b.rang = b.rang and ringing  # (it stopped: the next ring is a new one)
+                if back is None and ((ringing and not b.rang) or back_now):
                     back = card
         for kind in awake:
             self._publish(KEEP_AWAKE, {"kind": kind})
@@ -809,9 +818,10 @@ class ScreenService(Service):
             self.last_error = error
         return {"ok": ok, "showing": self.describe(), "error": error}
 
-    def _blocked(self) -> str | None:
-        """Why a card can't go up right now: "disabled", "busy" or None."""
-        if not self.enabled:
+    def _blocked(self, kind: str = "") -> str | None:
+        """Why a card can't go up right now: "disabled", "busy" or None. LittleBot's own settings panel
+        (``ALWAYS_SHOWN``) opens with the info cards switched off: it is where they are switched back on."""
+        if not self.enabled and kind not in ALWAYS_SHOWN:
             return "disabled"
         ctx = self.ctx
         games = getattr(ctx, "games", None)
@@ -1045,6 +1055,9 @@ class ScreenService(Service):
 
     def _on_setting(self, event: Event) -> None:
         if event.get("key") == "screens.enabled" and not event.get("value"):
+            s = self._session
+            if s is not None and not s.ended and s.card.kind in ALWAYS_SHOWN:
+                return  # switched off in the settings panel itself: the panel stays
             self.close("switched off")
 
 

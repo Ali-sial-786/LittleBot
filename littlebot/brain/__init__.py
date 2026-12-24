@@ -1,22 +1,9 @@
-"""Conversation engine + AI providers (offline scripted mock / Anthropic / OpenAI).
+"""What the voices share for thinking: the text model (``text_model``: Claude with ChatGPT behind it), the Claude
+provider (``providers.claude``), the prompts' pieces (``prompts``: the child's age, the emergency hints), who
+LittleBot is (``identity``), what the family asked it to remember (``remembered``) and the face tags
+(``face_actions``).
 
-``create_service(ctx)`` returns a ``ConversationEngine`` implementing
-``core.interfaces.BrainAPI``. See docs/modules/brain.md and docs/AI_SAFETY.md.
+There is no conversation engine here any more: the old push-to-talk voice was removed, and the AI voice
+(littlebot/assistant) and its fallback GPT-Live (littlebot/chatgpt/live.py) use these modules. See
+docs/modules/brain.md.
 """
-
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:  # pragma: no cover
-    from littlebot.brain.conversation import ConversationEngine
-    from littlebot.core.context import RobotContext
-
-
-def create_service(ctx: "RobotContext") -> "ConversationEngine":
-    from littlebot.brain.conversation import ConversationEngine
-
-    return ConversationEngine(ctx)
-
-
-__all__ = ["create_service"]

@@ -60,7 +60,15 @@ from littlebot.voices.engine import (
 
 log = logging.getLogger("littlebot.voices")
 
-MODEL = "models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx"
+# WeSpeaker CAM++ (VoxCeleb): the fastest of the models sherpa-onnx can load and more accurate than the one before
+# it (VoxCeleb1 O / E / H equal error 0.80 / 0.93 / 1.86 %, WeSpeaker's own table; 512 numbers per voiceprint; 3 s
+# of speech in 0.04 s on a desktop CPU against 0.10 s for the ERes2Net before it and 0.37 s for ResNet293-LM, the
+# most accurate at 0.53 / 0.71 / 1.31 %: voices.model: models/wespeaker_en_voxceleb_resnet293_LM.onnx and
+# download_models.py speaker_best for that one). Speed comes first: conversations must not wait for it (the
+# owner, 2026-12-13). The older ERes2Net (192 numbers) is used while the new file hasn't been downloaded. A
+# voiceprint belongs to the model that made it: after the change everyone records their voice again.
+MODEL = "models/wespeaker_en_voxceleb_CAM++.onnx"
+OLDER_MODEL = "models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx"
 MATCH_THRESHOLD = 0.5  # default for voices.match_threshold (cosine similarity to a person's average)
 MATCH_MARGIN = 0.10  # ...and at least this much closer to them than to the next person
 MIN_SPEECH_S = 1.0  # identify() needs this much speech by default (pauses left out: about 1.5 s of talking)
@@ -227,7 +235,27 @@ class VoiceRecognition(Service):
         return self.models_problem()
 
     def _model_setting(self) -> str:
-        return str(getattr(getattr(self.ctx.config, "voices", None), "model", "") or MODEL)
+        """The model file to use: the configured one, or the older one while only that is on the robot."""
+        chosen = getattr(self, "_model_chosen", None)
+        if chosen is not None:
+            return chosen
+        wanted = str(getattr(getattr(self.ctx.config, "voices", None), "model", "") or MODEL)
+        chosen = wanted
+        if Path(wanted).name == Path(MODEL).name and not self._file(wanted).is_file() \
+                and self._file(OLDER_MODEL).is_file():
+            chosen = OLDER_MODEL
+            log.warning("voice recognition: the newer voice model isn't on the robot yet (scripts/download_models.py "
+                        "voices): the older one is used")
+        self._model_chosen = chosen  # for this run: the voiceprints kept belong to it
+        return chosen
+
+    def _file(self, setting: str) -> Path:
+        from littlebot.core.paths import PROJECT_ROOT  # noqa: PLC0415
+
+        p = Path(setting).expanduser()
+        if getattr(self, "_root", None) is not None:
+            return self._root / p.name
+        return p if p.is_absolute() else PROJECT_ROOT / p
 
     def model_path(self) -> Path:
         from littlebot.core.paths import PROJECT_ROOT  # noqa: PLC0415
@@ -248,7 +276,13 @@ class VoiceRecognition(Service):
             self._package = (sherpa_installed(), now)
         if not self._package[0]:
             return "no_package"
-        if not self.model_path().is_file():
+        # Looked at every 10 s, not at every call: the voice chat asks 50 times a second (session._pump), and with
+        # the disk busy (Chromium starting for a call) each look at the file took so long that the microphone ran
+        # ahead of it and the whole main loop stood still for over a minute (the robot, 2026-12-08).
+        seen = getattr(self, "_model_seen", None)
+        if seen is None or now - seen[1] > 10.0:
+            seen = self._model_seen = (self.model_path().is_file(), now)
+        if not seen[0]:
             return "no_model"
         return None
 

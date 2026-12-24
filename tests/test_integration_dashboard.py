@@ -129,9 +129,9 @@ def test_dashboard_drives_every_subsystem(live):
         time.sleep(0.05)
     assert wait_until(lambda: ctx.face.status()["gaze"]["x"] < 0.42, 4), ctx.face.status()
 
-    # Simulated speech -> mock conversation.
-    reply = ok(client.post("/api/sim/speech", json={"text": "what does a duck say?", "route": "brain"}))
-    assert "reply" in str(reply).lower()
+    # Simulated speech goes to the microphone (an activity that is listening hears it).
+    reply = ok(client.post("/api/sim/speech", json={"text": "what does a duck say?"}))
+    assert reply["route"] == "microphone"
     assert wait_until(lambda: ctx.state.state == RobotState.IDLE, 5)
 
     # Motion: gesture, e-stop latch, reset.
@@ -145,7 +145,7 @@ def test_dashboard_drives_every_subsystem(live):
     ok(client.put("/api/privacy", json={"camera_enabled": False}))
     assert wait_until(lambda: ctx.vision.status()["camera"] == "disabled", 3)
 
-    # AI page never exposes the key, only that one exists.
+    # The AI settings never expose the key, only that one exists.
     ai = ok(client.get("/api/ai"))
     assert FAKE_KEY not in str(ai)
 

@@ -7,8 +7,7 @@ into the next development session.
 
 Guides: [docs/PI_SETUP.md](docs/PI_SETUP.md) · [docs/DISPLAY_SETUP.md](docs/DISPLAY_SETUP.md) ·
 [docs/POWER.md](docs/POWER.md) · [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) ·
-[docs/PERFORMANCE.md](docs/PERFORMANCE.md) · [docs/MOTION_SAFETY.md](docs/MOTION_SAFETY.md) (servos;
-calibration format `config/calibration.example.yaml`)
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) · [docs/MOTION_SAFETY.md](docs/MOTION_SAFETY.md) (wheels and servos)
 
 **Ground rules:** power off before plugging anything into the GPIO header · official
 27 W PSU for all bring-up · servos stay disconnected until phase 12 · keep small parts
@@ -20,7 +19,7 @@ calibration format `config/calibration.example.yaml`)
 
 - [ ] Raspberry Pi 5 4 GB: no bent pins or damage; note board revision printed on it: ________
 - [ ] Official active cooler: fan blade free, thermal pads present, push-pins intact
-- [ ] DORHEA MPI3508 3.5" screen: glass not cracked, header socket straight
+- [ ] GeeekPi 7" 1024x600 touch screen: glass not cracked; HDMI cable and its USB (touch / power) cable in the box
 - [ ] InnoMaker U20CAM-1080P camera, mini USB microphone, mini USB speaker
 - [ ] Patriot 64 GB microSD, micro-HDMI to HDMI cable
 - [ ] Official Raspberry Pi 27 W USB-C PSU available for bring-up (borrow/buy one if not)
@@ -56,12 +55,15 @@ calibration format `config/calibration.example.yaml`)
 
 ## Phase 4 - Display (HDMI picture first, touch later)
 
-- [ ] Power off; connect the MPI3508 (HDMI0 port next to USB-C power); check it clears the
-      cooler fan (DISPLAY_SETUP.md §1) - fits directly / needs header extender / jumper wires
+- [ ] Power off; connect the 7" screen: HDMI from HDMI0 (next to USB-C power), its USB port to a Pi
+      USB port (DISPLAY_SETUP.md §1)
 - [ ] Boot. Picture? yes / no / garbled
-- [ ] `cat /sys/class/drm/card*-HDMI-A-1/modes` - EDID modes: ________
+- [ ] `cat /sys/class/drm/card*-HDMI-A-1/modes` - EDID modes (1024x600 listed?): ________
 - [ ] `.venv/bin/python scripts/diagnose.py --section display` saved
-- [ ] Pick the mode (DISPLAY_SETUP.md §3): option A / B (720x480) / C / D - chosen: ________
+- [ ] LittleBot's face fills the screen with no bars (`wlr-randr` says 1024x600 current); needed
+      `video=HDMI-A-1:1024x600@60` in cmdline.txt? yes / no
+- [ ] Coming from the 3.5" screen: old `display:` lines removed from config/local.yaml, `ads7846` overlay
+      removed from config.txt (DISPLAY_SETUP.md §7)
 - [ ] Screen blanking off (raspi-config -> Display Options)
 - [ ] Rotation needed? ______ (wlr-randr / Screen Configuration)
 - [ ] Do **not** run the vendor LCD-show script
@@ -126,9 +128,11 @@ calibration format `config/calibration.example.yaml`)
 
 ## Phase 11 - Touch (optional)
 
-- [ ] Follow DISPLAY_SETUP.md §5 (SPI + ads7846 overlay; back up config.txt first)
-- [ ] `dmesg | grep -i ads7846`, `/proc/bus/input/devices` shows the touchscreen
+- [ ] Follow DISPLAY_SETUP.md §3 (USB touch: no driver or overlay needed)
+- [ ] `grep -B1 -A4 -i -E 'touch|ctp' /proc/bus/input/devices` shows the touchscreen: name ________
 - [ ] `evtest`: taps register; corners roughly right; calibration needed? ______
+- [ ] A tap giggles, a 1 s hold opens the games menu, edge slides change volume / brightness
+- [ ] The screen's current on a USB power meter: ______ A (POWER.md §2)
 
 ## Phase 12 - Enclosure and child-safety review (before the child uses it)
 
@@ -154,18 +158,12 @@ calibration format `config/calibration.example.yaml`)
 
 - [ ] Read [docs/MOTION_SAFETY.md](docs/MOTION_SAFETY.md) completely; work through its
       verification checklist parts A-E alongside the steps below
-- [ ] Separate regulated 5-6 V >= 3 A servo supply with an easy-to-reach switch; PCA9685
-      V+ from it, VCC from Pi 3.3 V, **common ground** (POWER.md §5); never from the Pi's 5 V
-- [ ] `scripts/install_pi.sh --enable-i2c`, reboot;
-      `.venv/bin/python scripts/diagnose.py --section i2c --i2c-scan` -> PCA9685 at 0x40
-- [ ] Checklist parts A-C done -> in `config/local.yaml`: `motion.physical_enabled: true`
-      with `motion.backend` **still `mock`** (diagnose.py now says "calibration pending")
-- [ ] Practise first: `.venv/bin/python scripts/calibrate_servos.py --simulate`; then calibrate
-      each joint on hardware as MOTION_SAFETY.md section 5 describes (servo horns detached
-      for the first test). It writes `config/calibration.yaml` (format reference:
-      `config/calibration.example.yaml`)
-- [ ] diagnose.py: `motion_safety` reports "calibration valid; motion still simulated"
-- [ ] Only after checklist part D: `motion.backend: pca9685`; diagnose.py must not FAIL
+- [ ] Servos wired to the RP2040 base (GP14 head, GP15 left arm, GP16 right arm) and its 5 V, as
+      `hardware/enclosure_v5/WIRING.md` shows; never from the Pi's 5 V
+- [ ] `python3 scripts/base_test.py ping` answers; `base_test.py center` with the horns off, then fit them
+- [ ] Each joint's range found and set in `config/local.yaml` as MOTION_SAFETY.md section 6 describes
+- [ ] Only after checklist part D: `motion.servo_output: rp2040` (with `motion.physical_enabled: true`);
+      diagnose.py must not FAIL
       `motion_safety`; a parent arms motion in the dashboard after each start
 - [ ] Re-do the pinch-point and stability checks with the arms/head moving
 
@@ -190,8 +188,8 @@ Remove anything private (Wi-Fi names are not in these outputs; API keys never ar
    scenario and the `benchmark_face.py` output
 9. Logs from any failure: `journalctl --user-unit littlebot -b | tail -100`,
    `tail -50 data/logs/littlebot.log`, `journalctl -k -b | tail -50`
-10. Touch (if tried): `dmesg | grep -i ads7846`, `grep -A5 -i touch /proc/bus/input/devices`
-11. Physical notes: does the screen clear the cooler, enclosure temperature, anything
-    that did not fit, and the answers you wrote in the blanks above
+10. Touch (if tried): `grep -B1 -A4 -i -E 'touch|ctp' /proc/bus/input/devices`, `diagnose.py --section touch`
+11. Physical notes: how the 7" screen is mounted, enclosure temperature, anything that did not fit,
+    and the answers you wrote in the blanks above
 12. Servos (phase 13 only): `.venv/bin/python scripts/diagnose.py --section config --section i2c --i2c-scan --json`
-    and the `scripts/calibrate_servos.py` output (`config/calibration.yaml` contains no secrets)
+    and the `motion.servos` ranges you set in `config/local.yaml`

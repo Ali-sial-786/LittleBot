@@ -1,84 +1,78 @@
-"""Stand-alone "all servos off" command.
+"""Stand-alone "wheels stopped, servos limp" command for v5's RP2040 base.
 
-    python -m littlebot.motion off                 # real PCA9685 on /dev/i2c-1 at 0x40
-    python -m littlebot.motion off --bus 1 --address 0x40
-    python -m littlebot.motion off --simulate      # emulated chip (works anywhere)
+    python -m littlebot.motion off                       # the base on /dev/ttyAMA0
+    python -m littlebot.motion off --port /dev/ttyAMA0
+    python -m littlebot.motion off --simulate            # a pretend base (works anywhere)
 
-Used by scripts/safe_shutdown.sh when the app had to be killed and could not
-de-energise the servos itself. It only ever switches outputs OFF (full-off bit on
-every channel, then oscillator sleep): it never energises anything, so it needs no
-calibration or arming. Exit codes: 0 = outputs off (or no PCA9685/I2C present, so
-nothing can be driving servos), 1 = a PCA9685 answered but the off command failed.
+Used by scripts/safe_shutdown.sh when the app had to be killed and could not make the motors safe itself. The
+base's firmware keeps holding the servos where they were told until it hears ``OFF``, so this sends ``STOP`` (the
+wheels) and ``OFF`` (every servo limp). It never moves anything, so it needs no arming. Nothing else may hold the
+port meanwhile (LittleBot must be stopped). Exit codes: 0 = done (or there is no such port, so nothing can be
+driving the motors through it), 1 = the port is there but the base did not take the commands.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
-from typing import Any, Sequence
+from typing import Callable, Sequence
 
-from littlebot.motion.drivers import (
-    ALL_LED_OFF_H, FULL_BIT, MODE1, MODE1_ALLCALL, MODE1_SLEEP, MockPCA9685,
-)
+from littlebot.motion.rp2040 import LinkError, RP2040Link
 
-
-def switch_off(bus: Any, address: int) -> None:
-    """Two single-byte writes: every output full-off, then put the chip to sleep."""
-    bus.write_byte_data(address, ALL_LED_OFF_H, FULL_BIT)
-    bus.write_byte_data(address, MODE1, MODE1_ALLCALL | MODE1_SLEEP)
+OFF_LINES = ("STOP", "OFF")
 
 
-def _open_real_bus(bus_number: int) -> tuple[Any | None, str]:
-    try:
-        from smbus2 import SMBus
-    except ImportError:
-        return None, "smbus2 not installed - no PCA9685 can be in use by LittleBot"
-    try:
-        return SMBus(int(bus_number)), ""
-    except (OSError, FileNotFoundError) as e:
-        return None, f"/dev/i2c-{bus_number} not available ({e}) - I2C is off, nothing to switch off"
+def switch_off(link: RP2040Link) -> None:
+    """Wheels stopped, then every servo limp."""
+    for line in OFF_LINES:
+        link.send(line)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+class _PretendLink:
+    def __init__(self) -> None:
+        self.port = "simulated"
+        self.lines: list[str] = []
+
+    def send(self, line: str) -> None:
+        self.lines.append(line)
+
+    def close(self) -> None:
+        pass
+
+
+def main(argv: Sequence[str] | None = None, *, opener: Callable[[str], int] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m littlebot.motion", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
-    off = sub.add_parser("off", help="switch every PCA9685 servo output off")
-    off.add_argument("--bus", type=int, default=1, help="I2C bus number (default 1)")
-    off.add_argument("--address", type=lambda s: int(s, 0), default=0x40, help="PCA9685 address (default 0x40)")
-    off.add_argument("--simulate", action="store_true", help="use the emulated chip instead of real I2C")
+    off = sub.add_parser("off", help="stop the wheels and make every servo limp")
+    off.add_argument("--port", default="/dev/ttyAMA0", help="the base's UART (default /dev/ttyAMA0)")
+    off.add_argument("--simulate", action="store_true", help="use a pretend base instead of the UART")
     args = p.parse_args(argv)
 
     if args.simulate:
-        drv = MockPCA9685(address=args.address)
-        drv.set_pulse_us(0, 1500)  # something energised, so the demo shows it going off
-        switch_off(drv.bus, args.address)
-        left = drv.chip.energised_channels()
-        print(f"simulated PCA9685 at 0x{args.address:02x}: outputs off (energised channels now: {left or 'none'})")
-        return 0 if not left else 1
+        fake = _PretendLink()
+        switch_off(fake)  # type: ignore[arg-type]
+        print(f"simulated base: sent {', '.join(fake.lines)} (wheels stopped, servos limp)")
+        return 0
 
-    bus, why = _open_real_bus(args.bus)
-    if bus is None:
-        print(f"servos off: skipped - {why}")
+    if opener is None and not os.path.exists(args.port):
+        print(f"motors off: skipped - {args.port} not found (no RP2040 base on this machine)")
         return 0
     try:
-        try:
-            bus.read_byte_data(args.address, MODE1)
-        except OSError:
-            print(f"servos off: no PCA9685 answering at 0x{args.address:02x} on bus {args.bus} - nothing to switch off")
-            return 0
-        try:
-            switch_off(bus, args.address)
-        except OSError as e:
-            print(f"servos off: FAILED to write to the PCA9685 ({e}). Switch the SERVO SUPPLY OFF by hand.",
-                  file=sys.stderr)
-            return 1
-        print(f"servos off: all PCA9685 outputs at 0x{args.address:02x} switched off and chip put to sleep")
-        return 0
+        link = RP2040Link(args.port, opener=opener, probe_s=1.0)
+    except LinkError as e:
+        print(f"motors off: FAILED - {e}. Switch the robot OFF at its battery switch.", file=sys.stderr)
+        return 1
+    try:
+        switch_off(link)
+    except LinkError as e:
+        print(f"motors off: FAILED to send to the base ({e}). Switch the robot OFF at its battery switch.",
+              file=sys.stderr)
+        return 1
     finally:
-        try:
-            bus.close()
-        except Exception:  # noqa: BLE001
-            pass
+        link.close()
+    print(f"motors off: the base on {args.port} stopped the wheels and made the servos limp")
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -2,8 +2,8 @@
 
 A provider turns ``messages`` (``[{"role": "user"|"assistant", "content": str}, ...]``)
 plus a system prompt into one short reply. Providers never decide *whether* they may be
-used (age gate, parent opt-in, privacy, budget) - the ConversationEngine does that - and
-they never see camera data or unscrubbed personal information.
+used (age gate, privacy, the daily cap) - their callers do that (the AI voice's brain:
+littlebot/assistant/agent.py and care.py) - and they never see unscrubbed personal information.
 """
 
 from __future__ import annotations

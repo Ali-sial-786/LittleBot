@@ -41,6 +41,14 @@ keeps that voiceprint too, so it gets better over time (at most one every 2 minu
 at most 8 learned per person, the oldest go first; recordings are never pushed out by these).
 The little one's voice is never learned in a chat.
 
+**Check it works.** Profile → Who's who → **Who's talking?**: talk to LittleBot for 5 seconds and it says who it
+thinks you are and how close each person's voice is (it needs `voices.match_threshold`, 0.5, and to be clearly
+ahead of the next person). Nothing is recorded or learned by the check. If the right person is close but under the
+threshold, record their voice again from where they usually talk to the robot.
+
+**In the new assistant** (docs/ASSISTANT.md, "Who is talking"): the same recognition, put together over the whole
+conversation and with the faces in view, so a short "yes" doesn't lose track of who is talking.
+
 ## 2. What it does in a voice chat
 
 * **Who woke it.** With the switch on, the wake word keeps "Hey LittleBot" itself (and at most 5 s
@@ -58,6 +66,10 @@ The little one's voice is never learned in a chat.
   sounds like Sara, the voice is told they disagree and to ask, never to guess.
 * **When unsure, nothing.** Too little speech (under about 1.5 s of talking), a voice that isn't
   clearly one person's, two people at once: LittleBot says nothing about who it is.
+* **Their own calendar.** When it knows who is talking, "what's on today?" is that person's events
+  and the family's, and "add the dentist on Tuesday" goes on their own calendar
+  ([CALENDAR.md](CALENDAR.md), "Everyone's own calendar"). When it isn't sure, it gives everyone's,
+  each with whose it is, and asks whose calendar before adding.
 
 ### The `voice.speaker` event (for other parts of LittleBot)
 
@@ -156,6 +168,21 @@ context the robot didn't build, so check:
   `improve(heard)`, `forget(person_id)`, `status()`, `view()`, `blocked_reason()`.
 
 Config (`voices:` in `config/*.yaml`): `model` (path, default
-`models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx`), `match_threshold` (0.5), `threads`
-(2). Tests use `littlebot.testing.FakeSpeakerEngine` (fake speaker k is a steady tone) and
+`models/wespeaker_en_voxceleb_CAM++.onnx`), `match_threshold` (0.5), `threads` (2).
+
+**The model (since 2026-12-13): WeSpeaker CAM++**, the fastest speaker model sherpa-onnx can load and more
+accurate than the ERes2Net used before (equal error on VoxCeleb1's three test sets 0.80 / 0.93 / 1.86 %, by
+WeSpeaker's own table). Speed comes first, so a conversation never waits for it: 3 s of speech took 0.04 s on a
+desktop CPU, against 0.10 s for ERes2Net. 28 MB; get it with `.venv/bin/python scripts/download_models.py voices`.
+Until it is on the robot the older model is used. A voiceprint belongs to the model that made it, so **after the
+new model is installed everyone records their voice again** on Who's who. The most accurate model sherpa-onnx
+loads is WeSpeaker ResNet293-LM (0.53 / 0.71 / 1.31 %, 109 MB, about ten times slower): `download_models.py
+speaker_best` and `voices.model: models/wespeaker_en_voxceleb_resnet293_LM.onnx`.
+
+**Only the family's voices** (`assistant.listen_to: family` and `assistant.interrupt_voices: family`, the
+defaults): a turn is answered, and the voice is talked over, only by a voice on Who's who. Each decision is a log
+line (`family voice check: ... closest=0.62 ...`); `assistant.interrupt_voice_score` (0.4) is what an unsure
+match has to reach. With voice recognition off, the model missing or nobody recorded, LittleBot listens to
+anyone and the log says so. An answer never waits more than a quarter of a second for the check: after that
+the brain starts anyway, and the answer is dropped before it is heard if the voice turns out to be someone else's. Tests use `littlebot.testing.FakeSpeakerEngine` (fake speaker k is a steady tone) and
 `speaker_tone`; `tests/voices/test_voices_real_model.py` runs the real model when it is installed.

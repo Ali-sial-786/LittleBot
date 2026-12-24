@@ -1,7 +1,7 @@
 # Raspberry Pi setup
 
 How to go from an empty microSD card to LittleBot running on the Raspberry Pi 5 (4 GB)
-with its 3.5" HDMI screen, USB camera, USB microphone and USB speaker.
+with its 7" HDMI touch screen (1024x600), USB camera, USB microphone and USB speaker.
 
 > **Status.** LittleBot runs on a Raspberry Pi 5 that was set up this way (October 2026). Some steps haven't been
 > confirmed one by one; those say **UNVERIFIED**. A new robot starts with
@@ -11,8 +11,7 @@ with its 3.5" HDMI screen, USB camera, USB microphone and USB speaker.
 
 Related guides: [DISPLAY_SETUP.md](DISPLAY_SETUP.md) (screen and touch),
 [POWER.md](POWER.md) (power supply and power bank), [TROUBLESHOOTING.md](TROUBLESHOOTING.md),
-[PERFORMANCE.md](PERFORMANCE.md), and [MOTION_SAFETY.md](MOTION_SAFETY.md) (servos, calibration;
-format reference `config/calibration.example.yaml`).
+[PERFORMANCE.md](PERFORMANCE.md), and [MOTION_SAFETY.md](MOTION_SAFETY.md) (wheels and servos).
 
 ---
 
@@ -22,8 +21,8 @@ format reference `config/calibration.example.yaml`).
 - Patriot 64 GB A1/V30 microSD card and a card reader for your computer.
 - **For bring-up: the official Raspberry Pi 27 W USB-C power supply** (5.1 V / 5 A).
   Test the power bank only later, following [POWER.md](POWER.md).
-- Micro-HDMI to HDMI cable and the MPI3508 screen. A normal HDMI monitor/TV is handy
-  for the very first boot.
+- Micro-HDMI to HDMI cable and the GeeekPi 7" screen (with its USB cable for touch and power). A normal
+  HDMI monitor/TV is handy for the very first boot.
 - USB keyboard + mouse for the first boot (or set up SSH in Imager and skip them).
 - Your home Wi-Fi name and password.
 
@@ -48,7 +47,7 @@ format reference `config/calibration.example.yaml`).
 1. Insert the card, connect the screen (micro-HDMI port **HDMI0, next to the USB-C
    power socket**), keyboard/mouse, and *finally* the official power supply.
 2. The first boot resizes the file system and reboots once; give it 2-3 minutes.
-3. If the small screen shows nothing or a garbled picture, use a normal monitor for now
+3. If the 7" screen shows nothing or a garbled picture, use a normal monitor for now
    and come back to [DISPLAY_SETUP.md](DISPLAY_SETUP.md) later. Everything below also
    works over SSH: `ssh pi@littlebot.local`.
 4. Quick health check (before installing anything):
@@ -132,7 +131,7 @@ opencv-python-headless, pydantic-core, psutil), so nothing is compiled, versions
 the development machine, and an `apt upgrade` can never break the app's Python packages.
 The installer passes `--only-binary` for numpy / pygame-ce / OpenCV (and for PyAV, pylibsrtp,
 cryptography and google-crc32c in the live-voice step) so that, if a wheel is ever missing, pip
-fails within seconds instead of compiling for an hour and running a 2 GB Pi out of memory.
+fails within seconds instead of compiling for an hour and running the Pi out of memory.
 
 `--system-opencv` instead uses Debian's `python3-opencv` (+ `opencv-data` for the Haar
 cascade files) through a `--system-site-packages` venv. Choose it only if the pip
@@ -233,11 +232,9 @@ Typical edits after running the check scripts:
   device list (more robust than an index, which can change when USB devices move).
 - `camera.device`: `auto` normally finds the USB camera; set an index/path if not.
 - `audio.speaker.max_volume`: lower it if the speaker is loud at close range.
-- Keep `motion.physical_enabled: false` and `motion.backend: mock` - servos come last and
-  follow [MOTION_SAFETY.md](MOTION_SAFETY.md): calibration with `scripts/calibrate_servos.py`
-  runs with `physical_enabled: true` while `backend` is still `mock`, writes
-  `config/calibration.yaml` (format: `config/calibration.example.yaml`), and only then
-  `backend: pca9685`.
+- Keep `motion.physical_enabled: false` and `motion.servo_output: "off"` - the motors come last and
+  follow [MOTION_SAFETY.md](MOTION_SAFETY.md): the wheels need `physical_enabled: true`, the servos also
+  `servo_output: rp2040`, and a parent arms them on the dashboard after every start.
 
 API keys (only if you will use cloud AI) go into `.env`, never into YAML. Cloud AI
 stays off until a parent enables it in the dashboard, even with a key present.
@@ -435,6 +432,8 @@ LittleBot copies what can't be installed again **once a day by itself**, also wh
 **A damaged database repairs itself.** A power cut or a worn SD card can break `data/littlebot.db`. When LittleBot
 starts and finds it damaged, it puts it aside (`littlebot.db.damaged-…`) and takes the newest good copy; the
 dashboard's Settings page then says so. If that happens more than once, replace the SD card.
+The ChatGPT sign-in (`data/chatgpt_auth.json`) is deliberately left out: after a restore, sign
+in again on the Assistant page ([CHATGPT.md](CHATGPT.md)).
 
 ```bash
 .venv/bin/python scripts/backup.py                    # the copies there are

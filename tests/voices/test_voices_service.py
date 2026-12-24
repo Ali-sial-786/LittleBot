@@ -430,3 +430,23 @@ def test_get_voices_makes_one_and_keeps_it(vctx):
 
     first = get_voices(vctx)
     assert get_voices(vctx) is first and vctx.voices is first
+
+
+def test_the_older_model_is_used_until_the_newer_one_is_downloaded(tmp_path):
+    from pathlib import Path
+
+    from littlebot.testing import make_test_context
+    from littlebot.voices.service import MODEL, OLDER_MODEL, VoiceRecognition
+
+    ctx = make_test_context()
+    try:
+        assert Path(ctx.config.voices.model).name == Path(MODEL).name == "wespeaker_en_voxceleb_CAM++.onnx"
+        (tmp_path / Path(OLDER_MODEL).name).write_bytes(b"x")
+        older = VoiceRecognition(ctx, root=tmp_path)
+        assert older.model_path().name == Path(OLDER_MODEL).name == older.store.model  # its voiceprints stay in use
+        (tmp_path / Path(MODEL).name).write_bytes(b"x")
+        newer = VoiceRecognition(ctx, root=tmp_path)
+        assert newer.model_path().name == Path(MODEL).name == newer.store.model  # everyone records again
+        assert VoiceRecognition(ctx, root=tmp_path / "nothing").model_path().name == Path(MODEL).name
+    finally:
+        ctx.db.close()

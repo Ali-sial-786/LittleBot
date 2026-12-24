@@ -1,10 +1,11 @@
 // Camera: a live view from LittleBot's camera, for the logged-in parent only.
-// The page asks for one small JPEG after another (each request waits for the next new frame), draws it on a
-// canvas and lets it go: nothing is saved, on the robot or here. LittleBot shows a small camera sign on its own
+// The page opens one stream that carries JPEG after JPEG (falling back to one request per frame), draws the
+// newest on a canvas and lets it go: nothing is saved, on the robot or here. LittleBot shows a small camera sign on its own
 // screen while anyone watches. The view stops when you press Stop, leave the page, switch apps or lock the phone.
 
 import { get } from '../api.js';
 import { button, clear, h, icon, pageHead, setText, toast } from '../ui.js';
+import { drivePanel } from './drive_panel.js';
 
 const FPS_WINDOW_MS = 3000;
 const FRAME_TIMEOUT_MS = 8000; // the robot answers within ~2 s (a frame, or why there is none)
@@ -42,6 +43,7 @@ export default {
     let seq = 0;
     let state = 'idle';
     let inflight = null; // AbortController of the pending frame request
+    let canStream = true; // the robot has /api/camera/stream (an older one answers 404: one request per frame)
     let waitTimer = null, wakeWait = null;
     let info = null;
     const stamps = [];
@@ -62,15 +64,33 @@ export default {
     const startBtn = button('Start live view', { kind: 'primary', iconName: 'play', onClick: () => start() });
     const stopBtn = button('Stop live view', { kind: 'soft', iconName: 'square', onClick: () => stop() });
     const snapBtn = button('Take snapshot', { kind: 'soft', iconName: 'camera', onClick: () => snapshot() });
+    // Data saver: a 640 px picture at up to 10 a second (~0.25 MB/s), on by default away from home (Tailscale)
+    const SAVER_KEY = 'littlebot.camera.saver';
+    let saver = location.hostname.endsWith('.ts.net');
+    try { const s = localStorage.getItem(SAVER_KEY); if (s === '1' || s === '0') saver = s === '1'; } catch { /* private mode */ }
+    const saverBox = h('input', { type: 'checkbox' });
+    saverBox.checked = saver;
+    saverBox.addEventListener('change', () => {
+      saver = saverBox.checked;
+      try { localStorage.setItem(SAVER_KEY, saver ? '1' : '0'); } catch { /* private mode */ }
+      if (running) { interrupt(); } // the loop asks again at once, at the new size
+      refresh();
+    });
+    const saverRow = h('label', { class: 'cam-saver small' }, saverBox,
+      h('span', { text: ' Data saver: a smaller picture (for mobile data)' }));
     const facts = h('dl', { class: 'kv' });
 
+    const drive = drivePanel(app);
     view.append(
-      pageHead('Camera', 'See what LittleBot sees, live, on this phone or computer. Nothing is recorded.'),
+      pageHead('Camera & drive', 'See what LittleBot sees, live, and drive it from here. Nothing is recorded.'),
       h('div', { class: 'grid two' },
         h('section', { class: 'card cam-card' },
           h('div', { class: 'card-head' }, h('h2', {}, icon('camera'), 'Live view'), badge),
           stage,
-          h('div', { class: 'btn-row mt-2' }, startBtn, stopBtn, snapBtn)),
+          h('div', { class: 'btn-row mt-2' }, startBtn, stopBtn, snapBtn),
+          h('div', { class: 'mt-1' }, saverRow)),
+        drive.el),
+      h('div', { class: 'grid two mt-2' },
         h('section', { class: 'card' },
           h('div', { class: 'card-head' }, h('h2', {}, icon('shield'), 'While you watch')),
           h('ul', { class: 'cam-notes' },
@@ -120,6 +140,7 @@ export default {
     function badgeFor(d) {
       if (d.blocked === 'camera_off') return ['', 'Turned off'];
       if (d.blocked === 'paused') return ['warn', 'Paused'];
+      if (d.blocked === 'in_call') return ['warn', 'In a video call'];
       if (d.blocked === 'no_camera') return ['danger', d.camera === 'disconnected' ? 'Disconnected' : 'No camera'];
       if (d.blocked === 'unavailable') return ['', 'Not available'];
       if (d.simulated) return ['warn', 'Simulated'];
@@ -145,18 +166,73 @@ export default {
       if (bmp.close) bmp.close();
     }
 
+    // One response carrying frame after frame (8 bytes: length and sequence number, big-endian; then the JPEG), so
+    // there is no round trip per frame. Draws the newest complete frame and skips any that piled up meanwhile.
+    // Returns the number of frames shown, or null if this robot can't stream (the page then asks frame by frame).
+    async function streamFrames() {
+      const ctl = new AbortController();
+      inflight = ctl;
+      let timer = setTimeout(() => ctl.abort(), FRAME_TIMEOUT_MS);
+      const kick = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), FRAME_TIMEOUT_MS); };
+      let shown = 0;
+      try {
+        const res = await fetch(`/api/camera/stream?viewer=${viewer}&after=${seq}${saver ? '&small=true' : ''}`, { credentials: 'same-origin', cache: 'no-store', signal: ctl.signal });
+        if (res.status === 404 || res.status === 405) return null;
+        if (!res.ok) return 0; // the plain request that follows says why
+        if (!res.body || !(res.headers.get('content-type') || '').startsWith('application/octet-stream')) return null;
+        const reader = res.body.getReader();
+        let buf = new Uint8Array(0);
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done || !running || document.hidden) break;
+          kick();
+          const joined = new Uint8Array(buf.length + value.length);
+          joined.set(buf);
+          joined.set(value, buf.length);
+          buf = joined;
+          let newest = null;
+          while (buf.length >= 8) {
+            const dv = new DataView(buf.buffer, buf.byteOffset, 8);
+            const len = dv.getUint32(0);
+            if (buf.length < 8 + len) break;
+            newest = { jpeg: buf.slice(8, 8 + len), n: dv.getUint32(4) };
+            buf = buf.slice(8 + len);
+          }
+          if (!newest) continue;
+          try {
+            await draw(new Blob([newest.jpeg], { type: 'image/jpeg' }));
+          } catch { continue; } // one broken frame: wait for the next
+          seq = newest.n;
+          if (state !== 'live') { show('live'); setTimeout(refresh, 400); } // "Watching now" right away
+          tick();
+          shown += 1;
+        }
+        reader.cancel().catch(() => {});
+      } catch { /* aborted (Stop, page hidden) or the connection dropped */ } finally {
+        clearTimeout(timer);
+        if (inflight === ctl) inflight = null;
+      }
+      return shown;
+    }
+
     // ------------------------------------------------------------- frame loop
     async function loop() {
       if (looping) return;
       looping = true;
       try {
         while (running && !document.hidden) {
+          if (canStream) {
+            const shown = await streamFrames();
+            if (!running || document.hidden) break;
+            if (shown === null) canStream = false;
+            // the stream ended or didn't start: the plain request below brings a frame, or says why there is none
+          }
           const ctl = new AbortController();
           inflight = ctl;
           const timer = setTimeout(() => ctl.abort(), FRAME_TIMEOUT_MS);
           let res = null;
           try {
-            res = await fetch(`/api/camera/frame?viewer=${viewer}&after=${seq}`, { credentials: 'same-origin', cache: 'no-store', signal: ctl.signal });
+            res = await fetch(`/api/camera/frame?viewer=${viewer}&after=${seq}${saver ? '&small=true' : ''}`, { credentials: 'same-origin', cache: 'no-store', signal: ctl.signal });
           } catch { res = null; } finally { clearTimeout(timer); inflight = null; }
           if (!running || document.hidden) break;
           if (res && res.ok) {
@@ -261,7 +337,9 @@ export default {
       const others = Math.max(0, (lv.viewers || 0) - (running ? 1 : 0));
       const rows = [
         ['Camera', d.simulated ? 'Pretend camera (no real camera connected)' : badgeFor(d)[1]],
-        ['Picture', `${lv.width || 480} px wide, up to ${lv.max_fps || 8} frames a second`],
+        ['Picture', saver
+          ? `Data saver: ${lv.small_width || 640} px wide, up to ${lv.small_max_fps || 10} frames a second`
+          : `${lv.width || 480} px wide, up to ${lv.max_fps || 8} frames a second`],
         ['Watching now', lv.viewers ? `${lv.viewers} device${lv.viewers === 1 ? '' : 's'}${running && others ? ` (you and ${others} more)` : running ? ' (this one)' : ''}` : 'Nobody'],
       ];
       if (running && lv.encode_ms != null) rows.push(['Work on LittleBot', `${lv.encode_ms} ms per picture${lv.frame_kb ? `, ${lv.frame_kb} KB` : ''}`]);
@@ -303,6 +381,7 @@ export default {
 
     return {
       destroy() {
+        drive.destroy();
         clearInterval(statusTimer);
         document.removeEventListener('visibilitychange', onVisibility);
         window.removeEventListener('pagehide', onPageHide);

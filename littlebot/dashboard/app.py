@@ -3,14 +3,18 @@
 Security layers applied here (details in docs/modules/dashboard.md):
 
 * an outermost ASGI guard (:class:`RequestGuard`) that runs before routing and
-  before any body byte is read: ``Host`` allowlist (400, DNS-rebinding defence),
-  request-body caps (413: 64 KB, 16 KB under ``/player``; ``Content-Length`` is
+  before any body byte is read: requests through Tailscale Funnel refused (403: never on the public internet,
+  littlebot/dashboard/remote.py), ``Host`` allowlist (400, DNS-rebinding defence),
+  request-body caps (413: 64 KB, 16 KB under ``/player``, 50 MB for a wake word recording's upload;
+  ``Content-Length`` is
   checked up front and chunked bodies are cut off while streaming) and the
   client address for the auth failure accounting;
 * an HTTP middleware that, for every ``/api/*`` request except the public
   allowlist, resolves the session cookie (401 if missing / expired) and, for
   state-changing methods, checks the ``X-CSRF-Token`` header and the
-  Origin / Referer host (403 on mismatch);
+  Origin / Referer host (403 on mismatch); ``/hooks/doorbell/{secret}`` is outside ``/api`` on purpose (a phone
+  can't log in: the secret is its password; littlebot/dashboard/routes/doorbell_routes.py), the guard above still
+  applies; so is ``/share/{token}`` (one photo or video for a phone, littlebot/dashboard/routes/capture_routes.py);
 * security headers on every response (CSP, X-Frame-Options, nosniff ...);
 * exception mapping: PermissionError -> 403, KeyError -> 404, ValueError -> 422,
   with sanitised validation errors (request values are never echoed back).
@@ -33,13 +37,15 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from littlebot.core.context import RobotContext
 from littlebot.dashboard.auth import CSRF_HEADER, SESSION_COOKIE, AuthManager, current_client
 from littlebot.dashboard.deps import DashState
+from littlebot.dashboard.remote import FUNNEL_HEADER
+from littlebot.dashboard.routes.assistant_routes import TALK_MAX_BYTES, TALK_PATH
+from littlebot.dashboard.routes.wake_clip_routes import MAX_UPLOAD_BYTES, UPLOAD_PATH
 
 log = logging.getLogger("littlebot.dashboard")
 
 # Parent-facing names for request fields (toasts read "Reply length must be 60 or less").
 FIELD_LABELS = {
-    "max_words": "Reply length", "max_requests_per_hour": "Requests per hour",
-    "max_requests_per_day": "Requests per day", "daily_budget_usd": "Daily budget",
+    "max_words": "Reply length",
     "session_limit_minutes": "Session limit", "daily_limit_minutes": "Daily limit",
     "url": "Link", "title": "Title", "nickname": "Nickname", "birth_month": "Birth month",
     "age_months": "Age", "favourite_animals": "Favourite animals", "favourite_songs": "Favourite songs",
@@ -82,11 +88,17 @@ SETUP_CODE_PATHS = frozenset({"/api/session", "/api/setup"})
 # /player uses the media module's own, smaller cap (littlebot.media.player_routes.MAX_BODY_BYTES).
 MAX_BODY_BYTES = 64 * 1024
 DEFAULT_PLAYER_MAX_BODY_BYTES = 16 * 1024
+# The one exception: UPLOAD_PATH, a recording of the family saying the wake phrase (MAX_UPLOAD_BYTES;
+# littlebot/dashboard/routes/wake_clip_routes.py)
 UNKNOWN_HOST_MESSAGE = ("Unknown host name. Open the dashboard at the address LittleBot shows in its "
                         "console (or add this name to dashboard.allowed_hosts).\n")
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# Paths served by other modules' routers that set their own security headers.
-EXTERNAL_PREFIXES = ("/player",)
+FUNNEL_HEADER_B = FUNNEL_HEADER.encode("latin-1")  # ASGI header names are lower-case bytes
+FUNNEL_MESSAGE = ("LittleBot's dashboard is never on the public internet. This request came through Tailscale "
+                  "Funnel: switch Funnel off on the robot (tailscale funnel reset). Use the Tailscale app instead.\n")
+# Paths served by other modules' routers that set their own security headers (/share: a photo or video for a
+# phone, littlebot/dashboard/routes/capture_routes.py).
+EXTERNAL_PREFIXES = ("/player", "/share/")
 
 CONTENT_SECURITY_POLICY = "; ".join([
     "default-src 'self'",
@@ -95,7 +107,7 @@ CONTENT_SECURITY_POLICY = "; ".join([
     "img-src 'self' data: https://i.ytimg.com",  # YouTube thumbnails for approved videos
     "connect-src 'self'",
     "font-src 'self'",
-    "media-src 'none'",
+    "media-src 'self' data:",  # the Photos page's own videos; an answer's sound for the phone (a data: WAV)
     "object-src 'none'",
     "frame-src 'none'",
     "frame-ancestors 'none'",
@@ -112,7 +124,7 @@ PAGE_HEADERS = {
     "X-Frame-Options": "DENY",
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Resource-Policy": "same-origin",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Permissions-Policy": "camera=(), microphone=(self), geolocation=(), payment=(), usb=()",
 }
 
 
@@ -256,6 +268,7 @@ class RequestGuard:
         self.dash = dash
         self.max_body = int(max_body)
         self.player_max_body = int(player_max_body)
+        self._funnel_logged = False
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -270,11 +283,25 @@ class RequestGuard:
             elif key == b"content-length":
                 length = value
         host = hosts[0] if len(hosts) == 1 else (None if not hosts else "")  # several Host headers: refuse
+        if any(key == FUNNEL_HEADER_B for key, _v in scope.get("headers") or ()):
+            # tailscale serve marks requests that came through Funnel (the public internet): never answered,
+            # whatever Tailscale's settings looked like at the last check (littlebot/dashboard/remote.py)
+            if not self._funnel_logged:
+                self._funnel_logged = True
+                log.warning("dashboard: a request through Tailscale Funnel (the public internet) was refused; "
+                            "switch Funnel off on the robot: tailscale funnel reset")
+            await _apply_headers(path, PlainTextResponse(FUNNEL_MESSAGE, status_code=403,
+                                                         headers={"Cache-Control": "no-store"}))(scope, receive, send)
+            return
         if not self.dash.hosts.allowed(host, scope.get("server")):
             self.dash.hosts.note_rejected(host)
             await _unknown_host(path)(scope, receive, send)
             return
         limit = self.player_max_body if path == "/player" or path.startswith("/player/") else self.max_body
+        if path == UPLOAD_PATH:  # a wake word recording (only there, and only once logged in: the app checks that)
+            limit = MAX_UPLOAD_BYTES
+        elif path == TALK_PATH:  # one spoken message from the dashboard's microphone button (logged in only)
+            limit = TALK_MAX_BYTES
         if length is not None:
             try:
                 declared = int(length)

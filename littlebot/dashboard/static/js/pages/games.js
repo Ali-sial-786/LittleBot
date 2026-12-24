@@ -1,4 +1,5 @@
-// Games: start / stop the on-screen games (Bubble Pop, Memory Lights ...) and see what's playing.
+// Games: start / stop the on-screen games (Bubble Pop, Memory Lights ...) and the talking games (trivia,
+// categories ...), and see what's playing.
 
 import { get, post } from '../api.js';
 import { append, button, clear, fmtAge, h, icon, pageHead, setText } from '../ui.js';
@@ -30,10 +31,13 @@ function fmtClock(sec) {
 export default {
   mount(view, app) {
     let items = [];
+    let voice = [];
+    let voiceRunning = null;
     let status = null;
     let statusAt = 0;
     let minutes = loadMinutes();
     let lastFetch = 0;
+    let lastVoice = 0;
 
     const running = h('section', { class: 'card info game-running', hidden: true, 'aria-live': 'polite' });
     const unavailable = h('div', { hidden: true });
@@ -41,9 +45,15 @@ export default {
     const lengthChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'How long a game lasts' });
     const groups = GROUPS.map((g) => ({ ...g, grid: h('div', { class: 'act-grid game-grid' }), noteEl: h('p', { class: 'muted', text: g.note }) }));
     const cards = new Map();
+    const voiceCards = new Map();
+    const voiceGrid = h('div', { class: 'act-grid game-grid' });
+    const voiceSection = h('section', { class: 'stack-sm', 'aria-label': 'Talking games', hidden: true },
+      h('h2', { class: 'game-group-title', text: 'Talking games' }),
+      h('p', { class: 'muted', text: 'Played out loud, with the score on the screen. Press Play and LittleBot starts talking and listens for your answers, no “Hey LittleBot” needed. You can also just ask: “Hey LittleBot, let’s play trivia.”' }),
+      voiceGrid);
 
     view.append(
-      pageHead('Games', "Fun games on LittleBot's screen. Little ones tap and watch; big kids and grown-ups can play against LittleBot."),
+      pageHead('Games', "Fun games on LittleBot. Little ones tap and watch; big kids and grown-ups can play against LittleBot, on the screen or out loud."),
       h('div', { class: 'stack' },
         unavailable,
         running,
@@ -54,6 +64,7 @@ export default {
             lengthChips)),
         ...groups.map((g) => h('section', { class: 'stack-sm', 'aria-label': g.title },
           h('h2', { class: 'game-group-title', text: g.title }), g.noteEl, g.grid)),
+        voiceSection,
         h('div', { class: 'banner info' }, icon('info'), h('div', {},
           h('strong', { text: 'How to play' }),
           h('span', { text: "Tap LittleBot's screen (on the desktop simulator: click; keys 1-9 and space work too). "
@@ -84,6 +95,49 @@ export default {
         h('div', { class: 'act-foot' }, h('span', { class: 'muted', text: `About ${g.minutes} min` }), h('div', { class: 'btn-row' }, stopBtn, startBtn)));
       cards.set(g.id, { article, playing, startBtn, stopBtn });
       return article;
+    }
+
+    function voiceCard(g) {
+      const playing = h('span', { class: 'badge ok', hidden: true }, icon('play'), 'Playing');
+      const startBtn = button('Play', { kind: 'primary', iconName: 'play', ariaLabel: `Play ${g.name}`, onClick: () => startVoice(g) });
+      const stopBtn = button('Stop', { kind: 'danger-outline', iconName: 'square', onClick: stopVoice });
+      stopBtn.hidden = true;
+      const article = h('article', { class: 'card act game-card' },
+        h('div', { class: 'game-title' },
+          h('span', { class: ['game-emoji', 'aud-big'], 'aria-hidden': 'true', text: g.emoji || '🎲' }),
+          h('div', { class: 'grow' }, h('h3', { text: g.name }),
+            h('div', { class: 'meta' }, h('span', { class: 'badge brand', text: g.ages }), playing))),
+        h('p', { class: 'desc', text: g.description }),
+        g.how_to ? h('details', {}, h('summary', {}, icon('chevron', 'chev'), 'How to play'), h('div', { class: 'body' }, h('p', { text: g.how_to }))) : null,
+        h('div', { class: 'act-foot' }, h('span', { class: 'muted', text: 'Played by talking' }), h('div', { class: 'btn-row' }, stopBtn, startBtn)));
+      voiceCards.set(g.id, { article, playing, startBtn, stopBtn });
+      return article;
+    }
+
+    function renderVoice() {
+      voiceSection.hidden = !voice.length;
+      if (voiceCards.size !== voice.length) {
+        voiceCards.clear();
+        clear(voiceGrid);
+        for (const g of voice) voiceGrid.append(voiceCard(g));
+      }
+      for (const [id, c] of voiceCards) {
+        const on = voiceRunning?.game === id;
+        c.playing.hidden = !on;
+        c.stopBtn.hidden = !on;
+        c.startBtn.querySelector('span').textContent = on ? 'Restart' : 'Play';
+        c.article.classList.toggle('playing', on);
+      }
+    }
+
+    async function startVoice(g) {
+      const r = await app.act(() => post(`/games/voice/${encodeURIComponent(g.id)}/start`), `${g.name} started. LittleBot is talking.`);
+      if (r?.ok) { voiceRunning = r.voice_running || { game: g.id }; renderVoice(); }
+    }
+
+    async function stopVoice() {
+      const r = await app.act(() => post('/games/voice/stop'), 'Game stopped.');
+      if (r?.ok) { voiceRunning = null; renderVoice(); }
     }
 
     function renderList() {
@@ -170,6 +224,9 @@ export default {
         clear(unavailable).append(h('div', { class: 'banner warn' }, icon('alert'), h('div', {}, h('strong', { text: 'Games are unavailable' }), h('span', { text: 'The games module is not running on LittleBot.' }))));
       }
       items = res.items || [];
+      voice = res.voice || [];
+      voiceRunning = res.voice_running || null;
+      renderVoice();
       if (res.child_age_months != null) setText(groups[0].noteEl, `${groups[0].note} Your child is ${fmtAge(res.child_age_months)}.`);
       setStatus(res.status);
       renderList();
@@ -181,6 +238,10 @@ export default {
       } else if (Date.now() - lastFetch > 3000) { // no robot facade: ask the games API directly
         lastFetch = Date.now();
         get('/games/status').then(setStatus).catch(() => {});
+      }
+      if (voice.length && Date.now() - lastVoice > 5000) { // which talking game is on (it may have ended by itself)
+        lastVoice = Date.now();
+        get('/games').then((res) => { voiceRunning = res.voice_running || null; renderVoice(); }).catch(() => {});
       }
     }
 
