@@ -57,6 +57,7 @@ RATE = 48000  # WebRTC / Opus
 FRAME = RATE // 50  # 20 ms
 MOUTH_LEAD_S = 0.06  # report the mouth this early: polling (~20 Hz) and drawing the face take about that
 MAX_OUTPUT_DELAY_S = 0.5  # a reported speaker delay above this is nonsense: ignore it
+SPEAKER_LATENCY_S = 0.12  # the speaker's buffer: its callback has to wait its turn when LittleBot is busy
 # CarryFeed: while frames wait to be sent, each pause is cut to KEEP_PAUSE_S (enough to keep words apart);
 # the call is then back in real time at their first pause.
 KEEP_PAUSE_S = 0.3
@@ -492,8 +493,8 @@ class LiveAudio:
         self.voice = Playout(self.out_rate, now=self._now)
         with dev._PA_LOCK:  # noqa: SLF001 - same lock the audio service uses around PortAudio
             self._out_stream = sd.OutputStream(device=spk["index"], samplerate=self.out_rate, channels=self._out_channels,
-                                               dtype="float32", blocksize=self.out_rate // 50, latency="high",
-                                               callback=self._play_cb)
+                                               dtype="float32", blocksize=self.out_rate // 50,
+                                               latency=SPEAKER_LATENCY_S, callback=self._play_cb)
             dev._stream_opened()  # noqa: SLF001
             try:
                 self._in_stream = sd.InputStream(device=mic["index"], samplerate=self.mic_rate, channels=1,

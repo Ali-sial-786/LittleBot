@@ -1,8 +1,8 @@
 """Speaker and microphone backends, device enumeration and selection.
 
 Output backends (all take mono float32 audio and play it blocking, in the
-AudioService output thread, in small chunks so they can be interrupted and so
-volume changes apply immediately):
+AudioService output thread; a stop takes effect at once, a new volume within a
+third of a second):
 
 * ``SoundDeviceOutput``  PortAudio via ``sounddevice`` (preferred, desktop + Pi)
 * ``PygameMixerOutput``  SDL mixer fallback
@@ -56,6 +56,16 @@ STATUS_SIMULATED = "simulated"
 STATUS_DISCONNECTED = "disconnected"
 STATUS_UNAVAILABLE = "unavailable"
 STATUS_DISABLED = "disabled"
+
+# So much sound waits in the speaker's buffer. LittleBot is one busy program: while it draws a card or looks for a face,
+# the thread that feeds the speaker can wait its turn for a tenth of a second, and what PortAudio calls "high latency" is
+# only 35 ms. The buffer plays on meanwhile. Stopping drops it, so that is as quick as ever.
+RESERVE_S = 0.3
+MIC_RESERVE_S = 0.15  # the same for the microphone: nothing is lost while its thread waits its turn
+PACE_S = 0.02  # how often the buffer is filled up, a stop is noticed and the mouth moves on
+AFTER_S = 0.02  # when the buffer gave away the last of a sound, it is still on its way to the speaker this long
+HICCUP_S = 0.1  # the speaker is this far behind where it should be: it had to wait, the mouth waits too
+STUCK_S = 3.0  # a speaker that takes no sound for this long is gone
 
 # ------------------------------------------------------------------ PortAudio
 _PA_LOCK = threading.RLock()
@@ -328,6 +338,15 @@ def _rate_candidates(preferred: int, device_default: float) -> list[int]:
     return out
 
 
+def _piece(x: np.ndarray, start: int, end: int) -> np.ndarray:
+    """``x[start:end]``, with silence where it hasn't begun yet or is over."""
+    out = np.zeros(end - start, dtype=np.float32)
+    a, b = max(start, 0), min(end, len(x))
+    if b > a:
+        out[a - start:b - start] = x[a:b]
+    return out
+
+
 def _ramp(chunk: np.ndarray, g0: float, g1: float) -> np.ndarray:
     """Apply gain, ramping smoothly from g0 to g1 across the chunk (no zipper clicks)."""
     if len(chunk) == 0:
@@ -402,13 +421,14 @@ class SoundDeviceOutput(OutputBackend):
     real = True
 
     def __init__(self, device: int | str | None = None, sample_rate: int = 22050, *,
-                 latency: str | float = "high", block_frames: int = 1024, lead_in_seconds: float = 0.03) -> None:
+                 reserve_seconds: float = RESERVE_S, block_frames: int = 1024, lead_in_seconds: float = 0.03) -> None:
         super().__init__(sample_rate)
         self.device_spec = device
         self.preferred_rate = int(sample_rate)
-        self.latency = latency
+        self.reserve_seconds = float(reserve_seconds)
         self.block_frames = int(block_frames)
         self.lead_in_seconds = max(0.0, lead_in_seconds)
+        self.gaps = 0  # how often the sound stopped because the buffer ran empty
         self._index: int | None = None
         self._channels = 1
         self._stream: Any = None
@@ -452,7 +472,8 @@ class SoundDeviceOutput(OutputBackend):
             if self._stream is None:
                 with _PA_LOCK:
                     self._stream = sd.OutputStream(device=self._index, samplerate=self.sample_rate,
-                                                   channels=self._channels, dtype="float32", latency=self.latency)
+                                                   channels=self._channels, dtype="float32",
+                                                   latency=self.reserve_seconds)
                     _stream_opened()
             return self._stream
 
@@ -466,43 +487,65 @@ class SoundDeviceOutput(OutputBackend):
         if self._index is None:
             self.open()
         x = samples if sample_rate == self.sample_rate else dsp.resample(samples, sample_rate, self.sample_rate)
-        rate = float(self.sample_rate)
         try:
-            stream = self._ensure_stream()
-            latency = float(getattr(stream, "latency", 0.0) or 0.0)
-            if not stream.active:
-                stream.start()
-                # USB speakers often swallow the first few ms after waking up: lead in with silence
-                lead = int(self.lead_in_seconds * self.sample_rate)
-                if lead > 0:
-                    stream.write(self._frames(np.zeros(lead, dtype=np.float32)))
-            g_prev = ctrl.gain()
-            written = 0
-            for i in range(0, len(x), self.block_frames):
-                if ctrl.stopped:
-                    stream.abort()
-                    return False
-                chunk = x[i:i + self.block_frames]
-                g = ctrl.gain()
-                stream.write(self._frames(_ramp(chunk, g_prev, g)))
-                g_prev = g
-                written += len(chunk)
-                ctrl.progress(written / rate - latency)
-            # let the buffered tail play out while staying interruptible
-            end = time.monotonic() + latency
-            while time.monotonic() < end:
-                if ctrl.stop_event.wait(0.02):
-                    stream.abort()
-                    return False
-                ctrl.progress(written / rate - max(0.0, end - time.monotonic()))
-            stream.stop()
-            ctrl.progress(written / rate)
-            return True
+            return self._feed(self._ensure_stream(), x, ctrl)
         except AudioDeviceError:
             raise
         except Exception as e:  # noqa: BLE001 - PortAudioError (unplugged, busy...) and friends
             self._fail(e)
             raise AudioDeviceError(f"speaker failed: {e}") from e
+
+    def _feed(self, stream: Any, x: np.ndarray, ctrl: PlaybackControl) -> bool:
+        """Keep the speaker's buffer full until all of ``x`` was heard. It is looked after every :data:`PACE_S`
+        instead of waiting in ``write()``, so the mouth moves evenly and a stop is noticed at once."""
+        rate = float(self.sample_rate)
+        given = 0  # how much of x the speaker has got (below 0: the silence before it; beyond its end: after it)
+        if not stream.active:
+            stream.start()
+            given = -int(self.lead_in_seconds * rate)
+        first, room = given, self._free(stream)
+        gain, began, moved, last = ctrl.gain(), 0.0, time.monotonic(), float("-inf")
+        runs_out, gaps, silent = 0.0, 0, 0.0
+        while True:
+            if ctrl.stopped:
+                stream.abort()  # what is waiting in the buffer is dropped
+                return False
+            free, now = self._free(stream) if room else self.block_frames, time.monotonic()
+            taken = given - (room - free if room else self.reserve_seconds * rate)  # what the speaker has played
+            if taken > last or not room:
+                last, moved = taken, now
+            elif now - moved > STUCK_S:
+                raise TimeoutError(f"it has taken no sound for {STUCK_S:.0f} s")
+            if taken >= len(x) + AFTER_S * rate:
+                break
+            if free > 0:
+                g = ctrl.gain()
+                gap = bool(stream.write(self._frames(_ramp(_piece(x, given, given + free), gain, g))))
+                if gap and first < given < len(x):
+                    gaps, silent, began = gaps + 1, silent + max(0.0, now - runs_out), 0.0
+                gain, given = g, given + free
+            runs_out = now + (given - taken) / rate
+            # The speaker takes its sound in larger bites, the mouth should move evenly: from when it began
+            start = now - taken / rate
+            if taken > first and (not began or start < began or start > began + HICCUP_S):
+                began = start
+            ctrl.progress(min((now - began) if began else 0.0, len(x) / rate))
+            ctrl.stop_event.wait(PACE_S)
+        stream.abort()  # only silence is left in the buffer
+        ctrl.progress(len(x) / rate)
+        self.gaps += gaps
+        if gaps:
+            log.warning("audio: %d gap(s) in %.1f s of sound (%.0f ms): this computer was too busy to keep up", gaps,
+                        len(x) / rate, silent * 1000)
+        return True
+
+    @staticmethod
+    def _free(stream: Any) -> int:
+        """How much the speaker's buffer can take now (0: this system can't tell; then ``write()`` waits)."""
+        try:
+            return max(0, int(stream.write_available))
+        except (AttributeError, TypeError, ValueError):
+            return 0
 
     def _fail(self, e: BaseException) -> None:
         with self._lock:
@@ -830,7 +873,7 @@ class SoundDeviceInput(InputBackend):
             try:
                 with _PA_LOCK:
                     stream = sd.InputStream(device=self._index, samplerate=self._dev_rate, channels=self._dev_channels,
-                                            dtype="float32", blocksize=blocksize, latency="high",
+                                            dtype="float32", blocksize=blocksize, latency=MIC_RESERVE_S,
                                             callback=self._callback)
                     _stream_opened()
                 try:

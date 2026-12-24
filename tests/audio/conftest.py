@@ -30,43 +30,72 @@ class FakePortAudioError(Exception):
 
 
 class FakeOutputStream:
+    """A speaker with a buffer that plays ``sd.speed`` times as fast as a real one. ``audio()`` is what was heard."""
+
     def __init__(self, sd: "FakeSD", device: int, samplerate: float, channels: int, dtype: str = "float32",
                  latency: Any = None, **_kw: Any) -> None:
         if sd.fail_open:
             raise FakePortAudioError("Device unavailable")
         self.sd, self.device, self.samplerate, self.channels = sd, device, samplerate, channels
-        self.latency = 0.0
+        self.latency = latency if isinstance(latency, float) else 0.035  # what PortAudio makes of "high"
         self.active = False
         self.closed = False
         self.written = 0
+        self.heard = 0
         self.chunks: list[np.ndarray] = []
         self.aborted = 0
+        self._at = 0.0
+        self._dry = False
         sd.out_streams.append(self)
 
     def start(self) -> None:
-        self.active = True
+        self.active, self._at, self._dry = True, time.monotonic(), False
+
+    def _play(self) -> int:
+        """Play what was due since the last time; how many frames are still waiting."""
+        speed = self.samplerate * self.sd.speed
+        due = int((time.monotonic() - self._at) * speed) if self.active and not self.sd.stuck else 0
+        self._at += due / speed if self.active and not self.sd.stuck else 0.0
+        self._dry |= due > self.written - self.heard > 0
+        self.heard = min(self.written, self.heard + due)
+        return self.written - self.heard
+
+    @property
+    def write_available(self) -> int:
+        if not self.sd.tells_room:
+            raise AttributeError("write_available")
+        return int(self.latency * self.samplerate) - self._play()
 
     def write(self, data: np.ndarray) -> bool:
         assert data.ndim == 2 and data.shape[1] == self.channels and data.dtype == np.float32
         if self.sd.fail_write_after is not None and self.written >= self.sd.fail_write_after:
             raise FakePortAudioError("Unanticipated host error (device unplugged)")
+        while self.active and self._play() + len(data) > max(len(data), int(self.latency * self.samplerate)):
+            time.sleep(0.001)
         self.chunks.append(data.copy())
         self.written += len(data)
-        return False
+        dry, self._dry = self._dry, False
+        return dry
+
+    def _drop(self) -> None:
+        if self.active:
+            self._play()
+        self.active = False
+        self.chunks, self.written = [self.audio()], self.heard
 
     def stop(self) -> None:
-        self.active = False
+        self._drop()
 
     def abort(self) -> None:
-        self.active = False
+        self._drop()
         self.aborted += 1
 
     def close(self) -> None:
-        self.active = False
+        self._drop()
         self.closed = True
 
     def audio(self) -> np.ndarray:
-        return np.concatenate(self.chunks) if self.chunks else np.zeros((0, self.channels), np.float32)
+        return np.concatenate(self.chunks)[:self.heard] if self.chunks else np.zeros((0, self.channels), np.float32)
 
 
 class FakeInputStream:
@@ -128,6 +157,9 @@ class FakeSD:
         self.stereo_only: set[int] = {1}
         self.out_streams: list[FakeOutputStream] = []
         self.in_streams: list[FakeInputStream] = []
+        self.speed = 8.0
+        self.tells_room = True
+        self.stuck = False  # the speaker takes no more sound
         self.fail_write_after: int | None = None
         self.fail_open = False
         self.input_level = 0.1

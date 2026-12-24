@@ -84,8 +84,10 @@ def test_output_negotiates_rate_and_stereo_and_applies_gain(fake_sd):
     assert stream.channels == 2 and audio.shape[1] == 2  # stereo-only USB speaker: duplicated mono
     lead = int(out.lead_in_seconds * 48000)
     assert lead > 0 and not np.any(audio[:lead])  # silent lead-in when the stream (re)starts
-    assert len(audio) - lead == pytest.approx(0.3 * 48000, abs=2)  # resampled
+    sound = np.flatnonzero(np.abs(audio[:, 0]) > 1e-3)
+    assert sound[-1] - lead == pytest.approx(0.3 * 48000, abs=60)  # resampled, and heard to the end
     assert float(np.max(np.abs(audio))) == pytest.approx(0.25, abs=0.02)  # 0.5 amplitude * 0.5 gain
+    assert not stream.active
     out.release()
     assert stream.closed
 
@@ -105,6 +107,69 @@ def test_output_progress_and_stop(fake_sd):
     assert ok is False and fake_sd.out_streams[-1].aborted >= 1
     assert seen and seen == sorted(seen)
     out.release()
+
+
+def test_a_busy_moment_makes_no_gap(fake_sd, caplog):
+    """One program does everything: the thread that feeds the speaker has to wait its turn now and then."""
+    fake_sd.speed = 1.0
+    out = SoundDeviceOutput(None)
+    out.open()
+    slow = iter([0.0, 0.0, 0.0, 0.2])
+
+    def progress(_t: float) -> None:
+        time.sleep(next(slow, 0.0))
+
+    assert out.play(_tone(0.5), 22050, PlaybackControl(progress=progress)) is True
+    assert out.gaps == 0 and not caplog.records
+    # When it takes longer than the buffer lasts there is a gap. The rest is played all the same, and the log says so.
+    slow = iter([0.0, 0.0, 0.0, dev.RESERVE_S + 0.1])
+    assert out.play(_tone(0.8), 22050, PlaybackControl(progress=progress, label="speech:our secret")) is True
+    assert out.gaps == 1 and "1 gap(s) in 0.8 s of sound" in caplog.text and "secret" not in caplog.text
+
+
+def test_the_mouth_moves_evenly_and_in_time(fake_sd):
+    fake_sd.speed = 1.0
+    out = SoundDeviceOutput(None)
+    out.open()
+    seen: list[tuple[float, float]] = []
+    assert out.play(_tone(0.6), 22050, PlaybackControl(progress=lambda t: seen.append((time.monotonic(), t))))
+    at, said = np.array(seen).T
+    assert list(said) == sorted(said) and said[0] == 0.0 and said[-1] == pytest.approx(0.6)
+    behind = (at - at[0] - out.lead_in_seconds - said)[2:-1]
+    assert np.median(np.abs(behind)) < 0.015
+    assert np.median(np.diff(at)) < 0.03
+
+
+def test_a_stop_drops_what_is_still_waiting(fake_sd):
+    fake_sd.speed = 1.0
+    out = SoundDeviceOutput(None)
+    out.open()
+    stop = threading.Event()
+    threading.Timer(0.2, stop.set).start()
+    began = time.monotonic()
+    assert out.play(_tone(2.0), 22050, PlaybackControl(stop)) is False
+    assert time.monotonic() - began < 0.4
+    stream = fake_sd.out_streams[-1]
+    assert not stream.active and len(stream.audio()) < 0.4 * stream.samplerate
+
+
+def test_a_system_that_cannot_tell_how_full_the_buffer_is(fake_sd):
+    fake_sd.tells_room = False
+    out = SoundDeviceOutput(None)
+    out.open()
+    assert out.play(_tone(0.7), 22050, PlaybackControl()) is True
+    sound = np.flatnonzero(np.abs(fake_sd.out_streams[-1].audio()[:, 0]) > 1e-3)
+    assert sound[-1] - sound[0] == pytest.approx(0.7 * 48000, abs=60)
+
+
+def test_a_speaker_that_takes_no_more_sound_is_gone(fake_sd, monkeypatch):
+    monkeypatch.setattr(dev, "STUCK_S", 0.1)
+    fake_sd.stuck = True
+    out = SoundDeviceOutput(None)
+    out.open()
+    with pytest.raises(AudioDeviceError, match="speaker failed: it has taken no sound"):
+        out.play(_tone(0.5), 22050, PlaybackControl())
+    assert out.status == dev.STATUS_DISCONNECTED and fake_sd.out_streams[-1].closed
 
 
 def test_output_failure_mid_stream_then_reconnect(fake_sd):
