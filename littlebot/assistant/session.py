@@ -222,6 +222,7 @@ class VoiceSession:
         self.cfg = svc.ctx.config.assistant
         self.carry = carry
         self.opening = ""  # said first, before listening for them (a game started from a button)
+        self.question = ""  # their first words, tapped on the screen and not said (service.ask)
         self.source = source
         self.lease: Any = None
         self.audio: Any = None
@@ -353,6 +354,8 @@ class VoiceSession:
             if not self._ended.is_set():
                 if self.opening.strip():
                     self.announce(self.opening)
+                if self.question.strip():
+                    self.ask(self.question)
                 await self._main()
         except asyncio.CancelledError:
             self.end_reason = self.end_reason or "cancelled"
@@ -1083,6 +1086,11 @@ class VoiceSession:
         rem = hub.get("reminders") if hub is not None and hasattr(hub, "get") else None
         return not (rem is not None and _safe(rem.ringing))
 
+    def ask(self, text: str) -> None:
+        """Their words, tapped on the screen: answered as if they had been said."""
+        log.info("assistant: %d words tapped on the screen", len(_words(text)))
+        self._start_answer(text)
+
     def _start_answer(self, text: str, *, hold: float = 0.0) -> None:
         if self._end_after and self._answering():
             if len(_words(text)) <= SAYING_BYE_IGNORES:
@@ -1187,8 +1195,8 @@ class VoiceSession:
             if local is not None:
                 said_by, words, end = local
                 done.extend(_intent_done(said_by, words))
-                for s in _sentences(words):
-                    say(s)
+                for i, s in enumerate(_sentences(words)):
+                    say(s if i or s.expression else dataclasses.replace(s, expression=_face_for(said_by, words)))
                 if end:
                     self._end_after = said_by
             else:
@@ -1204,8 +1212,8 @@ class VoiceSession:
                     by_itself = await alone.answer(text, box, self.ctx)  # a timer, the time, a sum: no brain needed
                     if by_itself:
                         said_by, words = "alone", by_itself
-                    for s in _sentences(by_itself or self._sorry(result.error)):
-                        say(s)
+                    for i, s in enumerate(_sentences(by_itself or self._sorry(result.error))):
+                        say(s if by_itself or i else dataclasses.replace(s, expression="sad"))
                 self._start_quiet(box)
                 if getattr(result, "silent", False):
                     log.info("assistant: answered nothing ([silent]: taken as talk not meant for it)")
@@ -1354,6 +1362,8 @@ class VoiceSession:
                     done, sentence = False, "I couldn't reach Spotify just now."
                 return f"intent:{hit.name}", "" if done else str(sentence or ""), hit.end
             words = await intents.run(hit, box, self.ctx)
+            if hit.name in ("stop", "bye"):
+                self._end_voice_game()  # a riddle nobody finished took "play baby shark" for a guess, hours later
             if hit.name == "stop":
                 return "stop", "", True
             return f"intent:{hit.name}", words, hit.end
@@ -1386,6 +1396,12 @@ class VoiceSession:
         if name:
             log.info("assistant: routine %r matched", name)  # the brain runs it (its context note says how)
         return None
+
+    def _end_voice_game(self) -> None:
+        hub = getattr(self.ctx, "skills", None)
+        games = hub.get("voice_games") if hub is not None and hasattr(hub, "get") else None
+        if hasattr(games, "end_quietly"):
+            _safe(games.end_quietly)
 
     def _routine_named(self, text: str) -> str | None:
         """The family's routine whose phrase this is ("good night"), or None."""
@@ -2673,6 +2689,15 @@ def _intent_done(said_by: str, words: str) -> list[str]:
     if said.endswith("?"):  # "Whose phone should I send it to: Ali's or Sara's?": nothing done yet
         return [f'{tool}: not done yet, your instant command asked "{said}"']
     return [f"{tool}: done by your instant command" + (f', and you said "{said}"' if said else "")]
+
+
+# The face that goes with an answer LittleBot gives by itself (the brain picks its own).
+_FACES = {"intent:thanks": "affectionate", "intent:bye": "happy", "intent:ideas": "happy", "intent:photo": "excited",
+          "meeting": "happy"}
+
+
+def _face_for(said_by: str, words: str) -> str | None:
+    return "sleepy" if words in intents.ACK_NIGHT else _FACES.get(said_by)
 
 
 def _sentences(text: str) -> list[Sentence]:

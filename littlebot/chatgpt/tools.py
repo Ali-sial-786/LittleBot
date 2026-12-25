@@ -595,12 +595,15 @@ class RobotToolbox:
         ai_camera = bool(getattr(ctx.privacy, "ai_camera_enabled", False))
         from littlebot.brain.identity import creator  # noqa: PLC0415
 
+        from littlebot.assistant.ideas import summary  # noqa: PLC0415
+
         made_by = creator(ctx.config)
         lines = [
             f"I am {ctx.config.robot_name}, a small toy robot with an animated face on a screen, running on a "
             "Raspberry Pi." + (f" {made_by[0].upper() + made_by[1:]} built and programmed me." if made_by else "")
             + " A grown-up looks after my settings on my dashboard.",
-            "I can talk: typed chat, push to talk, and live voice chats with ChatGPT.",
+            "I can talk: say \"Hey LittleBot\" and ask, or type to me on the dashboard.",
+            summary(ctx),
             f"Faces I can make: {faces}.",
             ("I have a camera; I can look and say what I see when asked (the grown-up has allowed it)." if ai_camera
              else "I have a camera, but I only look for the AI when a grown-up switches that on in Privacy."),

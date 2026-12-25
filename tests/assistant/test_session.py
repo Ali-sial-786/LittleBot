@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from littlebot.assistant import events as ev
+from littlebot.assistant.intents import ACK_BYE, ACK_NIGHT, ACK_THANKS
 from littlebot.assistant.service import AssistantService
 from littlebot.brain.providers.base import ProviderReply
 from littlebot.core.state import RobotState
@@ -1962,5 +1964,31 @@ async def test_the_familys_own_good_night_is_not_just_a_goodbye(said: str, brain
         assert bool(asked.questions) is brain
         if brain:
             await _wait(lambda: "The lights are off." in " ".join(tts.said))
+    finally:
+        await svc.stop()
+
+
+@pytest.mark.parametrize("said, face, words", [("Good night.", "sleepy", ACK_NIGHT), ("Thank you!", "affectionate", ACK_THANKS),
+                                               ("Bye bye", "happy", ACK_BYE)])
+async def test_its_own_answers_have_a_face_too(said: str, face: str, words: tuple[str, ...]) -> None:
+    """The brain picks a face for what it says; "good night" and "you're welcome" are LittleBot's own, and had none."""
+    asked = Scripted([])
+    svc, stt, tts, _audio = _service(asked)
+    faces: list[str | None] = []
+    svc.ctx.bus.subscribe(ev.SENTENCE, lambda e: faces.append(e.data["expression"]))
+    ended: list[int] = []
+    game = SimpleNamespace(name="voice_games", active=None, handle_utterance=lambda _t: None,
+                           end_quietly=lambda: ended.append(1))
+    svc.ctx.skills = SimpleNamespace(get=lambda n: game if n == "voice_games" else None, hearing_words=lambda: [],
+                                     prompt_notes=lambda: "", context_notes=lambda: "", specs=lambda: [], owns=lambda _n: False)
+    await svc.start()
+    try:
+        assert (await svc.start_session(parent_present=True))["ok"]
+        await _wait(lambda: stt.stream is not None and svc.status().get("phase") == "listening")
+        stt.say(said)
+        await _wait(lambda: not svc.status()["active"])
+        assert " ".join(tts.said).rstrip(".!") in {w.rstrip("!") for w in words}
+        assert faces[0] == face and asked.questions == []
+        assert ended == ([] if said == "Thank you!" else [1])  # goodbye: a riddle nobody finished ends, too
     finally:
         await svc.stop()

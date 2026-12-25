@@ -275,6 +275,7 @@ address or where their school is.
 
 | Skill | Say | Notes |
 |---|---|---|
+| Ideas | "What can you do?", "What can I ask you?" | answered at once, with a card of six things to ask: only what is set up on this robot, others every time. Tap one and it is asked; one that would leave something behind (a reminder, a message) isn't done by a tap, LittleBot says how to say it (`littlebot/assistant/ideas.py`) |
 | Memory | "Remember that my sister's birthday is May 3rd", "What do you know about me?", "Forget my sister's birthday" | facts kept on the robot (SQLite); the recent ones go with every question |
 | Reminders & alarms | "Remind me at 6 to call mom", "Wake me at 7 on weekdays", "Snooze", "What are my reminders?" | announced by voice with a card, even outside a conversation |
 | Calendar | "What's on today?", "When is the dentist?", "Add the dentist on Tuesday at 3", "Move it to 4", "Cancel it", "What's on Sara's calendar?" | Google Calendar or a secret iCal address (read only), the family's and each grown-up's own: whoever is talking (voice or face) gets theirs and the family's. Set up on the dashboard (Assistant → Calendars and phones) or `scripts/setup_calendar.py [--person NAME]`: [CALENDAR.md](CALENDAR.md) |

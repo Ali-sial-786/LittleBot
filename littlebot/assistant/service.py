@@ -466,9 +466,10 @@ class AssistantService(Service):
         return out
 
     async def start_session(self, *, parent_present: bool = True, carry: Any = None,
-                            source: str = "wake", opening: str = "") -> dict[str, Any]:
+                            source: str = "wake", opening: str = "", question: str = "") -> dict[str, Any]:
         """As GPT-Live's: ``carry`` is what was said with the wake word (dropped by the caller if this fails).
-        ``opening``: words LittleBot says first, then it listens (a game started from a button)."""
+        ``opening``: words LittleBot says first, then it listens (a game started from a button). ``question``: their first
+        words, when they were tapped and not said (``ask``)."""
         reason = self.blocked_reason(parent_present)
         if reason:
             return {"ok": False, "error": reason, "detail": ERRORS[reason]}
@@ -479,6 +480,7 @@ class AssistantService(Service):
         self._loop = asyncio.get_running_loop()
         session = VoiceSession(self, carry=carry, source=source)
         session.opening = str(opening or "")
+        session.question = str(question or "")
         lease = lease_for(self, lambda why: self._end_threadsafe(why))
         if lease is None:
             return {"ok": False, "error": "busy", "detail": ERRORS["busy"]}
@@ -700,6 +702,24 @@ class AssistantService(Service):
         return " ".join(heard)
 
     # ------------------------------------------------------------ typed chat
+    async def ask(self, words: str, *, source: str = "touch") -> dict[str, Any]:
+        """Words tapped on the screen (an idea card), taken as if they had been said: in the conversation that is on, or
+        in a new one, which then listens for more ("Let's play trivia" needs their answers)."""
+        words = " ".join(str(words or "").split())[:200]
+        session = self._session
+        if words and session is not None and not session.ended:
+            session.ask(words)
+            return {"ok": True}
+        return await self.start_session(parent_present=True, source=source, question=words)
+
+    async def tell(self, words: str) -> None:
+        """Said now: in the conversation that is on, else just aloud (an idea card's "say it like this")."""
+        session = self._session
+        if session is not None and not session.ended:
+            session.announce(words)
+        else:
+            await self.speak(words)
+
     async def handle_text(self, text: str, *, speak: bool = False, source: str = "dashboard",
                           on_sentence: Callable[[str], Any] | None = None) -> dict[str, Any]:
         """The brain for typed words (the dashboard): ``{reply, tools, error, provider, model, ms}``. ``speak``: also

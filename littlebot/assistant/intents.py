@@ -239,6 +239,18 @@ class Intent:
     args: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
+# "What can you do?": what works on this robot, with a card of ideas to tap (littlebot/assistant/ideas.py). Only the
+# whole question: "what can you do with leftover rice?" is the brain's.
+WHAT_CAN_YOU_DO = _whole(
+    r"(?:(?:so|and|but|tell me|show me|can you tell me|can you show me) )*(?:"
+    r"what (?:(?:else|all|other things|things|stuff) )?(?:can|could|do) (?:you|little ?bot) (?:do|help(?: me| us)? with)"
+    r"(?: for (?:me|us))?|"
+    r"what (?:(?:else|all|things) )?(?:you|little ?bot) can do(?: for (?:me|us))?|"
+    r"what (?:(?:else|all|things|kind of things|sort of things) )?(?:can|could|should|do) (?:i|we) (?:ask|say to|tell)"
+    r"(?: you| little ?bot)?(?: to do)?|what are you able to do|what are your (?:skills|features|abilities)|"
+    r"how (?:do|can) (?:i|we) use you|give (?:me|us) (?:some )?ideas (?:of|for) what to ask(?: you)?)"
+    r"(?: today| now| then| again)?")
+
 # Dark mode (setting display.theme): "dark mode", "switch to night mode", "turn off dark mode", "light mode please".
 _SWITCH = r"(?:(?:switch|turn|go|change|put|set)(?: it| the screen| your screen| yourself)?(?: on| over| back)?(?: (?:to|into|in))? )"
 _THEME_WORD = r"(?: mode| theme)"
@@ -318,6 +330,8 @@ def match(text: str, *, media_on: bool = False, recording_on: bool = False, call
         return Intent("always_recording", args={"on": False})
     if STOP.match(t):
         return Intent("stop", "", end=True)
+    if WHAT_CAN_YOU_DO.match(t):
+        return Intent("ideas")
     if BYE.match(t):
         return Intent("bye", random.choice(ACK_NIGHT if _NIGHT.search(t) else ACK_BYE), end=True)
     if THANKS.match(t):
@@ -349,6 +363,10 @@ def match(text: str, *, media_on: bool = False, recording_on: bool = False, call
 async def run(intent: Intent, box: Any, ctx: Any) -> str:
     """Do it with LittleBot's toolbox; returns what to say (``intent.say`` unless the action says otherwise)."""
     name = intent.name
+    if name == "ideas":
+        from littlebot.assistant import ideas  # noqa: PLC0415
+
+        return await ideas.answer(ctx)
     if name == "close_card":
         result = await box.run("change_card", {"action": "close"})
         return intent.say if not str(result).startswith("error") else ""
