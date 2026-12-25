@@ -15,8 +15,9 @@ Both publish ``reminders.ringing`` {id, kind, label} and, when they end, ``remin
 reason: "stopped" | "snoozed" | "timeout" | "cancelled", until?}. A repeating one (daily, weekdays, weekly, chosen
 weekdays) moves on to its next time as soon as it rings; a one-off is deleted once it has rung.
 
-Missed while LittleBot was off (or its clock jumped): up to RING_LATE_S late still rings; up to MISSED_MAX_S late
-is announced once ("I missed a reminder while I was off: ..."); later than that it is dropped with a log line.
+Missed while LittleBot was off (or its clock jumped): up to RING_LATE_S late still rings; up to MISSED_MAX_S late (a
+reminder: MISSED_REMINDER_S) is announced once ("I missed a reminder while I was off: ..."); later than that it is
+dropped with a log line.
 
 Times are the home's (``info.timezone``, else the robot's own zone): see littlebot/skills/when.py.
 """
@@ -45,7 +46,8 @@ STOPPED = "reminders.stopped"  # {id, kind, label, reason, until?}
 TICK_S = 1.0
 RECHECK_S = 60.0  # the database is looked at at least this often (else only when something is due)
 RING_LATE_S = 300.0  # this late it still rings (the loop was busy, the clock was just set)
-MISSED_MAX_S = 2 * 3600.0  # later than this (LittleBot was off): dropped quietly
+MISSED_REMINDER_S = 24 * 3600.0  # a reminder is worth telling up to this late ("the cake, at 3 pm")...
+MISSED_MAX_S = 2 * 3600.0  # an alarm isn't: later than this (LittleBot was off): dropped quietly
 REMINDER_RING_S = 45.0  # a reminder's card rings this long (an alarm: skills.alarm_ring_seconds)
 BELL_EVERY_S = 2.5  # an alarm's bell (the sound is 1.6 s)
 FIRST_BELL_GAP_S = 6.0  # after the first bell: quiet while the announcement is said
@@ -288,7 +290,7 @@ class Reminders(Skill):
                 if late <= RING_LATE_S:
                     self._ring(item, now)
                     continue
-                if late > MISSED_MAX_S:
+                if late > (MISSED_REMINDER_S if item.kind == "reminder" else MISSED_MAX_S):
                     log.info("reminders: dropped %s %s that was due %d minutes ago (LittleBot was off)",
                              "an" if item.kind == "alarm" else "a", item.kind, late // 60)
                 else:
@@ -355,7 +357,8 @@ class Reminders(Skill):
         noun = "reminder" if len(missed) == 1 else "reminders"
         if all(it.kind == "alarm" for it in missed):
             noun = "alarm" if len(missed) == 1 else "alarms"
-        text = f"Sorry, I missed {'a' if len(missed) == 1 else len(missed)} {noun} while I was off: " + \
+        one = "an" if noun == "alarm" else "a"
+        text = f"Sorry, I missed {one if len(missed) == 1 else len(missed)} {noun} while I was off: " + \
             "; ".join(parts) + more + "."
         log.info("reminders: %d missed while off, announced", len(missed))
         self.announce(text, kind="reminder", urgent=False)

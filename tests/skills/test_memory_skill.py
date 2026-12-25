@@ -207,3 +207,30 @@ def test_helpers() -> None:
     assert norm("Ali's favourite colour is BLUE!") == "ali favorite color is blue"
     assert tokens("Amara's birthdays are fun") == {"amara", "birthday", "fun"}
     assert tokens("What does Mum like?") == {"mom"}
+
+
+@pytest.mark.parametrize("first, second", [
+    ("Zayn is allergic to cow's milk", "Zayn is allergic to soy milk"),  # the first allergy was forgotten
+    ("Zayn is badly allergic to peanuts", "Zayn is badly allergic to eggs"),
+    ("Zayn has soccer practice on Tuesday", "Zayn has soccer practice on Thursday"),
+    ("Grandma Ana's birthday is May 3", "Grandma Rosa's birthday is May 3"),
+    ("Zayn takes two drops of vitamin C every morning after breakfast with orange juice",
+     "Zayn takes two drops of vitamin D every morning after breakfast with orange juice"),
+    ("Ali's favourite fruit is mango", "Ali's favourite drink is mango"),
+])
+async def test_two_facts_that_differ_in_one_word_are_two_facts(mem: Memory, first: str, second: str) -> None:
+    assert (await run(mem, "remember", fact=first)).startswith("ok: remembered:")
+    assert (await run(mem, "remember", fact=second)).startswith("ok: remembered:")
+    assert set(mem.facts(5)) == {first, second}
+
+
+@pytest.mark.parametrize("old, new", [
+    ("Zayn's bedtime is 8 pm", "Zayn's bedtime is 9 pm"),
+    ("Zayn's shoe size is 24", "Zayn's shoe size is 25"),
+    ("Zayn's birthday is May 3", "Zayn's birthday is May 4"),
+    ("Aunt Sara lives in Hamilton", "Aunt Sara lives in Toronto"),
+])
+async def test_what_there_is_one_of_changes(mem: Memory, old: str, new: str) -> None:
+    await run(mem, "remember", fact=old)
+    await run(mem, "remember", fact=new)
+    assert mem.facts(5) == [new]

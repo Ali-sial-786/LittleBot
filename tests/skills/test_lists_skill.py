@@ -162,6 +162,12 @@ def test_names_and_items() -> None:
     assert guess_list(["call the bank", "email the school"]) == "to-do"
     assert guess_list(["a 2 kg bag of rice"]) == "shopping" and guess_list(["water the plants"]) == "to-do"
     assert guess_list(["sparkling water"]) == "shopping" and guess_list(["something odd"]) == "to-do"
+    for thing in ("cookies", "frozen fries", "fries", "fruit", "vegetables", "baby food", "cat food", "pies", "Tylenol",
+                  "veggies", "kiwis", "hot dogs", "birthday candles", "mozzarella"):
+        assert guess_list([thing]) == "shopping", thing
+    for job in ("give Zayn his medicine", "homework", "laundry", "order food for the party"):
+        assert guess_list([job]) == "to-do", job
+    assert item_norm("cookies") == item_norm("a cookie") and item_norm("berries") == item_norm("berry")
 
 
 async def test_a_list_named_by_its_items_is_the_list_they_are_on(ls: Lists) -> None:

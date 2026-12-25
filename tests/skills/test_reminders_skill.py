@@ -227,6 +227,29 @@ async def test_survives_a_restart_and_announces_what_it_missed(caplog: pytest.Lo
     assert not again.ringing()
 
 
+async def test_a_reminder_missed_by_hours_is_still_told() -> None:
+    """Off over the afternoon: "take the cake out" at 3 was dropped without a word."""
+    rig = Rig()
+    await rig.run("set_reminder", text="pick up the cake", when="at 3pm")
+    rig.clock.t = ts(2026, 10, 30, 22, 30)
+    again = Reminders(rig.ctx, now=rig.clock)
+    await again.start()
+    await again.stop()
+    await again.drain()
+    assert [s["text"] for s in rig.said] == ["Sorry, I missed a reminder while I was off: pick up the cake at 3 pm."]
+
+
+async def test_one_missed_alarm_is_an_alarm() -> None:
+    rig = Rig()
+    await rig.run("set_alarm", time="3pm")
+    rig.clock.t = ts(2026, 10, 30, 16, 0)
+    again = Reminders(rig.ctx, now=rig.clock)
+    await again.start()
+    await again.stop()
+    await again.drain()
+    assert rig.said[0]["text"].startswith("Sorry, I missed an alarm while I was off: ")
+
+
 async def test_a_little_late_still_rings_and_what_rang_at_shutdown_is_let_go() -> None:
     rig = Rig()
     await rig.run("set_alarm", time="2:30pm")

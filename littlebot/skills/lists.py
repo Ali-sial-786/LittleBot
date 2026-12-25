@@ -58,7 +58,9 @@ sauce salsa soup stock broth spice herb basil parsley cilantro coriander oregano
 diaper nappy wipe formula puree pouch toilet paper towel tissue napkin detergent soap shampoo conditioner toothpaste
 toothbrush deodorant razor lotion sunscreen dish dishwasher bleach sponge foil wrap bag trash garbage bin battery
 lightbulb bulb hummus pesto olive pickle margarine ghee paneer naan chapati atta dal basmati spaghetti macaroni
-lasagna pizza frozen fries waffle pancake syrup maple creamer kombucha lemonade smoothie protein bar
+lasagna pizza frozen fry waffle pancake syrup maple creamer kombucha lemonade smoothie protein bar
+fruit vegetable veggie salad food kiwi kiwis eggplant aubergine courgette asparagus beet radish leek quinoa cumin feta
+mozzarella parmesan ricotta cheerio seltzer brownie gum vitamin tylenol advil ibuprofen floss candle hotdog
 """.split())
 _QUANTITY = re.compile(r"^\d+(?:\.\d+)?\s*(?:%|x\b)?|\b(?:kg|g|lb|lbs|pounds?|litres?|liters?|l|ml|oz|ounces?|packs?|"
                        r"packets?|bags?|box(?:es)?|bottles?|cans?|tins?|dozen|cartons?|jars?|loa(?:f|ves)|bunch(?:es)?|"
@@ -100,9 +102,16 @@ def clean_item(value: Any, *, shopping: bool = False) -> str:
     return s
 
 
+# "cookies" was "cooky" and "pies" "py": on no shopping list, and "take the cookie off" found nothing.
+_IES = {"cookies", "brownies", "smoothies", "pies", "veggies", "ties", "movies", "hoodies", "onesies", "selfies",
+        "beanies", "booties", "birdies"}
+
+
 def _singular(w: str) -> str:
     if len(w) <= 3 or w.endswith(("ss", "us", "is")):
         return w
+    if w in _IES:
+        return w[:-1]
     if w.endswith("ies"):
         return w[:-3] + "y"
     if w.endswith("oes"):
@@ -133,7 +142,7 @@ def looks_grocery(item: str) -> bool:
     words = item_norm(item).split()
     if not words or looks_task(item):
         return False
-    return bool(_QUANTITY.search(item)) or any(w in _GROCERIES for w in words)
+    return bool(_QUANTITY.search(item)) or any(w in _GROCERIES for w in words) or words[-2:] == ["hot", "dog"]
 
 
 def guess_list(items: list[str]) -> str:
@@ -188,7 +197,8 @@ class Lists(Skill):
         """[{id, item}] on list ``name`` (a key or a name said), in the order they were added."""
         key = list_key(name)
         with self._lock:
-            return self._db().query(f"SELECT id, item, norm FROM {TABLE} WHERE list=? ORDER BY added, id", (key,))
+            rows = self._db().query(f"SELECT id, item FROM {TABLE} WHERE list=? ORDER BY added, id", (key,))
+            return [{**r, "norm": item_norm(str(r["item"]))} for r in rows]  # (one kept earlier may read otherwise)
 
     def names(self) -> list[tuple[str, int]]:
         """(list, how many items) for every list with something on it, the shopping and to-do lists first."""

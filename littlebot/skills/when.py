@@ -183,7 +183,19 @@ def days_from_text(text: str | None) -> frozenset[int]:
 _UNITS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
           "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
           "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19}
-_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "ninety": 90}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_ORDINALS = {w: i for i, w in enumerate(
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth "
+    "sixteenth seventeenth eighteenth nineteenth twentieth".split(), 1)} | {"thirtieth": 30}
+_ORDINAL_RE = r"(?:(?:twenty|thirty)[\s-]+)?(?:" + "|".join(sorted(_ORDINALS, key=len, reverse=True)) + ")"
+# Days with a name of their own: (month, day). "Christmas Day at 9" was 9 o'clock tonight.
+_HOLIDAYS = ((r"christmas\s+eve", (12, 24)), (r"(?:christmas|xmas)(?:\s+day)?", (12, 25)), (r"boxing\s+day", (12, 26)),
+             (r"new\s+year'?s?\s+eve", (12, 31)), (r"new\s+year'?s?(?:\s+day)?", (1, 1)), (r"hallowe'?en", (10, 31)),
+             (r"valentine'?s?(?:\s+day)?", (2, 14)), (r"canada\s+day", (7, 1)))
+# Words that say nothing about when. Any other word left over means the time was not understood (parse_when).
+_LOOSE = frozenset("a an the at on in by for of and or so to from around about roughly exactly sharp first thing early late "
+                   "later then this coming time my me it it's is be um uh er just maybe say like now again up ready until "
+                   "till before next".split())
 _UNIT_WORD = r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)"
 _SECONDS = {"s": 1, "sec": 1, "secs": 1, "second": 1, "seconds": 1, "m": 60, "min": 60, "mins": 60, "minute": 60,
             "minutes": 60, "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600, "d": 86400,
@@ -214,7 +226,22 @@ def _numbers(text: str) -> str:
     s = re.sub(r"\b(\d+)\s+(hours?|days?|weeks?|minutes?)\s+and\s+a\s+half\b",
                lambda m: f"{m.group(1)}.5 {m.group(2)}", s)
     s = re.sub(r"\b(\d{1,2})\s+oh\s+(\d)\b", r"\1:0\2", s)  # "seven oh five" -> 7:05
+    s = re.sub(r"\b(\d+)\s+hours?\s+and\s+(a|3)\s+quarters?\b",  # "an hour and a quarter"
+               lambda m: f"{m.group(1)} hours {15 if m.group(2) == 'a' else 45} minutes", s)
+    # "in 5 to 10 minutes": the first of them (better early than late)
+    s = re.sub(rf"\b(\d+)\s*(?:to|or|-)\s*\d+\s+(?={_UNIT_WORD}\b)", r"\1 ", s)
     return s
+
+
+def _ordinals(s: str) -> str:
+    """ "december first" -> "december 1st", "the twenty third of may" -> "23rd of may". Only beside a month: "first thing"
+    and "a second" are something else."""
+    def day(m: re.Match[str]) -> str:
+        words = re.split(r"[\s-]+", m.group("day"))
+        return m.group(0).replace(m.group("day"), f"{sum(_TENS.get(w, 0) + _ORDINALS.get(w, 0) for w in words)}th")
+
+    s = re.sub(rf"\b(?:{_MONTH_RE})\.?\s+(?:the\s+)?(?P<day>{_ORDINAL_RE})\b", day, s)
+    return re.sub(rf"\b(?P<day>{_ORDINAL_RE})\s+(?:of\s+)?(?:{_MONTH_RE})\b", day, s)
 
 
 def _clean(text: str) -> str:
@@ -227,7 +254,7 @@ def _clean(text: str) -> str:
     s = re.sub(r"\b(tomorow|tommorow|tommorrow|tmrw|tmr)\b", "tomorrow", s)
     s = re.sub(r"\b(?:to|tonite)night\b|\btonite\b", "tonight", s)
     s = s.strip(" .!?,;")
-    return " ".join(_numbers(s).split())
+    return " ".join(_numbers(_ordinals(s)).split())
 
 
 @dataclass
@@ -255,6 +282,17 @@ def _take(pattern: str, s: str) -> tuple[re.Match[str] | None, str]:
 
 def _repeat_phrase(s: str, p: _Parts) -> str:
     """ "every weekday", "daily", "every monday and wednesday", "on weekends", "mondays" -> ``p.repeat``."""
+    m, s2 = _take(rf"\b(?:(?:every|each|from)\s+)?({_DAY_RE})\s*(?:to|through|thru|until|till|-)\s*({_DAY_RE})\b", s)
+    if m:  # "Monday to Friday" (it was once, on Monday)
+        first, last = _DAY_NAMES[m.group(1)], _DAY_NAMES[m.group(2)]
+        p.repeat = frozenset((first + i) % 7 for i in range((last - first) % 7 + 1))
+        return s2
+    m, s2 = _take(rf"\b(?:every\s?day|daily)\s+(?:except|but(?:\s+not)?|apart\s+from|excluding|other\s+than)\s+(?:for\s+|on\s+)?"
+                  rf"((?:(?:the\s+)?(?:weekends?|{_DAY_RE})s?\b(?:\s*(?:,|and|&)\s*)?)+)", s)
+    if m:  # "every day except Sunday" (the first one was on Sunday)
+        left_out = {_day_number(w) for w in re.findall(rf"\b(?:{_DAY_RE})s?\b", m.group(1))}
+        p.repeat = EVERY_DAY - left_out - (WEEKEND_SET if "weekend" in m.group(1) else frozenset())
+        return s2
     m, s2 = _take(r"\b(?:every|each)\s+(?:single\s+)?(day|morning|afternoon|evening|night)\b|\b(daily|everyday|"
                   r"nightly)\b", s)
     if m:
@@ -341,6 +379,19 @@ def _day(s: str, p: _Parts) -> str:
     m, s = _take(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", s)
     if m:
         p.date = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m, s = _take(r"\b(?:on\s+)?(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?\b", s)
+    if m:  # "11/15" is the 15th of November; "5/6" could be either
+        a, b = int(m.group(1)), int(m.group(2))
+        if a <= 12 and b <= 12 and a != b:
+            raise WhenError(f"{m.group(0).strip()} could be two different days; say the month by its name")
+        year = int(m.group(3)) if m.group(3) else None
+        month, day = (a, b) if a <= 12 else (b, a)
+        p.date = (year + 2000 if year is not None and year < 100 else year, month, day)
+    for name, (month, day) in _HOLIDAYS:
+        m, s = _take(rf"\b(?:on\s+)?{name}(?![a-z'])", s)
+        if m:
+            p.date = (None, month, day)
+            break
     m, s = _take(rf"\b(?:on\s+)?(?:the\s+)?({_MONTH_RE})\.?\s+(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|th)?\b"
                  rf"(?:,?\s*(\d{{4}})\b)?", s)
     if m:
@@ -422,8 +473,8 @@ def _set_clock(p: _Parts, hour: str, minute: str, ampm: str | None, rest: str) -
     return rest
 
 
-def _hours(p: _Parts, *, day_given: bool, alarm: bool) -> list[int]:
-    """The 24-hour hour(s) ``p`` may mean, most likely first."""
+def _hours(p: _Parts, *, day_given: bool, alarm: bool, by_day: bool = True) -> list[int]:
+    """The 24-hour hour(s) ``p`` may mean, most likely first. ``by_day``: it is said in the daytime."""
     h = p.hour if p.hour is not None else 0
     if p.ampm == "24":
         return [h]
@@ -446,6 +497,8 @@ def _hours(p: _Parts, *, day_given: bool, alarm: bool) -> list[int]:
         if alarm:
             return [h]
         return [h] if h >= 7 else [h + 12]
+    if by_day and not alarm and 1 <= h <= 5:
+        return [h + 12]  # "remind me at 3", at ten past four: tomorrow afternoon, never at three in the morning
     return [h, h + 12]  # "at 6": whichever comes next
 
 
@@ -538,6 +591,11 @@ def parse_when(text: object, now: _dt.datetime, *, tz: _dt.tzinfo | None = None,
     s = _relative(s, p)
     s = _day(s, p)
     s = _time(s, p)
+    s = re.sub(rf"\bto\s+(?!\d|(?:{_DAY_RE}|{_MONTH_RE})\b)[a-z].*$", " ", s)  # "at 7 to call mom": what it is for
+    # What isn't understood is never left out in silence: "Christmas Day at 9" was 9 o'clock tonight.
+    left = [w for w in re.findall(r"[^\s,.;:!?-]+", s) if w not in _LOOSE]
+    if left:
+        raise WhenError(f"I couldn't understand '{' '.join(left)[:40]}' in '{raw[:60]}'; {HINT}")
     if p.rel is not None and p.rel <= 0:
         raise WhenError("that's no time from now; give a time in the future")
     if p.rel is not None and not (p.rel_day_unit and p.hour is not None):
@@ -555,7 +613,11 @@ def parse_when(text: object, now: _dt.datetime, *, tz: _dt.tzinfo | None = None,
         hour, p.minute = DAYPART_DEFAULT.get(p.daypart or "", DAY_DEFAULT)
         hours = [hour]
     else:
-        hours = _hours(p, day_given=named_day or bool(p.repeat), alarm=alarm)
+        local = now.astimezone(tz) if tz is not None else now
+        hours = _hours(p, day_given=named_day or bool(p.repeat), alarm=alarm, by_day=5 <= local.hour < 22)
+        if p.ampm is None and p.daypart is None and hours[0] < 12 and not p.repeat and _is_today(p, local.date()) and \
+                local_dt(local.date(), hours[0], p.minute, tz) <= now < local_dt(local.date(), hours[0] + 12, p.minute, tz):
+            hours = [hours[0] + 12]  # "today at 7", said at four: this evening (it was refused as passed)
     # Midnight, and "1 am tonight", are the end of the day they are said with.
     late = p.midnight or (p.daypart == "night" and p.hour is not None and hours[0] < 5)
     if p.repeat:
@@ -578,6 +640,14 @@ def parse_when(text: object, now: _dt.datetime, *, tz: _dt.tzinfo | None = None,
     if late:
         day += _dt.timedelta(days=1)
     return _finish(local_dt(day, hours[0], p.minute, tz), None, now, tz)
+
+
+def _is_today(p: _Parts, today: _dt.date) -> bool:
+    if p.date is not None:
+        return p.date in ((today.year, today.month, today.day), (None, today.month, today.day), (None, 0, today.day))
+    if p.weekday is not None:
+        return p.weekday == today.weekday() and not p.next_week and p.day_offset is None
+    return p.day_offset == 0
 
 
 def _first_day(p: _Parts, now: _dt.datetime, hour: int | None = None, minute: int = 0,

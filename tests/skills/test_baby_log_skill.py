@@ -105,6 +105,20 @@ async def test_asleep_over_midnight_counts_in_the_new_day(rig) -> None:
     assert "slept 4 hours" in await run(b, "baby_summary", day="yesterday")
 
 
+async def test_a_sleep_nobody_ended(rig) -> None:
+    """The waking up wasn't logged: she "slept 24 hours", that day and every day after, and was asleep all along."""
+    b, clock = rig
+    clock.t = NOW.replace(day=1, hour=20).timestamp()
+    await run(b, "log_baby", kind="sleep")
+    clock.t = NOW.replace(day=2, hour=12).timestamp()
+    assert b.sleep_now()[0] is False and "asleep" not in b.context_note() and "awake" not in b.context_note()
+    clock.t = NOW.timestamp()
+    assert "slept" not in await run(b, "baby_summary") and "slept" not in await run(b, "baby_summary", day="yesterday")
+    await run(b, "log_baby", kind="sleep", at="1 pm")
+    await run(b, "log_baby", kind="wake", at="2 pm")
+    assert await run(b, "baby_summary") == "ok: today so far: slept 1 hour"
+
+
 async def test_medicine_notes_undo_and_errors(rig) -> None:
     b, _ = rig
     out = await run(b, "log_baby", kind="medicine", detail="Tylenol", amount=2.5, unit="ml", at="noon")

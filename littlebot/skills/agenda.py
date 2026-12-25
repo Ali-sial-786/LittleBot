@@ -1090,7 +1090,7 @@ class Calendar(Skill):
                 first = _dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
             except ValueError:
                 raise AgendaError(f"{s[:20]} isn't a date") from None
-        elif s == "tomorrow":
+        elif s in ("tomorrow", "tomorrow morning", "tomorrow afternoon", "tomorrow evening", "tomorrow night"):
             first = today + _dt.timedelta(days=1)
         elif s == "yesterday":
             first = today - _dt.timedelta(days=1)
@@ -1110,6 +1110,8 @@ class Calendar(Skill):
             count = 7
         else:
             day = s.removeprefix("next ")
+            # "this Friday", "Friday afternoon", asked on a Friday at three: today (it was a week later)
+            day = re.sub(r"^this\s+|\s+(?:morning|afternoon|evening|night)$", "", day)
             if day in W.WEEKDAYS:
                 ahead = (W.WEEKDAYS.index(day) - today.weekday()) % 7
                 if s.startswith("next ") and ahead == 0:

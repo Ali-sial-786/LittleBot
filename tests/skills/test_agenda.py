@@ -10,6 +10,7 @@ import logging
 
 import pytest
 
+from littlebot.skills.agenda import AgendaError
 from littlebot.skills.hub import SkillHub
 from tests.skills.calendar_fakes import MONDAY_10, SECRET, TZ, Clock, FakeGoogle, make
 
@@ -116,6 +117,12 @@ async def test_days_in_words(env):
     assert cal.day_range("2026-11-11") == (_dt.date(2026, 11, 11), 1)
     assert cal.day_range("2026-11-11", 3) == (_dt.date(2026, 11, 11), 3)
     assert cal.day_range("the 11th") == (_dt.date(2026, 11, 11), 1)
+    for today in ("this monday", "monday afternoon", "on Monday evening"):  # asked on that Monday: it was a week on
+        assert cal.day_range(today) == (monday, 1), today
+    assert cal.day_range("friday night") == (_dt.date(2026, 11, 6), 1)
+    assert cal.day_range("tomorrow afternoon") == (monday + _dt.timedelta(days=1), 1)
+    with pytest.raises(AgendaError, match="which day"):  # (it was tomorrow)
+        cal.day_range("a week from tomorrow")
     out = await events(cal, **{"from": "tomorrow"})
     assert [(e["title"], e["time"]) for e in out["events"]] == [("Zayn's birthday", "all day"), ("Soccer",
                                                                                                  "6 pm to 7 pm")]

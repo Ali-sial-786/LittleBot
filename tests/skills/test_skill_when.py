@@ -57,7 +57,7 @@ def at(text: str, now: dt.datetime = NOW, **kw) -> str:
     ("at 6pm", "Fri 30 Oct 18:00"),
     ("6:30 p.m.", "Fri 30 Oct 18:30"),
     ("at 6", "Fri 30 Oct 18:00"),  # 6 am has passed: 6 pm
-    ("at 1", "Sat 31 Oct 01:00"),  # 1 pm has passed: 1 am
+    ("at 1", "Sat 31 Oct 13:00"),  # 1 pm has passed: tomorrow's, not one in the night
     ("18:30", "Fri 30 Oct 18:30"),
     ("at 730", "Fri 30 Oct 19:30"),
     ("seven thirty pm", "Fri 30 Oct 19:30"),
@@ -205,3 +205,48 @@ def test_saying_it_back() -> None:
     assert repeat_words(frozenset()) == "" and repeat_words(EVERY_DAY) == "every day"
     assert repeat_words({0, 2, 4}) == "every Monday, Wednesday and Friday"
     assert days_from_text(days_text({4, 0})) == frozenset({0, 4}) and days_from_text("x,9,") == frozenset()
+
+
+@pytest.mark.parametrize("text, expected", [
+    # words it didn't know were left out in silence, and the reminder came on another day
+    ("Christmas Day at 9", "Fri 25 Dec 09:00"),
+    ("new year's eve at 11:45 pm", "Thu 31 Dec 23:45"),
+    ("December first at 10 am", "Tue 01 Dec 10:00"),
+    ("the twenty third of november at noon", "Mon 23 Nov 12:00"),
+    ("11/15 at 3pm", "Sun 15 Nov 15:00"),
+    ("Monday to Friday at 6:30 am", "Mon 02 Nov 06:30 [every weekday]"),
+    ("every day except Sunday at 7 am", "Sat 31 Oct 07:00 [every Monday, Tuesday, Wednesday, Thursday, Friday and "
+                                        "Saturday]"),
+    ("in an hour and a quarter", "Fri 30 Oct 17:25"),
+    ("in 5 to 10 minutes", "Fri 30 Oct 16:15"),
+    ("in seventy minutes", "Fri 30 Oct 17:20"),
+    ("at 7 to call mom", "Fri 30 Oct 19:00"),
+    # the half of the day (it is ten past four in the afternoon)
+    ("at 3", "Sat 31 Oct 15:00"),
+    ("at 2:30", "Sat 31 Oct 14:30"),
+    ("at 5", "Fri 30 Oct 17:00"),
+    ("at 3 am", "Sat 31 Oct 03:00"),
+    ("today at 7", "Fri 30 Oct 19:00"),
+    ("this Friday at 7", "Fri 30 Oct 19:00"),
+    ("Friday at 3", "Fri 06 Nov 15:00"),
+])
+def test_what_families_say_in_the_afternoon(text: str, expected: str) -> None:
+    assert at(text, dt.datetime(2026, 10, 30, 16, 10, tzinfo=TZ)) == expected
+
+
+@pytest.mark.parametrize("text", ["the day after christmas at 9", "a week from tomorrow at 9", "tomorrow at bedtime",
+                                  "Saturday or Sunday at 9", "two days before easter at 5pm", "at 6 when dad is home"])
+def test_what_it_doesnt_understand_is_never_left_out(text: str) -> None:
+    """The brain is told, and gives the date itself: better than a reminder on the wrong day."""
+    with pytest.raises(WhenError, match="couldn't understand"):
+        at(text)
+
+
+def test_a_date_that_can_be_read_two_ways_is_asked_about() -> None:
+    with pytest.raises(WhenError, match="two different days"):
+        at("5/6 at 3pm")
+
+
+def test_at_night_an_early_hour_is_an_early_hour() -> None:
+    night = dt.datetime(2026, 10, 30, 23, 30, tzinfo=TZ)
+    assert at("at 4", night) == "Sat 31 Oct 04:00" and at("at 5:30", NOW, alarm=True) == "Fri 30 Oct 17:30"

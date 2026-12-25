@@ -46,6 +46,7 @@ _SYNONYMS = {"mum": "mom", "mother": "mom", "mommy": "mom", "mummy": "mom", "mam
              "enjoys": "love", "enjoy": "love", "adores": "love", "hates": "hate", "dislikes": "hate",
              "dislike": "hate", "allergic": "allergy", "allergies": "allergy", "intolerant": "allergy",
              "wifey": "wife", "hubby": "husband", "kids": "child", "kid": "child", "children": "child"}
+_UNITS = {"am", "pm", "kg", "lb", "lbs", "pounds", "cm", "inches", "feet", "years", "year", "old", "months"}
 _CAMERA = re.compile(r"\b(?:camera|webcam|cctv|footage|photos?|photographs?|pictures? of|selfies?|snapshots?|"
                      r"images? of|videos? of|what (?:i|you|he|she|they|we) (?:look|looks|looked) like|"
                      r"face ?prints?|(?:saw|seen|see) (?:on|through|with) (?:the |your )?(?:camera|eyes))\b", re.I)
@@ -127,13 +128,35 @@ def _first_word(text: str) -> str:
     return next((w for w in norm(text).split() if w not in _STOP), "")
 
 
+def _last_word(text: str) -> str:
+    """The value a fact ends with ("Hamilton"; of "9 pm" the 9)."""
+    return next((w for w in reversed(norm(text).split()) if w not in _STOP and w not in _UNITS), "")
+
+
+# What somebody has one of: said again with another value, it has changed. Everything else they can have several of:
+# "allergic to soy milk" after "allergic to cow's milk" forgot the first allergy, "soccer on Thursday" the one on Tuesday.
+_ONE_VALUE = {"favorite", "live", "called", "name", "nickname", "birthday", "bedtime", "size", "weigh", "tall", "age"}
+
+
 def _one_value_changed(new: str, old: str) -> bool:
     """ "Ali's favourite food is pizza" after "Ali's favourite food is sushi": the same fact with a new value (the
-    same subject and at least three words alike, one word different on each side)."""
+    same subject, something there is one of, at least three words alike, and only the last word different)."""
     a, b = tokens(new), tokens(old)
     subject = tokens(_first_word(new))
     return (len(a & b) >= 3 and len(a - b) == 1 and len(b - a) == 1 and _first_word(new) == _first_word(old)
-            and bool(subject) and subject <= a & b)
+            and bool(subject) and subject <= a & b and bool(_ONE_VALUE & a & b)
+            and a - b == tokens(_last_word(new)) and b - a == tokens(_last_word(old)))
+
+
+def _reworded(new: str, old: str) -> bool:
+    """The same fact in (nearly) the same words. Not when each has a word the other doesn't: in a long sentence that one
+    word is what it is about ("Zayn takes vitamin C / vitamin D every morning after breakfast ...")."""
+    a, b = tokens(new), tokens(old)
+    return _jaccard(a, b) >= NEAR_SAME and not (a - b and b - a and not _spelled_alike(a - b, b - a))
+
+
+def _spelled_alike(a: set[str], b: set[str]) -> bool:
+    return all(difflib.get_close_matches(w, list(b), n=1, cutoff=0.75) for w in a)
 
 
 class Memory(Skill):
@@ -371,10 +394,8 @@ class Memory(Skill):
                 replaced = str(hits[0][1]["fact"])
                 self._delete([int(hits[0][1]["id"])])
         key = norm(fact)
-        new_words = tokens(fact)
         for r in self._rows():
-            if r["norm"] == key or _jaccard(new_words, tokens(str(r["fact"]))) >= NEAR_SAME or \
-                    _one_value_changed(fact, str(r["fact"])):
+            if r["norm"] == key or _reworded(fact, str(r["fact"])) or _one_value_changed(fact, str(r["fact"])):
                 same = r["norm"] == key
                 self._db().execute(f"UPDATE {TABLE} SET fact=?, about=?, norm=?, updated=? WHERE id=?",
                                    (fact, about or r["about"], key, self.now(), r["id"]))

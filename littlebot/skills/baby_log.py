@@ -29,6 +29,7 @@ KEEP_DAYS = 60
 MAX_TEXT = 80
 MAX_AGO_S = 2 * 86400  # an entry for further back than this is refused (a misheard time)
 NOTE_HOURS = 24  # the context line covers this long
+MAX_SLEEP_S = 14 * 3600  # a sleep still open after this: nobody logged the waking up ("she slept 24 hours", every day)
 UNITS = {"oz": "oz", "ounce": "oz", "ounces": "oz", "fl oz": "oz", "ml": "ml", "mls": "ml", "millilitre": "ml",
          "millilitres": "ml", "milliliter": "ml", "milliliters": "ml", "cc": "ml", "min": "min", "mins": "min",
          "minute": "min", "minutes": "min", "mg": "mg", "g": "g", "grams": "g", "drops": "drops", "drop": "drops"}
@@ -237,7 +238,8 @@ class BabyLog(Skill):
     def sleep_now(self) -> tuple[bool, dict[str, Any] | None]:
         """(asleep now, the entry that started or ended the last sleep)."""
         row = self.last("sleep", "wake")
-        return (row is not None and row["kind"] == "sleep"), row
+        asleep = row is not None and row["kind"] == "sleep" and self.now() - float(row["at"]) < MAX_SLEEP_S
+        return asleep, row
 
     def day(self, since: float, until: float) -> dict[str, Any]:
         """The totals between ``since`` and ``until``."""
@@ -250,17 +252,19 @@ class BabyLog(Skill):
                 amounts[str(r["unit"])] = amounts.get(str(r["unit"]), 0.0) + float(r["amount"])
         slept = 0.0
         start: float | None = None
+        fell = 0.0  # when the sleep going on began (maybe before ``since``)
         before = self._db().query_one(f"SELECT kind, at FROM {TABLE} WHERE at<? AND kind IN ('sleep','wake') ORDER BY "
                                       "at DESC, id DESC LIMIT 1", (since,))
         if before is not None and before["kind"] == "sleep":
-            start = since  # asleep when the day began
+            start, fell = since, float(before["at"])  # asleep when the day began
         for r in rows:
-            if r["kind"] == "sleep" and start is None:
-                start = float(r["at"])
+            at = float(r["at"])
+            if r["kind"] == "sleep" and (start is None or at - fell >= MAX_SLEEP_S):
+                start = fell = at
             elif r["kind"] == "wake" and start is not None:
-                slept += float(r["at"]) - start
+                slept += at - start if at - fell < MAX_SLEEP_S else 0.0
                 start = None
-        if start is not None:
+        if start is not None and until - fell < MAX_SLEEP_S:
             slept += until - start
         return {"feeds": len(feeds), "amounts": amounts, "diapers": len(diapers),
                 "dirty": sum(1 for r in diapers if _DIRTY.search(str(r.get("detail") or ""))),
@@ -341,7 +345,7 @@ class BabyLog(Skill):
         if asleep and sleep_row is not None:
             parts.append(f"asleep since {self._clock(float(sleep_row['at']))} "
                          f"({span_words(now - float(sleep_row['at']))})")
-        elif sleep_row is not None and now - float(sleep_row["at"]) < NOTE_HOURS * 3600:
+        elif sleep_row is not None and sleep_row["kind"] == "wake" and now - float(sleep_row["at"]) < NOTE_HOURS * 3600:
             parts.append(f"awake since {self._clock(float(sleep_row['at']))}")
         return "Baby log: " + "; ".join(parts) + "." if parts else ""
 
