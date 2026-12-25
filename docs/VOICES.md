@@ -123,19 +123,19 @@ said was understood, and how much of *the others'* words came through.
 | | Everybody is heard (`anyone`) | Switch off | Switch on, nobody on Who's who | Switch on, all of them on it |
 |---|---|---|---|---|
 | Nobody else talks | 88 % | 88 % | 88 % | 88 % |
-| Somebody says something after each of their sentences | 93 % / 97 % | 90 % / 41 % | 90 % / 20 % | 91 % / 19 % |
-| Two others talk with each other in between | 87 % / 100 % | 83 % / 26 % | 87 % / 15 % | 86 % / 10 % |
-| Somebody talks on and on, also at the same time | 30 % / 60 % | 28 % / 23 % | 26 % / 9 % | 26 % / 6 % |
-| **All together** | 74 % / 84 % | 72 % / 27 % | 73 % / **13 %** | 73 % / **10 %** |
-| A television is on all the time (60 more conversations) | 53 % / 62 % | 45 % / 15 % | 45 % / 14 % | 44 % / 13 % |
+| Somebody says something after each of their sentences | 93 % / 97 % | 90 % / 41 % | 90 % / 14 % | 91 % / 11 % |
+| Two others talk with each other in between | 87 % / 100 % | 83 % / 26 % | 87 % / 13 % | 86 % / 6 % |
+| Somebody talks on and on, also at the same time | 30 % / 60 % | 28 % / 23 % | 26 % / 8 % | 26 % / 5 % |
+| **All together** | 74 % / 84 % | 72 % / 27 % | 73 % / **11 %** | 73 % / **6 %** |
+| A television is on all the time (60 more conversations) | 53 % / 62 % | 45 % / 15 % | 46 % / 13 % | 44 % / 12 % |
 
-So with the switch on about nine out of ten words of the others stay out, and among people that costs the one it listens to
-next to nothing. Three things are still hard:
+So with the switch on nine out of ten words of the others stay out, more when they are on Who's who, and among people that
+costs the one it listens to next to nothing. Three things are still hard:
 
 * **Two people at exactly the same time.** Speech recognition understands less than a third of that, with or without this. What
   is gained is that the other one's words don't end up in the question.
-* **A television that never stops.** Most of it stays out, but some of the words said over it are lost, too: 45 % understood
-  instead of 53 %. Turning it down helps more than anything LittleBot can do.
+* **A television that never stops.** Most of it stays out, but some of the words said over it are lost, too: about 45 % are
+  understood instead of 53 %. Turning it down helps more than anything LittleBot can do.
 * **Voices that are very alike, or a "Hey LittleBot" that went under in noise.** When it is wrong, it is so for a whole
   conversation rather than a word here and there. Say "Hey LittleBot" again, then it gets to know the voice anew.
 
