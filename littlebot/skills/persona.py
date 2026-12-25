@@ -62,6 +62,9 @@ ALIASES = {
     "childlike": "playful", "kid friendly": "playful", "baby friendly": "playful",
 }
 
+# "Be less silly", "stop being sarcastic", "don't be so funny": away from that style (it became sillier).
+_LESS = re.compile(r"\b(?:less|not (?:so|as|that|too)|(?:stop|quit) being|(?:do not|don'?t) be|no(?:t)? more)\b")
+
 
 def clean_style(value: Any) -> str | None:
     """ "Witty", "be more concise", "funny", "custom: talk like a pirate" -> the style to keep; None if unknown."""
@@ -79,6 +82,11 @@ def clean_style(value: Any) -> str | None:
     low = re.sub(r"\s+(?:please|style|mode|personality|again|now|one)$", "", low).strip(" -")
     if low in ALIASES:
         return ALIASES[low]
+    if _LESS.search(low) and "less chatty" not in low and "less talkative" not in low:
+        rest = _LESS.sub(" ", low).strip()
+        rest = re.sub(r"^(?:so|too|very|as|a bit|be)\s+", "", rest)
+        known = clean_style(rest) if rest else None
+        return (DEFAULT if known != DEFAULT else "concise") if known else None
     for key in sorted(ALIASES, key=len, reverse=True):  # "a calm voice", "the funny one"
         if re.search(rf"\b{re.escape(key)}\b", low):
             return ALIASES[key]

@@ -83,7 +83,10 @@ def test_aliases() -> None:
     for said, style in (("witty", "witty"), ("Be funny", "witty"), ("sarcastic", "witty"), ("calm down", "calm"),
                         ("a bit gentler", "calm"), ("more relaxed", "calm"), ("less chatty", "concise"),
                         ("shorter answers", "concise"), ("be silly", "playful"), ("baby friendly", "playful"),
-                        ("default", "warm"), ("", None), (None, None)):
+                        ("default", "warm"), ("", None), (None, None),
+                        # away from a style, not into it ("be less silly" made it sillier)
+                        ("be less silly", "warm"), ("stop being sarcastic", "warm"), ("don't be so silly", "warm"),
+                        ("not so funny please", "warm"), ("less talkative", "concise"), ("less of a clown", None)):
         assert clean_style(said) == style, said
 
 

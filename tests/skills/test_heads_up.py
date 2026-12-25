@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -13,7 +14,8 @@ import pytest
 from pydantic import SecretStr
 
 from littlebot.skills.base import ANNOUNCE
-from littlebot.skills.heads_up import HeadsUp, in_quiet, parse_quiet, weather_words, wet_kind
+from littlebot.skills.heads_up import (HeadsUp, birthday_of, birthday_words, in_quiet, parse_quiet, weather_words,
+                                        wet_kind)
 from littlebot.skills.hub import SkillHub
 from littlebot.skills.push import Push
 from tests.skills.calendar_fakes import MONDAY_10, make
@@ -116,6 +118,62 @@ async def test_not_for_an_event_added_a_moment_ago(env):
     await cal.run("add_calendar_event", {"title": "Call the bank", "start": "2026-11-02T11:20"})
     await heads.tick()
     assert said == []
+
+
+@pytest.mark.parametrize("title, who", [
+    ("Zayn's birthday", "Zayn"), ("\U0001f382 Zayn\u2019s 1st Birthday!", "Zayn"), ("Zayn birthday", "Zayn"),
+    ("Birthday: Grandma", "Grandma"), ("Happy birthday Zayn", "Zayn"), ("Happy birthday!", ""), ("My birthday", ""),
+    ("Leo's birthday party", None), ("Buy a birthday present", None), ("Plan Zayn's birthday", None),
+    ("Birthday party", None), ("Order birthday cake", None), ("Dentist", None), (None, None)])
+def test_whose_birthday(title, who):
+    assert birthday_of(title) == who
+
+
+async def test_a_birthday_gets_confetti_for_the_first_person_it_sees(env, caplog):
+    """An all-day "Zayn's birthday" went by without a word: only events with a time are said."""
+    ctx, cal, heads, clock, ntfy, said = env
+    ctx.settings.set("profile", {**ctx.settings.get("profile"), "nickname": "Zayn"}, source="test")
+    seen = {"person_present": False}
+    ctx.vision = SimpleNamespace(status=lambda: seen)
+    clock.set(MONDAY_10.replace(day=3, hour=6, minute=30))  # Tuesday, the 3rd: quiet hours
+    await cal.refresh()
+    seen["person_present"] = True
+    await heads.tick()
+    clock.set(MONDAY_10.replace(day=3, hour=7, minute=40))
+    await cal.refresh()
+    seen["person_present"] = False
+    await heads.tick()
+    assert said == []  # nobody there yet
+    seen["person_present"] = True
+    with caplog.at_level(logging.INFO):
+        await heads.tick()
+        await heads.drain()
+    assert [s["text"] for s in said] == ["It's Zayn's birthday today! Happy birthday, Zayn!"]
+    assert "Zayn" not in caplog.text and "birthday" in caplog.text
+    assert ntfy.sent == []  # (they are there)
+    clock.t += 30
+    await heads.tick()
+    assert len(said) == 1  # once
+    assert birthday_words("Dr. Smith", False) == "It's Dr. Smith's birthday today!"  # not in the room
+
+
+async def test_a_birthday_waits_for_the_end_of_a_conversation_and_not_for_ever(env):
+    ctx, cal, heads, clock, ntfy, said = env
+    ctx.vision = None  # no camera: at ten it is said all the same
+    active = {"active": True}
+    ctx.assistant = SimpleNamespace(status=lambda: active)
+    clock.set(MONDAY_10.replace(day=3, hour=9, minute=59))
+    await cal.refresh()
+    active["active"] = False
+    await heads.tick()
+    assert said == []
+    clock.t += 60
+    active["active"] = True
+    await heads.tick()
+    assert said == []
+    active["active"] = False
+    await heads.tick()
+    assert len(said) == 1 and "birthday" in said[0]["text"]
 
 
 async def test_quiet_hours_and_no_speaker_still_tell_the_phone(env):

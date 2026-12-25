@@ -6,6 +6,9 @@
 * **Weather**: "Heads up: rain is likely around 3 pm. Take an umbrella if you go out." Once when rain, snow, freezing
   rain or storms are likely (``WET_CHANCE``) to start within ``WEATHER_AHEAD_H`` hours while it is dry now; at most
   once every ``WEATHER_GAP_S``, between ``WEATHER_HOURS``. Checked every ``WEATHER_EVERY_S`` from Open-Meteo.
+* **Birthdays**: an all-day "Zayn's birthday" in the calendar gets confetti and a "Happy birthday, Zayn!" for the first
+  person LittleBot sees that day (after ``BIRTHDAY_ANYWAY_H`` also without seeing anybody); once, never in the night,
+  asleep or in the middle of a conversation or a video.
 * **Reminders**: a reminder that rings (the reminders skill already says it) goes to the phones too.
 
 Where it goes: out loud (a chime, the sentence, a card; through the conversation when one is on) unless it is quiet
@@ -40,12 +43,38 @@ WEATHER_AHEAD_H = 3
 WEATHER_HOURS = (7, 20)  # local hours a weather heads-up may be given (from, to)
 WEATHER_WAIT_S = 30 * 60.0
 WET_CHANCE = 60  # percent
+BIRTHDAY_HOURS = (7, 20)  # local hours a birthday is celebrated (from, to)
+BIRTHDAY_ANYWAY_H = 10  # nobody seen by then (no camera, privacy mode): it is said all the same
 SOON_MARGIN_S = 90.0  # an event this much inside its heads-up time still gets one (the check runs every TICK_S)
 MAX_REMEMBERED = 200
 WET_WORDS = ("thunder", "freezing", "snow", "rain", "drizzle", "showers", "hail")
 QUIET_RE = re.compile(r"^\s*(\d{1,2})(?::(\d{2}))?\s*-\s*(\d{1,2})(?::(\d{2}))?\s*$")
+_NTH = r"(?:\d{1,3}(?:st|nd|rd|th)|first|second|third|big)"
+_BDAY = r"(?:birthday|b-?day)"
+# "Zayn's 1st birthday", "Zayn birthday" / "Birthday: Zayn", "Happy birthday Zayn" / "My birthday", "Happy birthday!"
+BIRTHDAY_RES = (re.compile(rf"^(?P<who>[^\W\d][^,:!?]{{0,38}}?)['\u2019]s?\s+(?:{_NTH}\s+)?{_BDAY}$", re.I),
+                re.compile(rf"^(?!happy\b|my\b|our\b|the\b|a\b|{_NTH}\b)(?P<who>[^\W\d][\w-]{{0,30}})\s+{_BDAY}$", re.I),
+                re.compile(rf"^(?:{_BDAY}\s*(?:of|for|:|-)|happy\s+{_BDAY},?)\s*(?P<who>[^\W\d][^,:!?]{{0,38}})$", re.I),
+                re.compile(rf"^(?:happy\s+|my\s+|our\s+)?(?:{_NTH}\s+)?{_BDAY}(?P<who>)$", re.I))
+# "Plan Zayn's birthday" is a job, not the day
+_JOB_RE = re.compile(r"^(?:plan|buy|order|book|bake|get|prep\w*|call|text|email|organi[sz]e|celebrate|remember|party|before|"
+                     r"after|week|day|gifts?|presents?|cake|shop\w*|invit\w*)\b", re.I)
 KEYS = ("heads_up.enabled", "heads_up.calendar_minutes", "heads_up.weather", "heads_up.speaker", "heads_up.phone",
         "heads_up.quiet_hours")
+
+
+def birthday_of(title: Any) -> str | None:
+    """ "Zayn's 1st birthday" -> "Zayn"; "Happy birthday!" -> "" (whose isn't said); None for anything else ("Leo's
+    birthday party", "Buy a birthday present")."""
+    text = " ".join(str(title or "").split()).strip(" .!-")
+    text = re.sub(r"^[^\w]+|[^\w]+$", "", text)  # a cake at either end
+    if _JOB_RE.match(text):
+        return None
+    for pattern in BIRTHDAY_RES:
+        m = pattern.match(text)
+        if m is not None:
+            return m.group("who").strip()
+    return None
 
 
 def parse_quiet(text: Any) -> tuple[int, int] | None:
@@ -80,6 +109,13 @@ def wet_kind(conditions: Any) -> str | None:
     if any(w in c for w in ("rain", "drizzle", "showers")):
         return "rain"
     return None
+
+
+def birthday_words(who: str, family: bool) -> str:
+    if not who:
+        return "There's a birthday today. Happy birthday!"
+    whose = who if re.search(r"['\u2019]s$", who) else f"{who}'s"
+    return f"It's {whose} birthday today! Happy birthday, {who}!" if family else f"It's {whose} birthday today!"
 
 
 def weather_words(kind: str, at: str, *, within_hour: bool) -> str:
@@ -201,7 +237,7 @@ class HeadsUp(Skill):
         """One look at what's coming. Never raises."""
         if not self.enabled():
             return
-        for step in (self._calendar_step, self._weather_step):
+        for step in (self._calendar_step, self._birthday_step, self._weather_step):
             try:
                 await step()
             except asyncio.CancelledError:
@@ -242,6 +278,58 @@ class HeadsUp(Skill):
                 card = None
             self.give(text, kind="calendar", card=card, phone_title=f"{title} in {_minutes(minutes)}",
                       phone_text=f"{clock}{where}".lstrip(", "), tags=("calendar",), to=owner)
+
+    # ------------------------------------------------------------ birthdays
+    async def _birthday_step(self) -> None:
+        cal = self._calendar()
+        if cal is None:
+            return
+        now = self.local()
+        if not BIRTHDAY_HOURS[0] <= now.hour < BIRTHDAY_HOURS[1]:
+            return
+        day = now.date()
+        today = cal.cached(cal._day_start(day), cal._day_start(day + _dt.timedelta(days=1))) or []  # noqa: SLF001
+        for ev in today:
+            who = birthday_of(ev.title) if ev.all_day else None
+            key = f"birthday:{day.isoformat()}:{(who or '').lower()}"  # (it may be in two calendars)
+            if who is None or key in self._told:
+                continue
+            if not self._speaker_ok() or self._busy() or not (now.hour >= BIRTHDAY_ANYWAY_H or self._somebody_there()):
+                return  # the next look, half a minute from now
+            self._remember(key)
+            self._celebrate()
+            self.give(birthday_words(who, self._is_family(cal, who)), kind="birthday", phone=False, sound="yay")
+            return  # another one's birthday today: the next look
+
+    def _somebody_there(self) -> bool:
+        vision = getattr(self.ctx, "vision", None)
+        try:
+            return bool(vision is not None and (vision.status() or {}).get("person_present"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _is_family(self, cal: Any, who: str) -> bool:
+        """The little one or somebody on Who's who: they may be the one who hears it."""
+        from littlebot.brain.prompts import clean_child_name  # noqa: PLC0415
+
+        names = set()
+        try:
+            names = {str(p.get("name") or "").lower() for p in cal.people()}
+            profile = self.ctx.settings.get("profile") or {}
+            names.add(str(clean_child_name(profile.get("nickname")) or "").lower())
+        except Exception:  # noqa: BLE001
+            log.debug("heads-up: no names", exc_info=True)
+        return bool(who) and who.lower() in names
+
+    def _celebrate(self) -> None:
+        face = getattr(self.ctx, "face", None)
+        if face is None:
+            return
+        try:
+            face.set_expression("celebrating", hold=6.0)
+            face.play_animation("confetti")
+        except Exception:  # noqa: BLE001 - the words come all the same
+            log.debug("heads-up: no confetti", exc_info=True)
 
     # ------------------------------------------------------------ weather
     async def _weather_step(self) -> None:
@@ -333,12 +421,13 @@ class HeadsUp(Skill):
             return False
 
     def give(self, text: str, *, kind: str, card: dict[str, Any] | None = None, phone_title: str = "",
-             phone_text: str = "", tags: tuple[str, ...] = (), phone: bool = True, to: int | None = None) -> None:
+             phone_text: str = "", tags: tuple[str, ...] = (), phone: bool = True, to: int | None = None,
+             sound: str = "chime") -> None:
         """Say it (when it may) and send it to the phones: ``to`` one person's (their own event), else the
         family's."""
         spoken = self._speaker_ok()
         if spoken:
-            self._sound("chime")
+            self._sound(sound)
             self.announce(text, kind="heads_up", card=card)
         to_phone = phone and bool(self.setting("phone")) and self.push.set_up(to)
         if to_phone:
