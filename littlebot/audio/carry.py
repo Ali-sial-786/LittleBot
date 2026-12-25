@@ -37,13 +37,15 @@ from typing import Callable
 import numpy as np
 
 from littlebot.audio import dsp
+from littlebot.audio.ears.echo import RATE as EARS_RATE
+from littlebot.audio.ears.follow import SAID_WITHIN_S, last_said
 
 QUIET_RATIO = 0.7  # x audio.microphone.vad_threshold: below this a stretch counts as a pause (EnergyVAD's release)
 VOICE_KEEP_SECONDS = 5.0  # keep_voice: the wake phrase plus at most this much of what followed
 # keep_phrase: the end of what was heard before the carry ("...bot"). Speech-to-text works through what it is sent
 # at about real time: 2.5 s of it delayed the end of their turn by ~2 s (the robot, 2026-10-31).
 PHRASE_KEEP_SECONDS = 0.6
-MOMENT_SECONDS = 1.2  # keep_phrase: "Hey LittleBot" takes about 0.8 s, said slowly more
+MOMENT_SECONDS = 1.2  # keep_phrase: "Hey LittleBot" takes about 0.7 s, said slowly more
 # The carry starts where the recogniser says the wake phrase ended, often inside "bot": on the robot (2026-10-31)
 # the echo-cancelled microphone stayed louder than a pause for ~0.3 s more (the rest of the word and its tail), and
 # a bare "hey little bot" was taken for going on talking (no earcon). Speech in that stretch isn't ``talk_seconds``.
@@ -209,13 +211,15 @@ class SpeechCarry:
 
     def keep_phrase(self, blocks: list[np.ndarray], seconds: float | None = None) -> None:
         """What was heard just before the carry, the wake phrase: its last PHRASE_KEEP_SECONDS for speech-to-text, all
-        of it for :meth:`moment` (it took ``seconds``, if the wake word can tell)."""
+        of it for :meth:`moment` (it took ``seconds``, if the wake word can tell; else the pause before it does)."""
         with self._lock:
             if self.state != "dropped" and blocks:
                 x = np.concatenate([np.asarray(b, dtype=np.float32).reshape(-1) for b in blocks])
                 self._phrase = x[-int(PHRASE_KEEP_SECONDS * self.sample_rate):].copy()
-                least = MOMENT_SECONDS if seconds is None else min(MOMENT_SECONDS, max(PHRASE_KEEP_SECONDS, seconds))
-                self._moment = x[-int(least * self.sample_rate):].copy()
+                if seconds is None:
+                    x = x[-int(SAID_WITHIN_S * self.sample_rate):]
+                    seconds = len(last_said(dsp.resample(x, self.sample_rate, EARS_RATE))) / EARS_RATE
+                self._moment = x[-int(min(MOMENT_SECONDS, max(PHRASE_KEEP_SECONDS, seconds)) * self.sample_rate):].copy()
 
     def moment(self) -> np.ndarray:
         """The wake phrase as they said it (a copy; empty without one, or once dropped)."""

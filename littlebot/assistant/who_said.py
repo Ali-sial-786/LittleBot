@@ -129,11 +129,13 @@ class WhoSaid:
         self._begun = False  # somebody has talked
 
     # ------------------------------------------------------------ what is known of the voices
-    def begins(self, voiceprint: object, seconds: float) -> None:
-        """That is their voice: a voiceprint of "Hey LittleBot"."""
+    def begins(self, voiceprint: object, seconds: float, *, isnt: Sketch | None = None) -> None:
+        """That is their voice: a voiceprint of "Hey LittleBot". One of the others who sounds the same was them already, but
+        not ``isnt``: that was seen better than by this voiceprint alone."""
         sketch = Sketch(voiceprint, seconds)  # type: ignore[arg-type]
         for s in self._stories:
-            others = tuple(v for v in s.voices[1:] if (v.sketch.odds(voiceprint, seconds) or 0.0) < 1.0)  # (it was them)
+            others = tuple(v for v in s.voices[1:]
+                           if v.sketch is isnt or (v.sketch.odds(voiceprint, seconds) or 0.0) < 1.0)
             s.voices = (Voice(sketch, s.voices[0].heard, s.voices[0].lead), *others)
             s.last = (0,)
         self.forget()

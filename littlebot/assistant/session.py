@@ -1691,8 +1691,10 @@ class VoiceSession:
         if self.meeting is not None and self.meeting.note():
             notes.append(self.meeting.note())
         if self._hands != self._hands_told:
-            notes.append("somebody else has taken over the conversation: from now on you are talking with another person "
-                         "than before (if your notes don't say who, you don't know them)")
+            # (one person's "Hey LittleBot" over its voice is taken for somebody else's now and then: one_to_one.py)
+            notes.append("somebody else has most likely taken over the conversation: from now on you are talking with "
+                         "another person than before (if your notes don't say who, you don't know them), unless what "
+                         "they say shows that it is still the same one")
             if gate is None:  # (an early answer may still be thrown away: _respond)
                 self._hands_told = self._hands
         cut_in = self._cut_in_at is not None and self._now() - self._cut_in_at < CUT_IN_NOTE_S
@@ -2287,7 +2289,7 @@ class VoiceSession:
         if what == "named":  # "Hey LittleBot" in the middle of it: by them, or by somebody who wants to talk with it now
             self._deadline = max(self._deadline, self._now() + self.cfg.first_words_seconds)
             if self.one is not None:
-                self.one.named(info.get("samples"), bool(info.get("them")))
+                self.one.named(info["samples"], bool(info.get("them")), float(info.get("alike") or 0.0))
         elif what == "interrupted":
             self._set_phase("hearing")
         elif what == "heard":  # their words confirmed it: the answer being said is dropped

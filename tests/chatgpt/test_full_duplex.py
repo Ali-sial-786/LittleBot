@@ -540,6 +540,47 @@ async def test_somebody_who_says_its_name_is_the_one_it_follows_then(make, caplo
     a.close()
 
 
+async def test_their_own_hey_littlebot_is_another_moment_of_their_voice(make, monkeypatch):
+    t = make()
+    t.hooks()
+    a, voiceprint, got = t.audio, np.ones(512, dtype=np.float32) / np.sqrt(512), []
+    a.follow(np.full(12000, 0.1, dtype=np.float32), voiceprint)
+    a._event("named", {"samples": np.full(9600, 0.2, dtype=np.float32), "them": True, "alike": 4.5})  # noqa: SLF001
+    await t.tick()
+    assert t.events[-1][0] == "named" and t.events[-1][1]["them"] is True and t.events[-1][1]["alike"] == 4.5
+    monkeypatch.setattr(a.engine, "follow", lambda moment, voiceprint=None, *, more=False: got.append(
+        (moment, voiceprint, more)))
+    a.reopen()
+    (moment, kept, more), = got
+    assert len(moment) == 12000 + 9600 and moment[0] == np.float32(0.1) and moment[-1] == np.float32(0.2)
+    assert kept is voiceprint and not more
+    a.close()
+
+
+async def test_who_is_expected_to_talk_is_kept_when_the_devices_are_opened_again(make, monkeypatch):
+    expected: list[tuple[str, float]] = []
+
+    def prepare(audio: FullDuplexAudio) -> None:
+        opens = audio.engine.open
+
+        def opening(*a: Any) -> None:
+            opens(*a)
+            expected.append(("open", 0.0))
+
+        audio.engine.open = opening
+        audio.engine.expect = lambda likely: expected.append(("expect", likely))
+        audio.follow(np.full(12000, 0.1, dtype=np.float32))
+        audio.expect(-1.5)
+        assert expected == []  # (the ears aren't open: they would forget it)
+
+    t = make(prepare=prepare)
+    assert expected == [("open", 0.0), ("expect", -1.5)]
+    t.audio.expect(2.0)
+    t.audio.reopen()
+    assert expected[2:] == [("expect", 2.0), ("open", 0.0), ("expect", 2.0)]
+    t.audio.close()
+
+
 # ------------------------------------------------------------------ as the assistant uses it (littlebot/assistant)
 def assistant(**switches: Any) -> Any:
     """What AssistantService sets before it is opened."""
@@ -640,6 +681,39 @@ async def test_nobodys_turn_is_not_waited_for_long(make):
     assert t.audio.interrupted
     await t.ticks(0.4)
     assert t.what == ["interrupted", "carried_on"]
+    t.audio.close()
+
+
+async def test_words_speech_to_text_doesnt_have_yet_are_waited_for(make):
+    """Whose words they are takes a moment to see, and speech-to-text gets them after that: the voice went on right before
+    they came (12 of 102 times)."""
+    kept = {"yes": True}
+    t = make(prepare=assistant(kept_back=lambda: kept["yes"]))
+    t.hooks(turn_open=lambda: False)
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 130.0)
+    await t.until_held()
+    t.ears.person = None
+    await t.ticks(2.5)
+    assert t.audio.interrupted and t.what == ["interrupted"]
+    kept["yes"] = False  # it has them now, or silence
+    await t.ticks(1.0)
+    assert t.audio.interrupted
+    await t.ticks(0.4)
+    assert t.what == ["interrupted", "carried_on"]
+    t.audio.close()
+
+
+async def test_whose_words_they_are_is_not_waited_for_for_ever(make):
+    t = make(prepare=assistant(kept_back=lambda: True))
+    t.hooks(turn_open=lambda: False)
+    await t.ticks(1.0)
+    t.ears.person = (0.95, 130.0)
+    await t.until_held()
+    await t.ticks(3.5)
+    assert t.audio.interrupted
+    await t.ticks(2.0)  # (somebody talks on and on)
+    assert t.what[:2] == ["interrupted", "carried_on"]
     t.audio.close()
 
 

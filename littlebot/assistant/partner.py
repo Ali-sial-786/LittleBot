@@ -11,11 +11,12 @@ things tell that voice from the others:
 
 :class:`Partner` puts the two together. What the microphone hears is cut into parts: a second of talking each, or less
 when they stop or another voice takes over. Each gets a voiceprint, and whose it was is seen from all that was said in the
-conversation so far, and what comes next (:class:`~littlebot.assistant.who_said.WhoSaid`). A part that is surely theirs goes
-to speech-to-text while it is still being said. Any other is kept back until it is clear whose it is, and then handed over at
-once and whole, or not at all: silence takes its place, so their turn is over when *they* stop talking, whoever goes on.
-Speech-to-text takes sound faster than it is said, and the end of a sentence is decided in the pause it takes to notice that
-it was one, so nobody has to wait for it.
+conversation so far, and what comes next (:class:`~littlebot.assistant.who_said.WhoSaid`). The first second somebody talks is
+kept back until its voiceprint is there, and as long as it isn't clear whose it is. If it was theirs, it is handed over at
+once and whole, and so is what they go on to say, while they say it. If not, silence takes its place, so their turn is over
+when *they* stop talking, whoever goes on. Speech-to-text takes sound faster than it is said, and the end of a sentence is
+decided in the pause it takes to notice that it was one, so nobody has to wait for it. (A GPT-Live call can't take it any
+faster: there only what isn't clear is kept back.)
 
 Whoever it is with is easily lost and hard to get back: LittleBot would seem deaf. So in doubt it was them.
 
@@ -47,7 +48,8 @@ KEEP_S = 12.0  # of the microphone
 EARS_MOST = 6.0  # the ears are never surer than this of a moment (odds, natural logarithm)
 TURNS, TURNS_S, LOOKS_BACK_S = 1.5, 0.16, 0.24  # another voice: the ears lead the other way by so much for so long
 AGAIN = 5  # it is looked at again after so many more steps of talking
-SURE = 0.55  # odds (natural logarithm: a little likelier than not) from which on it is handed over while it is being said
+SURE = 0.55  # odds (natural logarithm: a little likelier than not) from which on it is handed over
+SURE_AT_ONCE = 5.0  # ... without its voiceprint, by the ears alone, where waiting for that would make the answer come later
 SURELY_NOT = -4.0  # ... and from which on it needn't be kept
 IN_DOUBT = -2.8  # all is known of it, and it was somebody else unless it is this likely (one to sixteen) that it was them
 DOUBT_S = 4.0  # as long as somebody talks on, it stays open for so long at most whose words those were
@@ -173,10 +175,13 @@ class Partner:
     voiceprint of it is wanted (``part.sound()``); ``judged(part, voiceprint, seconds)`` brings it. ``turn_ended()``: what
     the turn that has just ended was made of."""
 
-    def __init__(self, others: Sequence[Sketch] = (), family: Saved | None = None, *, voiceprints: bool = True) -> None:
+    def __init__(self, others: Sequence[Sketch] = (), family: Saved | None = None, *, voiceprints: bool = True,
+                 bursts: bool = True) -> None:
         """``others``: voices of this conversation that aren't theirs; ``family``: the ones LittleBot knows from before.
-        Without ``voiceprints`` the ears alone have to tell."""
+        Without ``voiceprints`` the ears alone have to tell. ``bursts``: whoever listens takes what was kept back faster than
+        it was said, so there is time to wait for a voiceprint."""
         self._who = WhoSaid(family, others, voiceprints=voiceprints)
+        self._at_once = math.inf if bursts else SURE_AT_ONCE
         self.known = False  # there is a voiceprint of theirs
         self.anybody = False  # it is nobody's yet: whatever is said is handed over (whose it is, is worked out all the same)
         self.on_learned: Callable[[Part], None] | None = None  # that part told more about their voice
@@ -200,9 +205,10 @@ class Partner:
         if talked is not None:
             self._who.expects((talked - COMPANY[0]) / (COMPANY[1] - COMPANY[0]))
 
-    def know(self, voiceprint: np.ndarray, seconds: float) -> None:
-        """This is their voice: "Hey LittleBot", as a voiceprint of so many seconds."""
-        self._who.begins(voiceprint, seconds)
+    def know(self, voiceprint: np.ndarray, seconds: float, *, isnt: Sketch | None = None) -> None:
+        """This is their voice: "Hey LittleBot", as a voiceprint of so many seconds. ``isnt``: one of the other voices that
+        surely isn't theirs, however much the two are alike."""
+        self._who.begins(voiceprint, seconds, isnt=isnt)
         self.known = True
 
     def has_talked(self) -> None:
@@ -238,6 +244,11 @@ class Partner:
     def likely(self) -> float:
         """The odds that whoever talks next is them, before a word of it was heard."""
         return _logit(self._who.likely)
+
+    @property
+    def heard_s(self) -> float:
+        """So much of the microphone was heard so far."""
+        return self._number * STEP_S
 
     @property
     def undecided_s(self) -> float:
@@ -354,13 +365,28 @@ class Partner:
         for part in self._open:
             enough = known or (self._number - part.first) * STEP_S >= DOUBT_S and part.over and not part.waits
             odds = EARS_MOST if self.anybody else part.odds
-            if part.theirs is not True and (odds >= SURE and not part.blip or enough and odds >= IN_DOUBT):
+            sure = SURE if self.anybody or not self._to_come(part) or self._goes_on(part) else self._at_once
+            if part.theirs is not True and (odds >= sure and not part.blip or enough and odds >= IN_DOUBT):
                 self._hand_over(part)
             elif part.theirs is None and (enough or odds <= SURELY_NOT and (part.over or not part.blip)):
                 part.theirs = False  # (the first moment of somebody's talking says nothing yet about who it is)
         while self._open and self._open[0].over and not self._open[0].waits and (
                 known and now is None or (self._number - self._open[0].first) * STEP_S >= DOUBT_S):
             self._close(self._open[0])
+
+    def _to_come(self, part: Part) -> bool:
+        """There is no voiceprint of it yet, and there will be one."""
+        if part.look is not None or not self._who.voiceprints:
+            return False
+        return not part.over or not part.short and (part.waits > 0 or part.asked != part.talk)
+
+    def _goes_on(self, part: Part) -> bool:
+        """They were talking just before, by their voiceprint, and nobody else has begun since, as far as the ears can
+        tell."""
+        i = self._open.index(part)
+        before = self._open[i - 1] if i else None
+        return before is not None and before.look is not None and before.theirs is True and before.odds >= SURE \
+            and part.pause_s is not None and part.pause_s < PAUSE_S
 
     def _hand_over(self, part: Part) -> None:
         if self._given < part.first:  # (there may have been silence in its place)

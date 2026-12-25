@@ -514,6 +514,30 @@ def test_voice_recognition_can_let_the_voice_go_on():
     assert d.over.state in (CLEAR, DUCKED) and d.what.count("hold") == 1  # not by the same person again
 
 
+def test_stop_is_obeyed_also_when_voice_recognition_says_it_is_somebody_else():
+    """The robot listens to one of the family; the others can't talk over it, but "stop" is "stop"."""
+    d = Driver()
+    d.run(0.2, 0.97)
+    assert not d.over.judge(d.over.talk.number, stops=False, why="not the voice it is answering")
+    d.run(1.0, 0.97)
+    assert "hold" not in d.what and d.over.state != HELD
+    assert d.over.stop_now(d.t) is d.over.talk and d.over.state == HELD
+
+
+def test_whoever_says_its_name_may_talk_over_it_from_then_on():
+    d = Driver()
+    d.run(0.2, 0.97)
+    number = d.over.talk.number
+    d.over.judge(number, stops=False, why="not the voice it is answering")
+    d.run(0.6, 0.97)
+    assert "hold" not in d.what
+    d.over.meant(d.t)  # "Hey LittleBot"
+    d.run(0.1, 0.97)
+    assert d.what[-1] == "hold" and d.over.stopped_by.number == number
+    assert not d.over.judge(number, stops=False, why="not the voice it is answering")  # (an answer that comes too late)
+    assert d.over.stopped_by.vetoed is None
+
+
 def test_a_grown_up_it_knows_needs_less():
     d = Driver(TalkOver(TalkOverSettings(speech_s=0.5)))
     d.run(0.2, 0.97)

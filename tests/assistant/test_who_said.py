@@ -263,3 +263,18 @@ def test_somebody_else_has_the_conversation_now() -> None:
     for who, lead in ((KIM, 4.0), (THEM, -4.0), (KIM, 4.0)):
         talk.says(who, lead)
     assert [p > 0.5 for p in talk.theirs] == [True, False, True]
+
+
+def test_whoever_had_the_conversation_isnt_the_one_who_has_it_now_however_alike_they_sound() -> None:
+    """Two sisters: a voiceprint of "Hey LittleBot" alone can't tell them apart. That it was the other one is known by then,
+    and what she had said was let through as the new one's when her voice was forgotten."""
+    talk = started()
+    for _ in range(3):
+        talk.says(THEM, 4.0)
+    assert min(talk.theirs) > 0.9  # (their voice is known)
+    had_it, sister = talk.who.voice, voiceprint(THEM, 40, 0.8)
+    assert (had_it.odds(sister, 0.8) or 0.0) >= 1.0  # they sound the same
+    for isnt, others in ((None, 0), (had_it, 1)):
+        now = WhoSaid(None, [had_it])
+        now.begins(sister, 0.8, isnt=isnt)
+        assert len(now.others) == others

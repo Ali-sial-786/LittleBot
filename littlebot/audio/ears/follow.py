@@ -41,6 +41,13 @@ LEAST_S = 0.3  # less of a voice than this can't be followed
 MOST_S = 6.0  # more than this isn't needed (and would take the network too long)
 _LOUDEST, _PART = 95, 0.02  # the voice's own steps: at least this share (of the power) of its loudest ones
 _TYPICAL = 75  # percentile of their power: what loudness is measured against
+SAID_LEAST_S, SAID_MOST_S, SAID_WITHIN_S = 0.6, 0.9, 1.2  # "Hey LittleBot" is that long, hardly ever more (last_said)
+# A pause before it is at least so long, with at least so much after it ("hey ... LittleBot"); it begins a little before it
+# is loud.
+_PAUSE_S, _AFTER_S, _LEAD_S = 0.14, 0.45, 0.04
+#: Two portraits: (how alike they are when they are as likely one person's as two people's, and what more than that is
+#: worth: the logarithm of the odds per 1.0 of the cosine). From 880 pairs of phrases, by one person or by two (docs/EARS.md).
+_ALIKE, _ALIKE_WORTH = 0.5, 14.0
 
 
 def _triangles() -> np.ndarray:
@@ -73,6 +80,23 @@ def loudness(power: np.ndarray) -> float:
     return max(1e-9, float(np.percentile(theirs, _TYPICAL)))
 
 
+def last_said(audio: np.ndarray) -> np.ndarray:
+    """The last phrase of ``audio`` (16 kHz float32), without the pause and whatever was said before it: a moment of a
+    voice should be of that voice alone. SAID_LEAST_S to SAID_MOST_S of it, or all there is."""
+    x = np.asarray(audio, dtype=np.float32).reshape(-1)
+    least, most = round(SAID_LEAST_S * RATE), round(SAID_MOST_S * RATE)
+    if len(x) <= least:
+        return x
+    x = x[-round(SAID_WITHIN_S * RATE):]
+    total = powers(x[len(x) % HOP:]).sum(axis=1)
+    said = np.flatnonzero(total >= _PART * np.percentile(total, _LOUDEST))
+    pauses = np.diff(said) > _PAUSE_S / STEP_S
+    enough = len(total) - said[1:] >= _AFTER_S / STEP_S
+    starts = said[1:][pauses & enough]
+    first = starts[-1] if len(starts) else said[0] if len(said) else 0
+    return x[-min(most, max(least, (len(total) - int(first)) * HOP + round(_LEAD_S * RATE))):]
+
+
 @dataclass
 class Portrait:
     """What the network knows of a voice: its sketches, added up, each as much as it is worth."""
@@ -86,6 +110,12 @@ class Portrait:
 
     def numbers(self) -> np.ndarray:
         return np.tanh(self.total / np.float32(self.worth + 1e-3))
+
+    def alike(self, other: Portrait) -> float:
+        """How likely both are the same person's voice (the logarithm of the odds)."""
+        a, b = self.numbers(), other.numbers()
+        cosine = float(a @ b) / max(1e-9, float(np.linalg.norm(a) * np.linalg.norm(b)))
+        return (cosine - _ALIKE) * _ALIKE_WORTH
 
 
 class FollowNet:
@@ -203,6 +233,10 @@ class Follower:
         self._portrait, self._voiceprint, self._learning = got.portrait, voiceprint, None
         return True
 
+    def alike(self, other: Follower) -> float:
+        """How likely ``other`` follows the same person's voice (the logarithm of the odds)."""
+        return self._portrait.alike(other._portrait) if self._portrait is not None and other._portrait is not None else 0.0
+
     def learn(self, moment: np.ndarray, voiceprint: np.ndarray | None = None) -> bool:
         """``moment`` is the same voice (a sentence later): know it better, with a better ``voiceprint`` if there is one.
         It takes a while, and what is heard meanwhile is judged as before."""
@@ -256,4 +290,4 @@ class Follower:
         return Theirs(done, them, others)
 
 
-__all__ = ["BANDS", "HOP", "LEAST_S", "MOST_S", "STEP_S", "FollowNet", "Follower", "Portrait", "Theirs"]
+__all__ = ["BANDS", "HOP", "LEAST_S", "MOST_S", "STEP_S", "FollowNet", "Follower", "Portrait", "Theirs", "last_said"]

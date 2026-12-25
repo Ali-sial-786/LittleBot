@@ -573,7 +573,7 @@ def test_the_wake_phrase_is_the_moment_of_their_voice():
     from littlebot.audio.carry import MOMENT_SECONDS, PHRASE_KEEP_SECONDS, SpeechCarry
 
     before = np.arange(3 * 16000, dtype=np.float32)  # 3 s, the last of it is "Hey LittleBot"
-    for seconds, kept in ((0.9, 0.9), (0.2, PHRASE_KEEP_SECONDS), (5.0, MOMENT_SECONDS), (None, MOMENT_SECONDS)):
+    for seconds, kept in ((0.9, 0.9), (0.2, PHRASE_KEEP_SECONDS), (5.0, MOMENT_SECONDS)):
         c = SpeechCarry(16000)
         assert not len(c.moment())
         c.keep_phrase([before[:20000], before[20000:]], seconds)
@@ -585,6 +585,24 @@ def test_the_wake_phrase_is_the_moment_of_their_voice():
         assert not len(c.moment())
         c.keep_phrase([before], seconds)
         assert not len(c.moment())  # nothing once dropped
+
+
+@pytest.mark.parametrize("rate", [16000, 48000])
+def test_a_wake_word_that_cant_tell_how_long_it_took(rate: int):
+    """The pause before "Hey LittleBot" says where it begins: what somebody else said just before isn't their voice."""
+    from littlebot.audio.carry import SpeechCarry
+
+    t = np.arange(rate) / rate
+    others, them = (0.2 * np.sin(2 * np.pi * hz * t).astype(np.float32) for hz in (300, 700))
+    said = np.concatenate([others, np.zeros(rate // 5, dtype=np.float32), them[:int(0.7 * rate)]])
+    c = SpeechCarry(rate)
+    c.keep_phrase([said[:rate], said[rate:]], None)
+    assert len(c.moment()) / rate == pytest.approx(0.75, abs=0.05)
+    assert np.array_equal(c.moment(), said[-len(c.moment()):])
+    c.keep_phrase([others], None)  # no pause: as much as "Hey LittleBot" takes at most
+    assert len(c.moment()) / rate == pytest.approx(0.9, abs=0.01)
+    c.keep_phrase([them[:rate // 2]], None)
+    assert len(c.moment()) == rate // 2  # all there is
 
 
 def test_what_was_taken_can_be_put_back_without_the_others():

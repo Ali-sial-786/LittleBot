@@ -31,7 +31,7 @@ import numpy as np
 
 from littlebot.assistant.partner import STEP, Part, Partner, was_theirs
 from littlebot.audio import dsp
-from littlebot.voices.likeness import first
+from littlebot.voices.likeness import Sketch, first
 
 log = logging.getLogger("littlebot.assistant")
 
@@ -42,6 +42,8 @@ WAIT_S = 0.35  # an answer waits this long at most for "was that them?"
 ADOPT_S = 1.0  # so much talking, and whoever it was has the conversation (when nobody said "Hey LittleBot")
 FOLLOW_KNOWN_S = 10.0  # the ears get to know their voice better until so much of it was heard
 SAME_PERSON, NOT_THEM = 1.0, -3.0  # odds (littlebot/voices/likeness.py): it is them after all; it surely isn't
+# Two "Hey LittleBot" by one person? What the voiceprints' odds and the ears' are worth, and from what sum on it was.
+PRINT_WORTH, EARS_WORTH, ONE_PERSON = 0.6, 0.75, 1.0
 DOUBT = 1.0  # ... below this for every part of a turn, the brain is told that it may have been somebody else
 LOUD = 0.01  # somebody talks there (RMS), when nobody can say it better
 MOMENT_S = 6.0  # of their voice, kept for when the ears have to begin again
@@ -57,13 +59,17 @@ class OneToOne:
     tells (``voices.service.Heard``). ``on_partner()``: the conversation is somebody else's from now on."""
 
     def __init__(self, *, voices: Callable[[], Any], spawn: Callable[[Coroutine[Any, Any, Any]], Any],
-                 on_voice: Callable[[Any], None] | None = None, on_partner: Callable[[], None] | None = None) -> None:
+                 on_voice: Callable[[Any], None] | None = None, on_partner: Callable[[], None] | None = None,
+                 bursts: bool = True) -> None:
+        """``bursts``: whoever listens takes sound faster than it was said (speech-to-text does)."""
         self._voices = voices
+        self._bursts = bursts
         self._spawn = spawn
         self._on_voice = on_voice
         self._on_partner = on_partner
         self.audio: Any = None
         self._moment: np.ndarray | None = None  # of their voice; None: it is nobody's yet
+        self._had_it: Sketch | None = None  # the voice of whoever it was with before them
         self._everybody = False
         self._checks: set[asyncio.Task[Any]] = set()
         self._rest = np.zeros(0, dtype=np.float32)
@@ -74,7 +80,8 @@ class OneToOne:
 
     def _new_partner(self, others: Sequence[Any] = ()) -> None:
         voices = self._voices()
-        self.partner = Partner(others, voices.saved() if voices is not None else None, voiceprints=voices is not None)
+        self.partner = Partner(others, voices.saved() if voices is not None else None, voiceprints=voices is not None,
+                               bursts=self._bursts)
         self.partner.on_learned, self.partner.anybody = self._learned, not self.begun
 
     def met(self) -> None:
@@ -114,7 +121,8 @@ class OneToOne:
         """``audio``: the call audio of this session (once more when it is another one). Before it opens, best: then the
         ears know from the start whom to listen to."""
         self.audio = audio
-        audio.leave_out = False  # whose words count is decided here (partner.py)
+        audio.leave_out = False  # whose words count is decided here (partner.py) ...
+        audio.kept_back = lambda: self.undecided_s > 0  # ... a moment later, and the voice waits for them
         if self.following:
             self._follow()
 
@@ -226,10 +234,10 @@ class OneToOne:
 
     def _pass_on(self, moment: np.ndarray | None) -> Partner:
         """The conversation is with somebody else from here on (None: it will be seen with whom). -> who had it."""
-        old = self.partner
+        old, voice = self.partner, self.partner.voice
         self._keep(old)
-        self._moment = moment
-        self._new_partner([*old.others, old.voice] if old.voice.seconds else old.others)
+        self._moment, self._had_it = moment, voice
+        self._new_partner([*old.others, voice] if voice.seconds else old.others)
         return old
 
     def _keep(self, partner: Partner) -> None:
@@ -252,30 +260,54 @@ class OneToOne:
         if self._on_partner is not None:
             self._on_partner()
 
-    def named(self, samples: np.ndarray, them: bool) -> None:
+    def named(self, samples: np.ndarray, them: bool, alike: float = 0.0) -> None:
         """Somebody said "Hey LittleBot" in the middle of it (``samples``): as far as the ears can tell ``them``, or
-        somebody else, whom they follow already."""
-        if not self.begun or them:
+        somebody else, whom they follow already. ``alike``: how sure they are of it (the logarithm of the odds that it was
+        them). A voiceprint of it can tell more, a moment later."""
+        if not self.begun:
             return
+        if them:
+            if self._voices() is not None:
+                self._check(self._them_again(self.partner, samples, alike))
+            return
+        before = self._moment
         old, moment = self._pass_on(samples), self._moment
         self.partner.go_on_from(old, NAMED_AFTER_S)
-        self._check(self._somebody_else(self.partner, old, moment))
+        self._check(self._somebody_else(self.partner, old, before, moment, alike))
 
-    async def _somebody_else(self, partner: Partner, old: Partner, moment: np.ndarray) -> None:
+    async def _somebody_else(self, partner: Partner, old: Partner, before: np.ndarray, moment: np.ndarray,
+                             alike: float) -> None:
+        """... or was it ``old``, whose voice sounded like ``before``, after all?"""
         voiceprint, seconds = await self._voiceprint(moment, PHRASE_LEAST_S)
         if partner is not self.partner:
             return
-        odds = old.voice.odds(voiceprint, seconds)
-        if odds is not None and odds >= SAME_PERSON:
+        if _one_person(old.voice.odds(voiceprint, seconds), alike):
             log.info("assistant: \"Hey LittleBot\" by the one it is talking with")
             partner.was(old)
-            self._follow(more=True)
+            self._moment = np.concatenate([before, moment])[-int(MOMENT_S * RATE):]
+            self._follow(before, more=True)
             return
+        self._theirs_now(voiceprint, seconds)
+
+    async def _them_again(self, partner: Partner, moment: np.ndarray, alike: float) -> None:
+        """... or was it somebody else, after all?"""
+        since = partner.heard_s
+        voiceprint, seconds = await self._voiceprint(moment, PHRASE_LEAST_S)
+        if partner is not self.partner or _one_person(partner.voice.odds(voiceprint, seconds), alike):
+            return
+        self._pass_on(moment)
+        self.partner.go_on_from(partner, NAMED_AFTER_S + partner.heard_s - since)
+        if self.following:
+            self._follow()
+        self._theirs_now(voiceprint, seconds)
+
+    def _theirs_now(self, voiceprint: np.ndarray | None, seconds: float) -> None:
         log.info("assistant: somebody else said \"Hey LittleBot\": the conversation is theirs now")
         self._tell_partner()
         if voiceprint is not None:
-            partner.know(voiceprint, seconds)
-            self._follow(more=True)
+            self.partner.know(voiceprint, seconds, isnt=self._had_it)
+            if self.following:
+                self._follow(more=True)
             self._tell()
 
     # ------------------------------------------------------------ the microphone
@@ -290,7 +322,8 @@ class OneToOne:
             self._steps(np.concatenate([self._rest, y]), talking)
         else:
             room = np.asarray(piece.room, dtype=np.float32) / 32768.0
-            them, others = (piece.them, piece.others) if self.hears_one else (float(piece.talking), None)
+            eared = self.hears_one and piece.them is not None  # (None: the ears follow nobody (yet), or can't)
+            them, others = (piece.them, piece.others) if eared else (float(piece.talking), None)
             self._step(room, them, others, y if piece.sent else None)
             self._expect()
         return self.partner.take()
@@ -433,6 +466,16 @@ class OneToOne:
         if self.following:
             self._follow()
         self._tell()
+
+
+def _one_person(odds: float | None, alike: float) -> bool:
+    """Whether two "Hey LittleBot" were said by the same person: what their voiceprints say (``odds``, None: nothing), and
+    the ears (``alike``). Each of them alone is wrong about it about one time in ten. Together they take somebody else, who
+    would talk to deaf ears then, for the same person one time in fifty; and the same person for somebody else one time in
+    sixteen, or in seven when it was said over LittleBot's voice. They are heard just as well then."""
+    if odds is None:  # (the ears follow either of them then)
+        return alike >= 0.0
+    return PRINT_WORTH * odds + EARS_WORTH * alike >= ONE_PERSON
 
 
 def wake_phrase(carry: Any) -> np.ndarray | None:

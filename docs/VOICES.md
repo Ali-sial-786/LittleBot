@@ -108,9 +108,10 @@ voiceprints are made, nobody is recognised, nothing is saved and nobody is asked
 and also while two people talk at once ([EARS.md](EARS.md#one-voice-among-several)). And every second of talking gets a
 voiceprint, by two models. Each of them takes somebody for somebody else in about one second out of twenty, so neither
 decides alone: LittleBot weighs all that was said in the conversation, by whom it may have been, and gets to know the
-others' voices as well as the one it is talking with (`who_said.py`). What is clear goes to speech recognition while it is being said. What isn't is kept for the
-moment it takes to be clear, then handed over all at once or left out. In doubt it is handed over, because an assistant that
-doesn't hear you is worse than one that hears a word too many, and the brain is told that it may not have been meant for it.
+others' voices as well as the one it is talking with (`who_said.py`). What is clear goes to speech recognition while it is
+being said. What isn't is kept for the moment it takes to be clear, then handed over all at once or left out. In doubt it is
+handed over, because an assistant that doesn't hear you is worse than one that hears a word too many, and the brain is told
+that it may not have been meant for it.
 
 **How well that works.** Measured on a computer, **not on the robot yet**: 160 conversations made of recordings of 40 people
 whom no part of LittleBot had ever heard, in simulated rooms with echo, noise and cheap microphones, through the whole
@@ -126,11 +127,13 @@ said was understood, and how much of *the others'* words came through.
 | **All together** | 74 % / 84 % | 72 % / 27 % | 73 % / **13 %** | 73 % / **10 %** |
 | A television is on all the time (60 more conversations) | 53 % / 62 % | 45 % / 15 % | 45 % / 14 % | 44 % / 13 % |
 
-So it costs the one it listens to next to nothing, and with the switch on about nine out of ten words of the others stay
-out. Two things are still hard:
+So with the switch on about nine out of ten words of the others stay out, and among people that costs the one it listens to
+next to nothing. Three things are still hard:
 
 * **Two people at exactly the same time.** Speech recognition understands less than a third of that, with or without this. What
   is gained is that the other one's words don't end up in the question.
+* **A television that never stops.** Most of it stays out, but some of the words said over it are lost, too: 45 % understood
+  instead of 53 %. Turning it down helps more than anything LittleBot can do.
 * **Voices that are very alike, or a "Hey LittleBot" that went under in noise.** When it is wrong, it is so for a whole
   conversation rather than a word here and there. Say "Hey LittleBot" again, then it gets to know the voice anew.
 

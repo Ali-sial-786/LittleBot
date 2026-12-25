@@ -130,8 +130,59 @@ async def test_somebody_elses_hey_littlebot_makes_it_theirs() -> None:
     room.says(KIM, "how do they get them", then=1.0)
     await until_over(svc, room)
     assert brain.questions == ["what is the weather today", "what is a big cat with stripes", "how do they get them"]
-    assert "somebody else has taken over the conversation" in brain.asked[1]
+    assert "somebody else has most likely taken over the conversation" in brain.asked[1]
     assert "taken over" not in brain.asked[2]
+
+
+async def test_somebody_elses_hey_littlebot_is_heard_though_the_ears_take_it_for_theirs() -> None:
+    """... and go on listening to Sam: the voiceprint says that it is somebody else, and the ears are told so."""
+    room, brain = Room(), Scripted(["Sunny."], ["A tiger."])
+    svc, _tts = room.robot(brain)
+    await svc.start()
+    room.says(SAM, "what is the weather today", then=1.0)
+    await begin(svc, room, SAM)
+    await _wait(lambda: room.over and len(svc.history) == 1, timeout=10)
+    room.audio.named(KIM, them=True, alike=2.5)
+    room.says(KIM, "what is a big cat with stripes", then=1.2)
+    room.says(SAM, "no I was talking to it", then=1.2)
+    await until_over(svc, room)
+    assert brain.questions == ["what is the weather today", "what is a big cat with stripes"]
+    assert "most likely taken over the conversation" in brain.asked[1]
+    assert room.audio.whom == KIM
+
+
+@pytest.mark.parametrize(("alike", "theirs"), [(1.0, True), (-1.0, False)])
+async def test_without_voice_recognition_the_ears_tell_whose_hey_littlebot_it_was(alike: float, theirs: bool) -> None:
+    """(They follow whoever said it from now on: that they are heard is sure either way.)"""
+    room, brain = Room(), Scripted(["Sunny."], ["Rain."])
+    svc, _tts = room.robot(brain, voices=False)
+    await svc.start()
+    room.says(SAM, "what is the weather today", then=1.0)
+    await begin(svc, room, SAM)
+    await _wait(lambda: room.over and len(svc.history) == 1, timeout=10)
+    room.audio.named(SAM, them=False, alike=alike)
+    room.says(SAM, "and what about tomorrow", then=1.0)
+    await until_over(svc, room)
+    assert brain.questions == ["what is the weather today", "and what about tomorrow"]
+    assert ("taken over the conversation" in brain.asked[1]) is not theirs
+
+
+async def test_whoever_had_it_before_isnt_heard_any_more() -> None:
+    """Whoever talks next is most likely who has just said the name, for the ears: the other one's words went through as
+    theirs in the first second (19 of 40 times)."""
+    room, brain = Room(), Scripted(["Sunny."], ["A tiger."], ["Stripes."])
+    svc, _tts = room.robot(brain)
+    await svc.start()
+    room.says(SAM, "what is the weather today", then=1.0)
+    await begin(svc, room, SAM)
+    await _wait(lambda: room.over and len(svc.history) == 1, timeout=10)
+    room.audio.named(KIM)
+    room.says(SAM, "hey I was talking to it", ears="them", then=1.2)
+    room.says(KIM, "what is a big cat with stripes", then=1.2)
+    room.says(SAM, "and it was my turn to ask", ears="them", then=1.2)
+    room.says(KIM, "how do they get them", then=1.0)
+    await until_over(svc, room)
+    assert brain.questions == ["what is the weather today", "what is a big cat with stripes", "how do they get them"]
 
 
 async def test_their_own_hey_littlebot_changes_nothing() -> None:
@@ -224,7 +275,7 @@ async def test_the_brain_is_told_once_that_somebody_else_has_it_now(eager: bool)
         room.says(KIM, words, then=1.5)
     await until_over(svc, room)
     assert brain.questions == ["what is the weather today", *said]
-    assert ["somebody else has taken over" in asked for asked in brain.asked] == [False, True, False, False]
+    assert ["most likely taken over" in asked for asked in brain.asked] == [False, True, False, False]
 
 
 async def test_a_voice_game_is_for_everybody(monkeypatch: Any) -> None:

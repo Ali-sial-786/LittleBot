@@ -31,8 +31,9 @@ INTRO = ("LITTLEBOT LISTENS TO ONE PERSON AT A TIME: whoever started this chat b
          "did, whoever talks first). It leaves out what anybody else in the room says, so all you hear is them. Somebody "
          "else who wants to talk with you says \"Hey LittleBot\" too; from then on you hear only them, and a note tells "
          "you.")
-SOMEBODY_ELSE = ("Somebody else has said \"Hey LittleBot\": it is them you are talking with from now on, not the one before. "
-                 "What was said before was the other one's. Don't announce this; just know it.")
+SOMEBODY_ELSE = ("Somebody else has most likely taken over this chat: from now on you are talking with them, not with the one "
+                 "before, and what was said before was the other one's (unless what they say shows that it is still the "
+                 "same one). Don't announce this; just know it.")
 CALLED = ("They said \"Hey LittleBot\" while you were talking: they want to say something. Drop what you were saying and "
           "listen.")
 

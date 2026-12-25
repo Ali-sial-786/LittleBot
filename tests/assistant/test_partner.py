@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from made_up_voices import voiceprint  # tests/ is on the path
 
-from littlebot.assistant.partner import DOUBT_S, STEP, STEP_S, WAIT_S, Part, Partner, was_theirs
+from littlebot.assistant.partner import BLIP_S, DOUBT_S, STEP, STEP_S, WAIT_S, Part, Partner, was_theirs
 
 THEM, KIM = 0, 1
 QUIET = None
@@ -74,6 +74,48 @@ def test_their_words_come_while_they_are_still_talking() -> None:
     assert room.heard(THEM) > 2.8 and room.p.undecided_s < 0.2
     room.says(QUIET, 1.0)
     assert room.got == room.said  # nothing is missing, and nothing is there twice
+
+
+def test_the_first_second_waits_for_its_voiceprint_and_what_follows_doesnt() -> None:
+    """The ears expect whoever talked last to go on, and take somebody else's first words for theirs (19 of 40 times after a
+    "Hey LittleBot" by another person)."""
+    room = Room(late_s=0.3)
+    room.says(THEM, 1.2)
+    assert room.heard(THEM) == 0.0 and room.p.undecided_s == pytest.approx(1.2)
+    room.says(THEM, 0.2)
+    assert room.got == room.said and room.p.undecided_s == 0.0  # all of it at once
+    for _ in range(20):
+        room.says(THEM, 0.1)
+        assert room.p.undecided_s <= BLIP_S  # they go on
+    room.says(QUIET, 0.5)
+    room.says(THEM, 0.5)
+    assert room.p.undecided_s == pytest.approx(0.5)  # after a pause it may be anybody
+
+
+def test_somebody_else_the_ears_take_for_them_is_silence_from_the_first_word_on() -> None:
+    room = Room(late_s=0.1)
+    for who, lead in ((THEM, 4.0), (KIM, 2.0), (THEM, 4.0), (KIM, 2.0)):  # (when they are wrong they are seldom sure)
+        room.says(who, 1.8, lead)
+        room.says(QUIET, 0.8)
+    assert room.heard(THEM) == pytest.approx(3.6) and room.heard(KIM) == 0.0
+
+
+def test_a_call_that_takes_sound_only_as_fast_as_it_is_said_doesnt_wait_when_the_ears_are_sure() -> None:
+    room = Room(Partner(bursts=False), late_s=0.3)
+    room.says(THEM, 2.0, lead=6.0)
+    room.says(QUIET, 0.8)
+    room.says(THEM, 0.7, lead=6.0)
+    assert room.p.undecided_s < 0.3 and room.heard(THEM) == pytest.approx(2.7, abs=0.02)
+    room.says(QUIET, 0.8)
+    room.says(KIM, 0.7, lead=0.5)  # not that sure
+    assert room.p.undecided_s == pytest.approx(0.7) and room.heard(KIM) == 0.0
+
+
+def test_without_voice_recognition_nothing_waits_for_a_voiceprint() -> None:
+    room = Room(Partner(voiceprints=False), known=False)
+    room.p.judged = lambda part, voiceprint, seconds: None  # type: ignore[method-assign]
+    room.says(THEM, 0.6)
+    assert room.p.undecided_s == 0.0 and room.heard(THEM) == pytest.approx(0.6)
 
 
 def test_somebody_elses_words_are_silence() -> None:
@@ -277,6 +319,16 @@ def test_as_long_as_it_is_nobodys_everybody_is_heard_at_once() -> None:
     turn = p.turn_ended()
     assert [part.odds > 0 for part in turn] == [True, True, False, False]  # (whose it was is worked out all the same)
     assert all(len(part.sound()) for part in turn)  # (whoever has it from now on will be known by that)
+
+
+def test_as_long_as_it_is_nobodys_nothing_waits_for_a_voiceprint() -> None:
+    room = Room(late_s=0.5, known=False)
+    room.p.anybody = True
+    for who in (KIM, THEM):
+        for _ in range(8):
+            room.says(who, 0.1)
+            assert room.p.undecided_s < BLIP_S
+        room.says(QUIET, 0.6)
 
 
 def test_no_sound_is_kept_of_what_is_over() -> None:

@@ -1387,7 +1387,7 @@ class LiveCall:
             self._publish(Topics.AUDIO_VISEME, {"level": 0.0})
         if what == "named" and self.one is not None and not self._ended.is_set():
             self._last_activity = self.svc._now()
-            self.one.named(info.get("samples"), bool(info.get("them")))
+            self.one.named(info["samples"], bool(info.get("them")), float(info.get("alike") or 0.0))
         if what == "stop_word" and info.get("said") == "hey LittleBot" and not self._ended.is_set():  # (duplex.HEY)
             self._called()
         elif what == "stop_word" and not self._ended.is_set():
@@ -1416,7 +1416,7 @@ class LiveCall:
         from littlebot.assistant.one_to_one import OneToOne, wake_phrase  # noqa: PLC0415
 
         self.one = OneToOne(voices=self._voices_on, spawn=self._spawn, on_voice=self._whose_voice,
-                            on_partner=self._with_somebody_else)
+                            on_partner=self._with_somebody_else, bursts=False)
         self.one.begin(wake_phrase(self.carry), getattr(self.carry, "company", None))
         self.audio.burst_preroll = True  # (OnePersonMic hands it on as fast as the call takes it)
         self.audio.anybody_stops = str(getattr(cfg, "interrupt_voices", "starter")) == "anyone"

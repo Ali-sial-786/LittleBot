@@ -91,6 +91,9 @@ class FullDuplexAudio(la.LiveAudio):
     named_takes_over = leave_out = True  # DuplexSettings (set before open())
     anybody_stops = False
     fallback: Callable[[], Any] | None = None  # the sound to use when this one can't be opened
+    # What was just said is kept back until it is clear whose words they are (assistant/one_to_one.py): speech-to-text has
+    # them a moment later, if they are theirs.
+    kept_back: Callable[[], bool] | None = None
 
     def __init__(self, engine: Any, *, memory: EarsMemory | None = None,
                  remember: Callable[[EarsMemory], None] | None = None, **kw: Any) -> None:
@@ -108,7 +111,9 @@ class FullDuplexAudio(la.LiveAudio):
         self.frame_talking: bool | None = None
         self.piece: Piece | None = None  # ... and all there is to know about it
         self._whom: tuple[np.ndarray, np.ndarray | None] | None = None  # the voice it follows: a moment, a voiceprint
+        self._likely: float | None = None  # ... and how likely it is the one that talks next (expect())
         self._listens = False  # the ears are open: they can be told whom to follow
+        self._kept_at = float("-inf")  # words were kept_back() then
         self.ducks = 0
 
     # ------------------------------------------------------------ lifecycle
@@ -147,6 +152,8 @@ class FullDuplexAudio(la.LiveAudio):
         self._listens = True
         if self._whom is not whom:  # more is known of the voice than when it began to open (follow(), meanwhile)
             e.follow(*(self._whom or (None,)))
+        if self._likely is not None:
+            e.expect(self._likely)
         if self._muted:
             e.mute()
         self._gone = self._deaf = False
@@ -201,8 +208,11 @@ class FullDuplexAudio(la.LiveAudio):
         self.engine.told(theirs)
 
     def expect(self, likely: float) -> None:
-        """How likely it is that whoever talks next is the one it follows (the logarithm of the odds)."""
-        self.engine.expect(likely)
+        """How likely it is that whoever talks next is the one it follows (the logarithm of the odds). Kept when the devices
+        are opened again, as in :meth:`follow`."""
+        self._likely = likely
+        if self._listens:
+            self.engine.expect(likely)
 
     def _mode_note(self) -> str:
         if self.barge.mode == "off":
@@ -317,10 +327,13 @@ class FullDuplexAudio(la.LiveAudio):
                 self._carry_on(str(info.get("why") or "voice recognition"))
         elif what == "named":
             samples, them = info["samples"], bool(info.get("them"))
-            self._whom = samples, None
+            if them and self._whom is not None:  # (another moment of the same voice)
+                self._whom = np.concatenate([self._whom[0], samples])[-int(MOMENT_S * EARS_RATE):], self._whom[1]
+            else:
+                self._whom = samples, None
             log.info("live voice: %s said LittleBot's name: %s", "they" if them else "somebody else",
                      "it goes on listening to them" if them else "it listens to that voice from now on")
-            self._notify("named", {"samples": samples, "them": them})
+            self._notify("named", {"samples": samples, "them": them, "alike": float(info.get("alike") or 0.0)})
         elif what == "deaf":
             self._deaf = True
             log.warning("live voice: LittleBot's ears stopped working; one at a time from here on")
@@ -403,12 +416,16 @@ class FullDuplexAudio(la.LiveAudio):
             return  # their words are there: whether it is a family voice is being decided
         if held < la.HELD_TURN_MAX_S and self._turn_is_open():
             return  # speech-to-text is in the middle of their turn: its words come when that ends
+        if held < la.FALSE_ALARM_MAX_S and self.kept_back is not None and self.kept_back():
+            self._kept_at = now
+            return  # speech-to-text doesn't have them all yet
+        listened = now - max(self._barge_at, self._kept_at)
         if self._soft:
-            if held >= la.SOFT_LISTEN_S and (not still or held >= la.SOFT_LISTEN_MAX_S):
+            if listened >= la.SOFT_LISTEN_S and (not still or held >= la.SOFT_LISTEN_MAX_S):
                 self._carry_on(f"no words in {held:.1f} s of listening")
             return
         wait = self.barge.false_alarm_s if self._turn_open is None else min(NO_TURN_S, self.barge.false_alarm_s)
-        if held >= wait and (not still or held >= max(la.FALSE_ALARM_MAX_S, wait)):
+        if listened >= wait and (not still or held >= max(la.FALSE_ALARM_MAX_S, wait)):
             self._carry_on(f"no words within {held:.1f} s", nobody=True)
 
     def _play_on(self, *, again: bool, nobody: bool) -> None:

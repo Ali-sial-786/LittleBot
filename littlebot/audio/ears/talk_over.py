@@ -14,7 +14,8 @@ So the first step can be quick to react because a mistake costs nearly nothing, 
 without being late. A small child's babble doesn't stop the voice (its pitch), nor do voices far quieter than the
 people LittleBot talks with (a television in the next room), nor somebody voice recognition knows to be talking to
 someone else, nor, while LittleBot listens to one voice only (littlebot/audio/ears/one_voice.py), anybody else. A stop
-word stops it all the same, also a child's or one from across the room: :meth:`TalkOver.stop_now`.
+word stops it all the same, whoever says it, also a child or somebody across the room: :meth:`TalkOver.stop_now`. And
+whoever says LittleBot's name is talking with it from then on: :meth:`TalkOver.meant`.
 
 Whoever owns the voice may want more than a person: *words* (:attr:`TalkOverSettings.through`). Then the second step
 only tells it, and the voice talks on, softer, until the owner has decided (:meth:`TalkOver.release`).
@@ -72,7 +73,8 @@ class Talk:
     pitches: collections.deque[tuple[float, float]] = field(
         default_factory=lambda: collections.deque(maxlen=PITCHES))  # (Hz, how loud it was there)
     level: float = 0.0  # RMS, near the loudest
-    vetoed: str | None = None  # why this one doesn't stop the voice (voice recognition)
+    vetoed: str | None = None  # why this one doesn't stop the voice by talking (voice recognition)
+    meant: bool = False  # they have said LittleBot's name: they do, whoever voice recognition takes them for
     theirs: bool | None = True  # it is the one LittleBot is talking with (None: can't tell yet)
     in_vain: bool = False  # the voice was stopped for this one, and nothing came of it
     grown_up: bool = False  # voice recognition: a grown-up LittleBot talks with
@@ -331,8 +333,13 @@ class TalkOver:
 
     def talking_at(self, at: float) -> list[Talk]:
         """Whoever was talking at ``at`` or just before, the latest first."""
-        return [talk for talk in (self.talk, *reversed(self.recent)) if talk is not None and not talk.vetoed
+        return [talk for talk in (self.talk, *reversed(self.recent)) if talk is not None
                 and talk.onset - 0.3 <= at and talk.last >= at - 1.5]
+
+    def meant(self, at: float) -> None:
+        """Whoever was talking at ``at`` said LittleBot's name: what they say now is meant for it."""
+        for talk in self.talking_at(at):
+            talk.meant, talk.vetoed = True, None
 
     def judge(self, number: int, *, stops: bool, name: str | None = None, why: str = "") -> bool:
         """Voice recognition's answer about talk ``number``. True: the voice was stopped (with ``through``: is waiting
@@ -342,6 +349,8 @@ class TalkOver:
                 talk.name = name
                 if stops:
                     talk.grown_up = True
+                    return False
+                if talk.meant:
                     return False
                 talk.vetoed = why or "voice recognition"
                 return self.stopped_by is talk

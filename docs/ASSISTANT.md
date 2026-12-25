@@ -235,14 +235,16 @@ LittleBot** for a child (not for the little one of the profile, who doesn't talk
 `.venv/bin/python scripts/add_person.py Sam "Ali's nephew" --child`.
 
 * **Who it is**: by voice or face as above, or by saying so. "I'm Sam" from someone on the list counts at once,
-  also with voice recognition off, and it holds for the chat. A bare "Sam" in answer to "who's this?" works too
+  also with voice recognition off, and it holds for the chat. (If LittleBot knows Sam's voice and this isn't it, it asks:
+  "Are you the Sam I know?") A bare "Sam" in answer to "who's this?" works too
   (the brain's `talking_with` tool). A child's voice it can't put a name to is asked who it is, once.
 * **Their own memories**: after a chat in which it recognised someone, one small model request reads who said what
   and keeps what is worth remembering about the people on the list: lasting facts (age, school or daycare,
   friends, favourite things) and what is going on in their life (a football game on Saturday, a loose tooth).
   Each is a memory about that person in the Memory skill, on the robot. The next time they talk, the brain is
   told what it remembers about them and when it was said ("3 days ago"), so it can ask how the game went.
-  Dashboard → Assistant → "What LittleBot remembers" lists every memory with a **Forget** button.
+  Dashboard → Assistant → "What LittleBot remembers" lists every memory with a **Forget** button. They go with the
+  person: somebody deleted on Who's who takes them along, and with a new name they are about the new name.
   `people_memories: false` switches the keeping off (it then only keeps what it is asked to remember).
 * **Just chatting**: when someone it knows is only talking with it, not asking for something, it answers and then
   asks one easy question to keep the chat going: about their day, school or daycare, friends, or something it

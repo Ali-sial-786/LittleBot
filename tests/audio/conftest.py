@@ -68,7 +68,10 @@ class FakeOutputStream:
 
     def write(self, data: np.ndarray) -> bool:
         assert data.ndim == 2 and data.shape[1] == self.channels and data.dtype == np.float32
-        if self.sd.fail_write_after is not None and self.written >= self.sd.fail_write_after:
+        limit = self.sd.fail_write_after
+        if limit is not None and self.written + len(data) > limit:  # (also in the middle of a longer piece)
+            self.chunks.append(data[:max(0, limit - self.written)].copy())
+            self.written += len(self.chunks[-1])
             raise FakePortAudioError("Unanticipated host error (device unplugged)")
         while self.active and self._play() + len(data) > max(len(data), int(self.latency * self.samplerate)):
             time.sleep(0.001)

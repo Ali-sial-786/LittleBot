@@ -4,6 +4,7 @@ conversation's sound with them (littlebot/audio/duplex.py). Real voices in a pre
 from __future__ import annotations
 
 import json
+import logging
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,12 +12,13 @@ import numpy as np
 import pytest
 from room import EARS, Room, db, rms, voices
 
-from littlebot.audio.duplex import HEY, DuplexSettings, Piece
+from littlebot.audio.duplex import HEY, NAMED_SAME, Duplex, DuplexSettings, Piece
 from littlebot.audio.duplex_process import DuplexProcess, Host, Report, _whom, pack_report, unpack_report
 from littlebot.audio.ears.attention import OPEN, SHUT, STEP_S, WAITING, Attention
-from littlebot.audio.ears.follow import BANDS, HOP, LEAST_S, Follower, FollowNet, powers
+from littlebot.audio.ears.follow import BANDS, HOP, LEAST_S, Follower, FollowNet, last_said, powers
 from littlebot.audio.ears.one_voice import BLOCKS, LATE, OneVoice, only_theirs
 from littlebot.audio.ears.talk_over import TalkOverSettings
+from littlebot.audio.errors import AudioDeviceError
 
 QUIET = np.zeros(EARS // 2, dtype=np.float32)
 
@@ -285,8 +287,8 @@ def test_hey_littlebot_from_somebody_else_makes_the_conversation_theirs(people) 
     a = room.say(people["other_moment"], 2.0, -28.0)
     room.run(a[1] + 0.1)
     room.engine._named(100.0 + room.t)  # the ears' words heard it: "Hey LittleBot"
-    assert room.events[-1][1] == "named" and room.events[-1][2]["them"] is False
-    assert len(room.events[-1][2]["samples"]) == pytest.approx(1.2 * EARS, abs=HOP)
+    assert room.events[-1][1] == "named" and room.events[-1][2]["them"] is False and room.events[-1][2]["alike"] < 0
+    assert 0.6 * EARS <= len(room.events[-1][2]["samples"]) <= 0.9 * EARS  # (the phrase, not what was before it)
     b = room.say(people["other_more"], room.t + 0.5, -28.0)
     c = room.say(people["more"][:2 * EARS], b[1] + 1.0, -28.0)
     room.run(c[1] - room.t + 0.2)
@@ -296,12 +298,13 @@ def test_hey_littlebot_from_somebody_else_makes_the_conversation_theirs(people) 
 def test_hey_littlebot_from_the_one_it_listens_to_changes_nothing(people) -> None:
     room = Room(np.zeros(EARS, dtype=np.float32) + 1e-4)
     room.engine.follow(people["moment"])
-    room.say(people["more"][:2 * EARS], 1.0, -28.0)
-    room.run(2.5)
+    a = room.say(people["moment"][:int(0.8 * EARS)], 1.0, -31.0)  # (the same words, not quite so loud)
+    room.run(a[1] + 0.1)
     one = room.engine._one
     room.engine._named(100.0 + room.t)
-    assert room.events[-1][1:] == ("named", {"samples": room.events[-1][2]["samples"], "them": True})
-    assert room.engine._one is one
+    _, what, info = room.events[-1]
+    assert what == "named" and info["them"] is True and info["alike"] >= NAMED_SAME
+    assert room.engine._one is one and one.follower._learning is not None  # another moment of their voice
     room = Room(np.zeros(EARS, dtype=np.float32) + 1e-4, settings=settings(named_takes_over=False))
     room.engine._named(101.0)  # everybody is heard: there is nobody to take it over from
     room.engine.follow(people["moment"])
@@ -309,6 +312,26 @@ def test_hey_littlebot_from_the_one_it_listens_to_changes_nothing(people) -> Non
     room.run(2.1)
     room.engine._named(100.0 + room.t)
     assert not any(what == "named" for _, what, _ in room.events)  # (a voice game: nobody takes it over)
+
+
+@pytest.mark.parametrize("likely", [6.0, 0.0])
+def test_who_said_the_name_doesnt_depend_on_who_was_expected_to(people, likely: float) -> None:
+    """After an answer the ears expect the one they follow to go on, and take the first second of anybody for them:
+    somebody else's "Hey LittleBot" changed nothing then, and what they said next was left out (17 of 40 times)."""
+    room = Room(np.zeros(EARS, dtype=np.float32) + 1e-4)
+    room.engine.follow(people["moment"])
+    room.say(people["moment"], 0.5, -28.0)
+    a = room.say(people["other_moment"][:int(0.8 * EARS)], 2.1, -28.0)
+    room.run(a[0])
+    room.engine.expect(likely)
+    room.run(a[1] - a[0] + 0.1)
+    if likely:
+        assert room.engine._one.talking  # (that is what they think)
+    room.engine._named(100.0 + room.t)
+    assert room.events[-1][1] == "named" and room.events[-1][2]["them"] is False
+    b = room.say(people["other_more"][:2 * EARS], room.t + 0.3, -28.0)
+    room.run(b[1] - room.t + 0.1)
+    assert share(said(room, b[0] + 0.4, b[1]), "left_out") < 0.1
 
 
 def test_everybody_again_and_nothing_is_known_of_the_voice_in_the_next_conversation(people) -> None:
@@ -325,6 +348,92 @@ def test_everybody_again_and_nothing_is_known_of_the_voice_in_the_next_conversat
     assert d._one is None
 
 
+class NoDevices:
+    """A computer whose microphone or speaker can't be opened."""
+
+    def check_input_settings(self, **_: Any) -> None:
+        raise OSError("Device unavailable")
+
+    check_output_settings = check_input_settings
+
+
+def test_a_conversation_that_never_began_leaves_nobody_to_follow_in_the_next_one(people) -> None:
+    """The devices couldn't be opened: the next conversation was still with whoever had wanted that one."""
+    d = Duplex(on_piece=lambda p: None, on_event=lambda what, info: None, sd=NoDevices(), threaded=False)
+    d.follow(people["moment"])
+    d.expect(3.0)
+    mic = {"index": 0, "name": "mic", "max_input_channels": 1, "max_output_channels": 0, "default_samplerate": 16000.0}
+    with pytest.raises(AudioDeviceError):
+        d.open(mic, {**mic, "index": 1, "max_input_channels": 0, "max_output_channels": 2})
+    assert d._one is None and d._likely is None
+
+
+def test_ears_that_cant_follow_anybody_hear_everybody(people, monkeypatch, caplog) -> None:
+    """(the network's file is missing or broken)"""
+    def missing(self: Any, weights: Any = None) -> None:
+        raise FileNotFoundError("follow.npz")
+
+    monkeypatch.setattr(FollowNet, "__init__", missing)
+    room = Room(np.zeros(EARS, dtype=np.float32) + 1e-4)
+    with caplog.at_level(logging.WARNING):
+        assert room.engine.follow(people["moment"]) is False
+    assert "can't follow one voice, so they hear everybody" in caplog.text
+    room.engine.expect(1.0)
+    room.engine.told(True)
+    a = room.say(people["other"][:2 * EARS], 0.5, -28.0)
+    room.run(a[1] + 0.1)
+    room.engine._named(100.0 + room.t)
+    assert not any(p.left_out for p in room.pieces) and share(said(room, a[0] + 0.3, a[1]), "talking") > 0.7
+    assert {(p.them, p.others) for p in room.pieces} == {(None, None)}  # (they don't claim to know who talks)
+
+
+# ------------------------------------------------------------ the moment of a voice
+def phrase(x: np.ndarray, seconds: float, pause_s: float, before: np.ndarray | None = None) -> np.ndarray:
+    """1.2 s that end with ``seconds`` of ``x``, after a pause, after somebody else."""
+    n, pause = int(seconds * EARS), int(pause_s * EARS)
+    y = 0.0008 * np.random.default_rng(3).normal(size=int(1.2 * EARS)).astype(np.float32)
+    y[-n:] += x[:n]
+    rest = len(y) - n - pause
+    if before is not None and rest > 0:
+        y[:rest] += before[:rest]
+    return y
+
+
+def test_the_phrase_alone_is_the_moment_of_their_voice(people) -> None:
+    """Somebody else talked right before "Hey LittleBot": what the ears went by was a third theirs."""
+    v = people["moment"][int(0.05 * EARS):]
+    for seconds in (0.62, 0.75, 0.88):
+        x = phrase(v, seconds, 0.2, people["other"])
+        got = last_said(x)
+        assert seconds - 0.03 <= len(got) / EARS <= seconds + 0.09
+        assert np.array_equal(got, x[-len(got):])  # (its end is the end)
+
+
+def test_a_moment_is_never_too_short_nor_too_long(people) -> None:
+    v = people["moment"]
+    assert len(last_said(phrase(v, 0.3, 0.3, people["other"]))) >= 0.6 * EARS  # (too short to know anybody by)
+    assert len(last_said(people["more"][:2 * EARS])) <= 0.9 * EARS  # no pause at all: they said it in one breath
+    assert len(last_said(phrase(v, 0.7, 0.5))) <= 0.8 * EARS  # nobody before it: without the silence
+    for n in (0, 100, int(0.5 * EARS)):  # all there is
+        assert len(last_said(v[:n])) == n
+    assert len(last_said(np.zeros(2 * EARS, dtype=np.float32))) <= 0.9 * EARS  # nobody said anything at all
+
+
+def test_two_moments_of_one_voice_are_more_alike_than_of_two(net, people) -> None:
+    def know(x: np.ndarray) -> Follower:
+        f = Follower(net)
+        assert f.follow(x)
+        return f
+
+    a, b = know(people["moment"][:int(0.8 * EARS)]), know(people["other_moment"][:int(0.8 * EARS)])
+    again = know(phrase(people["moment"][:int(0.8 * EARS)] * np.float32(0.5), 0.8, 0.2)[-int(0.85 * EARS):])
+    more = know(people["more"][:int(0.8 * EARS)])
+    assert a.alike(again) > NAMED_SAME and a.alike(again) > a.alike(more) > a.alike(b)  # (the same words tell more)
+    assert max(a.alike(b), again.alike(b), more.alike(b)) < -2.0
+    assert a.alike(b) == pytest.approx(b.alike(a)) and a.alike(a) == pytest.approx(7.0, abs=0.01)
+    assert Follower(net).alike(a) == 0.0  # (it follows nobody)
+
+
 def test_the_name_is_what_stopped_it() -> None:
     assert HEY not in ("stop", "wait", "quiet")  # what "stopped" says: whoever says the name wants to be heard
 
@@ -338,6 +447,9 @@ def test_what_the_ears_think_of_a_piece_survives_the_trip() -> None:
     piece.left_out, piece.held_back = False, True
     p = unpack_report(pack_report(Report(piece, 0.0, 0.0))).piece
     assert (p.left_out, p.held_back) == (False, True)
+    piece.them = piece.others = None  # nobody is followed
+    p = unpack_report(pack_report(Report(piece, 0.0, 0.0))).piece
+    assert p.them is None and p.others is None
 
 
 def test_what_is_only_more_of_a_voice_isnt_kept_for_a_conversation_that_doesnt_know_it() -> None:
@@ -352,6 +464,7 @@ class Engine:
     """A conversation's sound that writes down what it is told."""
 
     mic_rate, out_rate, latencies = 16000, 48000, (0.02, 0.02)
+    busy = False  # its devices can't be opened
 
     def __init__(self, **kw: Any) -> None:
         self.told_: list[tuple[str, Any]] = []
@@ -367,6 +480,8 @@ class Engine:
         self.told_.append(("expect", likely))
 
     def open(self, *_: Any) -> None:
+        if self.busy:
+            raise AudioDeviceError("Device unavailable")
         self.is_open = True
 
     def close(self) -> None:
@@ -403,3 +518,10 @@ def test_the_process_is_told_whom_the_conversation_is_with_before_it_begins() ->
     assert engine.told_[2][1] is False and engine.told_[3][1] == -1.5 and engine.told_[4][1][0] is None
     say(b'J{"do": "close", "which": "call"}', b"J" + json.dumps(order).encode())
     assert len(engine.told_) == 5  # the next conversation is with whoever begins it
+    say(b'J{"do": "close", "which": "call"}')
+    engine.busy = True
+    say(*_whom(moment, None, False), b"J" + json.dumps(order).encode())  # the devices can't be opened
+    assert len(engine.told_) == 6 and not engine.is_open and host._duplex is None
+    engine.busy = False
+    say(b"J" + json.dumps(order).encode())
+    assert len(engine.told_) == 6 and engine.is_open  # nor is it with the one before then

@@ -60,11 +60,12 @@ _AT_ONCE = RATE // 4  # samples of the voice per message, at most (0.25 s: well 
 _WAITING_MAX = 1 << 23  # bytes of voice waiting for a process that takes none (87 s of it): something is very wrong
 CALL, LISTENING = "call", "listening"
 # heard at, mic block at, speaker block at, voice heard at, mic level, turned down to, voice level, voice waiting (s),
-# how likely the one voice that counts was talking, and others; samples of the voice taken, since the how-many-th drop,
-# flags, mouths, samples to send
+# how likely the one voice that counts was talking, and others (_NOBODY: none does); samples of the voice taken, since the
+# how-many-th drop, flags, mouths, samples to send
 _PIECE = struct.Struct("<ddddffffffIBBBH")
 _MOUTH = struct.Struct("<df8s")
 _WORDS = struct.Struct(f"<{len(KINDS)}f")
+_NOBODY = -1.0
 _SENT, _VOICE_ON, _TALKING, _HAS_WORDS, _PLAYING, _LEFT_OUT, _HELD_BACK = 1, 2, 4, 8, 16, 32, 64
 
 
@@ -87,10 +88,11 @@ class Report:
 
 def pack_report(r: Report) -> bytes:
     p, mouths = r.piece, r.mouths
+    them, others = (_NOBODY if x is None else x for x in (p.them, p.others))
     flags = (_SENT * p.sent | _VOICE_ON * p.voice_on | _TALKING * p.talking | _HAS_WORDS * (p.words is not None)
              | _PLAYING * r.playing | _LEFT_OUT * p.left_out | _HELD_BACK * p.held_back)
-    head = _PIECE.pack(p.at, r.mic_at, r.speaker_at, r.voice_at, p.level, p.turned, r.level, r.waiting, p.them,
-                       p.others, r.taken & 0xFFFFFFFF, r.drops & 0xFF, flags, len(mouths), len(p.send))
+    head = _PIECE.pack(p.at, r.mic_at, r.speaker_at, r.voice_at, p.level, p.turned, r.level, r.waiting, them, others,
+                       r.taken & 0xFFFFFFFF, r.drops & 0xFF, flags, len(mouths), len(p.send))
     lips = b"".join(_MOUTH.pack(at, lvl, shape.encode()[:8]) for at, lvl, shape in mouths)
     words = _WORDS.pack(*map(float, p.words)) if p.words is not None else b""
     send = p.send.astype("<i2").tobytes() if p.sent else b""  # silence is not worth copying
@@ -116,7 +118,8 @@ def unpack_report(data: bytes, start: int = 0, room: int = HOPS * HOP) -> Report
     send = np.frombuffer(data, dtype="<i2", count=count, offset=pos).astype(np.int16) if sent \
         else np.zeros(count, np.int16)
     piece = Piece(send=send, room=heard, at=at, sent=sent, voice_on=bool(flags & _VOICE_ON),
-                  talking=bool(flags & _TALKING), level=mic, words=words, turned=turned, them=them, others=others,
+                  talking=bool(flags & _TALKING), level=mic, words=words, turned=turned,
+                  them=None if them < 0 else them, others=None if others < 0 else others,
                   left_out=bool(flags & _LEFT_OUT), held_back=bool(flags & _HELD_BACK))
     return Report(piece, mic_at, speaker_at, level=level, voice_at=voice_at, waiting=waiting,
                   playing=bool(flags & _PLAYING), taken=taken, drops=drops, mouths=mouths)

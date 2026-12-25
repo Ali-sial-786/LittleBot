@@ -155,12 +155,14 @@ class EarsAudio(FakeCallAudio):
     def expect(self, likely: float) -> None:
         self.expected.append(likely)
 
-    def named(self, who: int) -> None:
-        """Somebody said "Hey LittleBot" in the middle of the conversation: the ears follow them from now on."""
-        them, self.whom = who == self.whom, who
+    def named(self, who: int, them: bool | None = None, alike: float = 0.0) -> None:
+        """Somebody said "Hey LittleBot" in the middle of the conversation: the ears follow them from now on. ``them``: what
+        the ears take it for, when they get it wrong; ``alike``: how sure they are."""
+        them = who == self.whom if them is None else them
+        self.whom = self.whom if them else who
         t = np.arange(int(0.8 * RATE)) / RATE
         self.on_change("named", {"samples": (0.1 * np.sin(2 * np.pi * SPEAKER_HZ[who] * t)).astype(np.float32),
-                                 "them": them})
+                                 "them": them, "alike": alike})
 
     async def read_frame(self) -> Any:
         await asyncio.sleep(0.001)
