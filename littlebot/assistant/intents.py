@@ -224,6 +224,8 @@ def _speaker_volume(box: Any) -> float | None:
 
 ACK_THANKS = ("You're welcome!", "Anytime!", "Happy to help!", "My pleasure!")
 ACK_BYE = ("Bye for now!", "See you!", "Talk soon!")
+ACK_NIGHT = ("Good night!", "Good night, sleep tight!", "Sweet dreams!")
+_NIGHT = re.compile(r"\bnight\b|\bgo to sleep\b", re.I)
 ACK_OK = ("Okay.", "Sure.", "Done.")
 
 
@@ -317,7 +319,7 @@ def match(text: str, *, media_on: bool = False, recording_on: bool = False, call
     if STOP.match(t):
         return Intent("stop", "", end=True)
     if BYE.match(t):
-        return Intent("bye", random.choice(ACK_BYE), end=True)
+        return Intent("bye", random.choice(ACK_NIGHT if _NIGHT.search(t) else ACK_BYE), end=True)
     if THANKS.match(t):
         return Intent("thanks", random.choice(ACK_THANKS), end=True)
     if LOUDER.match(t):

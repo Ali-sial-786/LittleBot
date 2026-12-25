@@ -42,7 +42,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from littlebot.assistant import care, intents, people
+from littlebot.assistant import alone, care, intents, people
 from littlebot.assistant import events as ev
 from littlebot.assistant.agent import QUIET_TOOLS, card_clearer
 from littlebot.assistant.floor import Floor
@@ -232,6 +232,7 @@ class VoiceSession:
         self.error: str | None = None
         self.end_reason: str | None = None
         self.heard_user = False
+        self._said_can = False  # what it still can do without the internet was told (once a conversation)
         self.connect_ms: int | None = None
         self.turns = 0
         self.barge_ins = 0
@@ -1200,7 +1201,10 @@ class VoiceSession:
                                                       extra_tools=self._session_tools(gate), done=done, first_words=True,
                                                       own_name=self.meeting is not None and bool(self.meeting.note()))
                 if result.error and not result.sentences:
-                    for s in _sentences(SORRY.get(result.error, SORRY_DEFAULT)):
+                    by_itself = await alone.answer(text, box, self.ctx)  # a timer, the time, a sum: no brain needed
+                    if by_itself:
+                        said_by, words = "alone", by_itself
+                    for s in _sentences(by_itself or self._sorry(result.error)):
                         say(s)
                 self._start_quiet(box)
                 if getattr(result, "silent", False):
@@ -1319,6 +1323,12 @@ class VoiceSession:
             log.info("assistant: a backup card for an answer said without one: %s",
                      " ".join(shown.split())[:160] if self.cfg.log_words else shown.split(":")[0])
 
+    def _sorry(self, error: str) -> str:
+        """Why there is no answer. Without the internet also what LittleBot still can do, once a conversation."""
+        said = alone.sorry(error, first=not self._said_can)
+        self._said_can = self._said_can or said is not None
+        return said or SORRY.get(error, SORRY_DEFAULT)
+
     async def _local_answer(self, text: str, box: Any) -> tuple[str, str, bool] | None:
         """(who answered, words, end the session) without the brain: an instant intent, a voice game's move or a
         routine's phrase; None: the brain answers."""
@@ -1334,6 +1344,8 @@ class VoiceSession:
         video_on, spotify = self._media_on()
         hit = intents.match(text, media_on=video_on or spotify is not None, recording_on=self._recording(),
                             card_on=intents.card_on(self.ctx), **intents.calls_flags(self.ctx))
+        if hit is not None and hit.name != "stop" and self._routine_named(text):
+            hit = None  # "Good night" is their own routine (the lights, the alarm), not just goodbye: the brain runs it
         if hit is not None:
             if spotify is not None and not video_on and hit.name in SPOTIFY_ACTIONS:
                 try:  # "pause", "next", "carry on" while Spotify plays on LittleBot: no model, no video tools
@@ -1370,13 +1382,16 @@ class VoiceSession:
                 if sound:
                     self.play_sound(str(sound))  # before the words
                 return "game", str(getattr(reply, "say", "") or ""), False
-        routines = hub.get("routines") if hub is not None and hasattr(hub, "get") else None
-        if routines is not None and hasattr(routines, "match_phrase"):
-            name = _safe(lambda: routines.match_phrase(text))
-            if name:
-                log.info("assistant: routine %r matched", name)
-                return None  # the brain runs it (its context note says how), with the tools it needs
+        name = self._routine_named(text)
+        if name:
+            log.info("assistant: routine %r matched", name)  # the brain runs it (its context note says how)
         return None
+
+    def _routine_named(self, text: str) -> str | None:
+        """The family's routine whose phrase this is ("good night"), or None."""
+        hub = getattr(self.ctx, "skills", None)
+        routines = hub.get("routines") if hub is not None and hasattr(hub, "get") else None
+        return _safe(lambda: routines.match_phrase(text)) if hasattr(routines, "match_phrase") else None
 
     # ------------------------------------------------------------ somebody new (meeting.py)
     async def _ask_a_stranger(self, said_by: str, answer: str, box: Any) -> tuple[str, bool]:

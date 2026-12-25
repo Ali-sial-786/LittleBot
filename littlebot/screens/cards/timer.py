@@ -101,6 +101,12 @@ def clean_label(label: Any) -> str:
     return s.lower() if s[1:].islower() or len(s) <= 1 else s
 
 
+def _by_length(label: str) -> int | None:
+    """ "5 minute", "the 5-minute one", "1 hour 30 minutes" -> its seconds; None when it isn't a length."""
+    parts = re.findall(r"(\d+(?:\.\d+)?)[\s-]*(hour|minute|min|second|sec)s?\b", label)
+    return round(sum(float(n) * {"h": 3600, "m": 60, "s": 1}[unit[0]] for n, unit in parts)) if parts else None
+
+
 def _seconds(spec: dict[str, Any]) -> int | None:
     total = 0.0
     for key, k in (("seconds", 1), ("minutes", 60), ("hours", 3600)):
@@ -256,11 +262,16 @@ class TimerCard(Card):
             self.title = f"{len(self.timers)} timers" if self.timers else "Timer"
 
     def _find(self, args: dict[str, Any]) -> list[Timer]:
-        """The timers ``args["label"]`` names (all when it names none)."""
+        """The timers ``args["label"]`` names, by name or by length ("the 5 minute timer"); all when it names none."""
         want = clean_label(args.get("label")).lower()
         if not want:
             return list(self.timers)
-        return [t for t in self.timers if t.label and (want in t.label.lower() or t.label.lower() in want)]
+        named = [t for t in self.timers if t.label and (want in t.label.lower() or t.label.lower() in want)]
+        return named or [t for t in self.timers if _by_length(want) == round(t.total)]
+
+    def _called(self, t: Timer) -> str:
+        """ "egg timer", "timer"; "5-minute timer" when it has no name and isn't the only one (which one is done?)."""
+        return length_label(t.total) if not t.label and len(self.timers) > 1 else t.name
 
     def command(self, action: str, args: dict[str, Any]) -> bool:
         args = args if isinstance(args, dict) else {}
@@ -354,7 +365,7 @@ class TimerCard(Card):
     def _ring(self, t: Timer, now: float) -> None:
         t.state, t.rang_at, t.chimes = "ringing", now, 1
         self.host.sound("chime")
-        self.host.say(f"The {t.name} is done!")
+        self.host.say(f"The {self._called(t)} is done!")
         self.host.tell(f"The {t.name} ({spoken_length(t.total)}) has just finished; the screen shows Done!")
         log.info("screens: a %s timer finished", spoken_length(t.total))
         for (cx, cy, r), other in zip(self._layout(), self.timers):
@@ -367,7 +378,8 @@ class TimerCard(Card):
         now = self.host.now()
         parts = []
         for t in self.timers:
-            name = t.name[:1].upper() + t.name[1:]
+            name = self._called(t)
+            name = name[:1].upper() + name[1:]
             if t.state == "ringing":
                 parts.append(f"{name}: done!")
             elif t.state == "paused":
@@ -378,8 +390,8 @@ class TimerCard(Card):
 
     def status(self) -> dict[str, Any]:
         now = self.host.now()
-        return {**super().status(), "timers": [{"label": t.label, "state": t.state, "left": round(t.remaining(now))}
-                                               for t in self.timers]}
+        return {**super().status(), "timers": [{"label": t.label, "state": t.state, "left": round(t.remaining(now)),
+                                                "total": round(t.total)} for t in self.timers]}
 
     # ------------------------------------------------------------ frames
     def _layout(self) -> list[tuple[int, int, int]]:

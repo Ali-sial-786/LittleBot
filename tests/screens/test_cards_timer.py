@@ -59,6 +59,19 @@ async def test_bad_specs_make_no_card():
     assert c.timers[0].total == 150
 
 
+def test_several_timers_without_a_name_say_which_one_is_done():
+    """"The timer is done!" with two of them running: the pasta or the eggs?"""
+    c, clock, host = make(seconds=300)
+    c.command("new", {"seconds": 600})
+    assert c.describe() == "5-minute timer: 5:00 left; 10-minute timer: 10:00 left"
+    run(c, clock, 300)
+    assert host.spoken == ["The 5-minute timer is done!"]
+    c.command("new", {"seconds": 120, "label": "egg"})
+    assert not c.command("cancel", {"label": "7 minute timer"})
+    assert c.command("cancel", {"label": "the 10 minute one"})
+    assert [t.total for t in c.timers if t.state == "running"] == [120]
+
+
 def test_counts_down_and_rings():
     c, clock, host = make(seconds=600, label="Egg Timer")
     assert c.title == "Egg timer" and c.describe() == "Egg timer: 10:00 left" and c.sticky

@@ -173,6 +173,14 @@ brain is asked, and it says "Let me look." meanwhile. An answer you talked over 
   card holding the details. A sentence of the brain's own plan ("no tools needed, keep it brief") or about its card
   ("I'll put it on the screen") is never said, nor a second "Done, I've..." for an action it already announced.
 
+### When the internet or Claude is down
+
+It hears (Vosk) and talks (its own voice) without the internet, and what needs no brain is still done, by LittleBot
+itself (`littlebot/assistant/alone.py`): setting a timer, how long is left on one and cancelling it, the time and the
+date, the volume, dark and light mode, and sums. If only Claude is out of reach (its key, its credit, an outage), the
+weather too. Anything else gets an honest "I can't reach the internet right now", and once per conversation what it can
+still do. The brain is always asked first: it says it better.
+
 ## Keeping the family safe
 
 `littlebot/assistant/care.py`, used by the brain on every question (moved from the old push-to-talk voice):
@@ -286,7 +294,7 @@ address or where their school is.
 | Briefing & news | "Good morning", "What's my day?", "What's the news?" | weather, the calendar, reminders, lists, headlines (CBC, BBC) |
 | Smart home | "Turn off the kitchen lights", "Set the thermostat to 21" | Home Assistant: `skills.home_assistant_url` + `scripts/set_key.py home_assistant` |
 | Traffic | "What's the traffic like to work?", "How long to get to the airport?", "What's the traffic from work to daycare?" | the driving time right now, the delay against a usual day and the main road, with a card. Needs one key: TomTom's (free, no card) or Google Maps' (a card on file). Save home and work on the dashboard (Settings → Traffic). With no key the map opens on the screen instead: [TRAFFIC.md](TRAFFIC.md) |
-| Routines | "When I say good night, turn off the lights and set an alarm for 7" | then "Good night" runs it |
+| Routines | "When I say good night, turn off the lights and set an alarm for 7" | then "Good night" runs it (your own routine comes before LittleBot's goodbye) |
 | Music | "Play some jazz", "Play my liked songs", "Next song", "What's playing?", "Play it on YouTube" | Spotify by default once it is set up ([SPOTIFY.md](SPOTIFY.md): Premium, `scripts/setup_spotify.sh` for the robot's speaker (Spotify Soloist, with a Soloist API key; it replaced librespot), Connect on the dashboard), with a now-playing card; else YouTube audio with a now-playing screen |
 | Translator | "Translate to Urdu", "Be my interpreter for Spanish", "Stop translating" | |
 | Voice games | "Let's play trivia", "Hangman", "20 questions", "Tell me a riddle", "Would you rather" | answers judged instantly on the robot; scores kept |

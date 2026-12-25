@@ -1938,3 +1938,29 @@ async def test_an_answer_started_before_the_voice_check_ended_is_dropped_for_som
     s = me(object())  # another answer has taken its place since
     VoiceSession._family_late(s, not_family, answer)
     assert s.cut == []
+
+
+@pytest.mark.parametrize("said, brain", [("Good night.", True), ("Goodbye LittleBot", False), ("Stop.", False)])
+async def test_the_familys_own_good_night_is_not_just_a_goodbye(said: str, brain: bool) -> None:
+    """"When I say good night, turn off the lights": LittleBot said "Bye for now." and nothing else happened."""
+    from littlebot.skills.hub import SkillHub
+    from littlebot.skills.routines import Routines
+
+    asked = Scripted(["Good night! The lights are off."])
+    svc, stt, tts, _audio = _service(asked)
+    svc.ctx.skills = SkillHub(svc.ctx, [Routines(svc.ctx)])
+    for name, phrase in (("good night", "good night"), ("stop it", "stop")):
+        made = await svc.ctx.skills.run("create_routine", {"name": name, "trigger_phrase": phrase,
+                                                           "steps": ["turn off the lights"]})
+        assert made.startswith("ok"), made
+    await svc.start()
+    try:
+        assert (await svc.start_session(parent_present=True))["ok"]
+        await _wait(lambda: stt.stream is not None and svc.status().get("phase") == "listening")
+        stt.say(said)
+        await _wait(lambda: bool(asked.questions) if brain else not svc.status()["active"])
+        assert bool(asked.questions) is brain
+        if brain:
+            await _wait(lambda: "The lights are off." in " ".join(tts.said))
+    finally:
+        await svc.stop()
