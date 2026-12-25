@@ -365,6 +365,7 @@ class RobotLink:
         left = st.get("time_left_minutes")
         return {"percent": max(0, min(100, round(float(st["percent"])))), "charging": bool(st.get("charging")),
                 "full": bool(st.get("charged")), "plugged_in": bool(st.get("plugged_in")),
+                "weak_charger": bool(st.get("weak_charger")),
                 "minutes_left": round(float(left)) if isinstance(left, (int, float)) and left > 0 else None}
 
     def dashboard(self) -> tuple[list[str], bool]:
@@ -1705,6 +1706,8 @@ class SettingsCard(Card):
                 return "Battery", "Full"
             if b.get("charging"):
                 return "Battery", "Charging"
+            if b.get("weak_charger"):
+                return "Battery", "Goes down: the charger is too weak"
             if left:
                 return "Battery", f"About {ago(left * 60)} left"
             return "Battery", ("Plugged in" if b.get("plugged_in") else "On the battery")

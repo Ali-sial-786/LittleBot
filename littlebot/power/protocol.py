@@ -40,12 +40,32 @@ class Reading:
     # A UPS board with its own fuel gauge (littlebot/power/ups_hat.py): every cell measured, and its percentage.
     cell_volts: tuple[float, ...] = ()
     percent: float | None = None
+    # It also measures what goes in and out (None: this monitor can't).
+    pack_amps: float | None = None  # into the pack (+) or out of it (-)
+    left_ah: float | None = None  # the charge still in the pack
+    power_in: bool | None = None  # a charger is plugged in, whether or not it charges the pack
+    input_volts: float | None = None  # what the charger gives
+    input_amps: float | None = None
 
     @property
     def cell2(self) -> float | None:
         if self.voltage is None or self.cell1 is None:
             return None
         return round(self.voltage - self.cell1, 3)
+
+    @property
+    def input_watts(self) -> float | None:
+        """What the charger gives."""
+        if self.input_volts is None or self.input_amps is None:
+            return None
+        return self.input_volts * self.input_amps
+
+    @property
+    def pack_watts(self) -> float | None:
+        """Into the pack (+) or out of it (-)."""
+        if self.voltage is None or self.pack_amps is None:
+            return None
+        return self.voltage * self.pack_amps
 
     @property
     def cells(self) -> tuple[float, ...]:

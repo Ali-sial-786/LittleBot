@@ -15,6 +15,7 @@ import time
 from typing import Any, Callable
 
 from littlebot import __version__
+from littlebot.app import deep_sleep as naps
 from littlebot.core import memory
 from littlebot.core.config import LittleBotConfig
 from littlebot.core.context import RobotContext, build_core_context
@@ -73,6 +74,10 @@ class LittleBot:
         self.shutdown_event = threading.Event()
         self.restart_requested = False
         self.poweroff_requested = False  # the battery is empty / too hot: switch the Pi off after the clean exit
+        self.again = False  # start again in the same process after the clean exit (littlebot/app/restart.py)
+        self.deep_sleep: naps.DeepSleep | None = None  # LittleBot is in deep sleep (littlebot/app/deep_sleep.py)
+        self.sockets: naps.Sockets | None = None  # the USB sockets then
+        self._going: str | None = None  # "falling_asleep" / "waking": on its way into deep sleep, or out of it
         self._started = False
         self._stopped = False
         self.started_at = time.time()
@@ -82,10 +87,12 @@ class LittleBot:
 
     # ------------------------------------------------------------------ build
     @classmethod
-    def create(cls, config: LittleBotConfig, *, db_path: str | None = None) -> "LittleBot":
+    def create(cls, config: LittleBotConfig, *, db_path: str | None = None,
+               deep_sleep: naps.DeepSleep | None = None) -> "LittleBot":
         ctx = build_core_context(config, db_path=db_path)
         bot = cls(ctx)
-        bot.build_subsystems()
+        bot.deep_sleep = deep_sleep
+        bot.build_subsystems(None if deep_sleep is None else set(naps.PARTS))
         return bot
 
     def build_subsystems(self, only: set[str] | None = None) -> None:
@@ -113,12 +120,13 @@ class LittleBot:
             setattr(self.ctx, attr, svc)
             self.services.append((attr, svc))
         # Glue behaviours (state -> face, idle -> sleep, vision -> gaze ...)
-        try:
-            from littlebot.app.behaviours import Behaviours
+        if self.deep_sleep is None:
+            try:
+                from littlebot.app.behaviours import Behaviours
 
-            self.behaviours = Behaviours(self.ctx)
-        except Exception:  # noqa: BLE001
-            log.exception("behaviour glue unavailable")
+                self.behaviours = Behaviours(self.ctx)
+            except Exception:  # noqa: BLE001
+                log.exception("behaviour glue unavailable")
         if self.ctx.config.dashboard.enabled and (only is None or "dashboard" in only):
             factory = _load_factory("littlebot.dashboard")
             try:
@@ -149,10 +157,34 @@ class LittleBot:
             self.watchdog.start()
         self.ctx.bus.publish(Topics.SYSTEM_STARTED, {"mode": self.ctx.config.mode.value, "version": __version__})
         log.info("LittleBot %s started in %s mode", __version__, self.ctx.config.mode.value)
+        if self.deep_sleep is not None:
+            self._rest()
+            return
         ram = memory.total_mb()
         log.info("memory: %s RAM, %s (system.memory: %s)", f"{ram / 1024:.1f} GB" if ram else "unknown",
                  "keeping more loaded" if memory.roomy_for(self.ctx) else "saving memory",
                  self.ctx.config.system.memory)
+
+    def _rest(self) -> None:
+        """In deep sleep: only the dashboard can end it, so it has to be there. Then the USB sockets go off."""
+        if not self._dashboard_runs():
+            log.error("deep sleep without the dashboard would have no end: LittleBot wakes up")
+            self.request_wake()
+            return
+        log.info("in deep sleep: only the dashboard and the battery's monitor run; wake LittleBot up on the dashboard")
+        self.ctx.state.transition(RobotState.SLEEPING, "deep sleep", force=True)
+        assert self.deep_sleep is not None
+        self.sockets = naps.Sockets(self.deep_sleep, self.ctx.config.data_path,
+                                    allowed=self.ctx.config.power.deep_sleep_usb_off and not self._battery_on_usb())
+        self.sockets.begin()
+
+    def _battery_on_usb(self) -> bool:
+        """The battery's monitor is plugged into a USB socket: without it nobody would notice an empty battery."""
+        return (_safe_status(self.ctx.power) if self.ctx.power is not None else {}).get("kind") == "serial"
+
+    def _dashboard_runs(self) -> bool:
+        health = getattr(self.dashboard, "health", None)
+        return callable(health) and health().get("status") == "running"
 
     async def _start_async(self) -> None:
         targets = [(n, s) for n, s in self.services] + ([("dashboard", self.dashboard)] if self.dashboard else [])
@@ -179,7 +211,9 @@ class LittleBot:
         self.ctx.bus.publish(Topics.SYSTEM_SHUTDOWN, {"reason": reason})
         self.shutdown_event.set()
         if self.watchdog is not None:
-            self.watchdog.stop()
+            self.watchdog.stop(again=self.again)
+        if self.sockets is not None and not self.poweroff_requested:
+            self.sockets.end()
         if self.stall_watch is not None:
             self.stall_watch.stop()
         if self.runtime.running:
@@ -223,6 +257,7 @@ class LittleBot:
         """
         log.info("%s requested: %s", "restart" if restart else "shutdown", reason)
         self.restart_requested = self.restart_requested or restart
+        self.again = False
         self.shutdown_event.set()
 
     def request_poweroff(self, reason: str) -> None:
@@ -233,6 +268,61 @@ class LittleBot:
         self.poweroff_requested = True
         self.restart_requested = False
         self.request_shutdown(reason)
+
+    # ------------------------------------------------------------ deep sleep (littlebot/app/deep_sleep.py)
+    def why_no_deep_sleep(self) -> str | None:
+        """Why LittleBot can't go into deep sleep now, or None."""
+        if self.deep_sleep is not None:
+            return "LittleBot is in deep sleep already."
+        if self.shutdown_event.is_set():
+            return "LittleBot is shutting down or starting again right now."
+        if not self._dashboard_runs():
+            return "Only the dashboard can wake LittleBot up again, and it isn't running."
+        return None
+
+    @property
+    def can_deep_sleep(self) -> bool:
+        return self.why_no_deep_sleep() is None
+
+    def request_deep_sleep(self, reason: str, *, why: str = naps.BY_PARENT) -> bool:
+        """Go into deep sleep: LittleBot ends and starts again as the little that is left of it then. Safe from any
+        thread. False: it can't."""
+        if (no := self.why_no_deep_sleep()) is not None:
+            log.warning("no deep sleep (%s): %s", reason, no)
+            return False
+        power = _safe_status(self.ctx.power) if self.ctx.power is not None else {}
+        note = naps.DeepSleep(since=time.time(), why=why, boot=naps.boot_id(), percent=power.get("percent"),
+                              watts=power.get("uses_watts"))
+        try:
+            note.write(self.ctx.config.data_path)
+        except OSError as e:
+            log.error("no deep sleep (%s): LittleBot can't write to its data folder: %s", reason, e)
+            return False
+        log.info("going into deep sleep: %s", reason)
+        self._going, self.again = "falling_asleep", True
+        self.shutdown_event.set()
+        return True
+
+    def request_wake(self) -> bool:
+        """Out of deep sleep: LittleBot starts again as a whole. Safe from any thread. False: it isn't in deep sleep."""
+        note = self.deep_sleep
+        if note is None or self.shutdown_event.is_set():
+            return False
+        log.info("waking up from deep sleep")
+        note.waking = True
+        try:
+            note.write(self.ctx.config.data_path)
+        except OSError:  # (the card is full or read-only: without the note it starts normally too)
+            naps.forget(self.ctx.config.data_path)
+        self._going, self.again = "waking", True
+        self.shutdown_event.set()
+        return True
+
+    def deep_sleep_view(self) -> dict[str, Any] | None:
+        """For the dashboard; None: LittleBot is awake (it may still be in its ordinary sleep)."""
+        if self.deep_sleep is None:
+            return None if self._going is None else {"state": self._going}
+        return naps.view(self.deep_sleep, self.sockets, self._going or "asleep")
 
     # ------------------------------------------------------------ parent ops
     async def stop_all(self, source: str = "parent") -> dict[str, Any]:
@@ -275,6 +365,7 @@ class LittleBot:
             "system": _safe_status(ctx.monitor),
             "age_months": ctx.settings.child_age_months(),
             "age_group": ctx.age_policy().group,
+            "deep_sleep": self.deep_sleep_view(),
         }
         for attr, _ in SUBSYSTEMS:
             svc = getattr(ctx, attr)

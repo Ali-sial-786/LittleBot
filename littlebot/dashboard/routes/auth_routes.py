@@ -39,6 +39,7 @@ def _session_payload(dash: DashState, sess: Session) -> dict[str, Any]:
         "csrf_token": sess.csrf_token,
         "expires_at": sess.expires,
         "robot_name": dash.ctx.config.robot_name,
+        "deep_sleep": dash.deep_sleep,  # the page starts with it then (littlebot/app/deep_sleep.py)
     }
 
 

@@ -26,6 +26,8 @@ log = logging.getLogger(__name__)
 SILENT_S = 90.0  # no sign of life for this long: systemd starts LittleBot again
 EVERY_S = 10.0  # one is sent this often
 FACE_SILENT_S = 60.0  # the face's loop goes round at least once a second, whatever it shows
+# LittleBot starts again in the same process (littlebot/app/restart.py): systemd hears nothing until it runs.
+BUSY = "WATCHDOG_USEC=300000000\nWATCHDOG=1"
 
 
 def notify(state: str, env: Mapping[str, str] | None = None) -> bool:
@@ -84,11 +86,12 @@ class Watchdog:
             self._sent = now
             self._send("WATCHDOG=1")
 
-    def stop(self) -> None:
-        """LittleBot is ending: from here on systemd waits as long as for any service that stops, then ends it."""
+    def stop(self, *, again: bool = False) -> None:
+        """LittleBot is ending: from here on systemd waits as long as for any service that stops, then ends it.
+        ``again``: it starts again in the same process, which is no end to systemd."""
         if self.on:
             self.on = False
-            self._send("STOPPING=1\nSTATUS=LittleBot is stopping")
+            self._send(BUSY if again else "STOPPING=1\nSTATUS=LittleBot is stopping")
 
 
 def of(robot: Any) -> Watchdog:

@@ -32,6 +32,29 @@ def test_low_fires_once_after_its_sustain_and_rearms_after_charging():
     assert run(p, snap(19), 100, 10) == ["low"]  # unplugged while still low: again
 
 
+def weak(pct: float, *, enough: bool = False, power_in: bool = True) -> Snapshot:
+    """Plugged in with a charger that is not (or just) enough."""
+    return Snapshot(percent=pct, min_cell=3.7, temperature_c=None, charging=enough, plugged_in=enough,
+                    power_in=power_in)
+
+
+def test_with_a_charger_that_is_too_weak_the_warnings_still_come_and_come_once():
+    p = PowerPolicy(Thresholds(low_sustain_s=5, critical_sustain_s=20))
+    assert run(p, weak(19), 0, 10) == ["low"]
+    # now enough, now not, as LittleBot uses more or less: no news each time
+    fired: list[str] = []
+    for i in range(10):
+        fired += run(p, weak(19, enough=i % 2 == 0), 20 + 60 * i, 50)
+    assert fired == [] and p.low
+    assert run(p, weak(6), 700, 30) == ["critical"]
+    assert run(p, weak(6, enough=True), 740, 60) + run(p, weak(6), 810, 60) == []
+    # unplugged: that is news again
+    assert run(p, weak(6, power_in=False), 900, 30) == ["low", "critical"]
+    # and so is a battery that was charged in between
+    run(p, weak(40, enough=True), 1000, 5)
+    assert not p.low and not p.critical and run(p, weak(7), 1010, 30) == ["low", "critical"]
+
+
 def test_low_rearms_only_well_above_the_threshold():
     p = PowerPolicy(Thresholds(low_sustain_s=0))
     assert run(p, snap(20), 0, 1) == ["low"]

@@ -1,0 +1,6 @@
+# LittleBot may switch the power of the Raspberry Pi 5's own USB sockets (the speaker, the microphone, the camera, the
+# screen), for its deep sleep: littlebot/hardware/usb_power.py, docs/POWER.md. Installed by scripts/install_pi.sh as
+# /etc/udev/rules.d/90-littlebot-usb-power.rules; take it away by deleting that file and restarting.
+#
+# For the hub of every USB controller ("usb1", ...), once its driver has it: the ports' switches belong to LittleBot's user.
+ACTION!="remove", SUBSYSTEM=="usb", DRIVER=="hub", KERNEL=="[0-9]*-0:1.0", RUN+="/bin/sh -c 'chown -f @USER@ %S%p/usb*-port*/disable || true'"

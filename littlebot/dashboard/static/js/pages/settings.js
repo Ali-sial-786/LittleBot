@@ -3,6 +3,7 @@
 
 import { get, post, put } from '../api.js';
 import { banner, button, clear, confirmDialog, fmtClock, fmtDuration, h, icon, pageHead, rangeField, setText, switchRow, titleCase, toast } from '../ui.js';
+import { askDeepSleep } from '../deepsleep.js';
 import { trafficPanel } from './traffic_panel.js';
 
 // What became of a damaged database when LittleBot started (littlebot/core/backup.py, heal()).
@@ -150,8 +151,10 @@ export default {
         backupCard,
         trafficPanel(app).el, // traffic: which service answers, the saved places (traffic_panel.js)
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('cpu'), 'System')), h('div', { class: 'stack' }, sysKv, services)),
-        h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('power'), 'Restart or shut down')),
-          h('p', { class: 'muted', text: 'Stops LittleBot safely (motors off first). On the Raspberry Pi the system service starts it again after a restart.' }),
+        h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', {}, icon('power'), 'Deep sleep, restart, shut down')),
+          h('p', { class: 'muted', text: 'Deep sleep switches everything off except this dashboard, which wakes LittleBot up again, also when you are away from home.' }),
+          h('div', { class: 'btn-row mt-2' }, button('Deep sleep', { kind: 'soft', iconName: 'moon', onClick: () => askDeepSleep(app) })),
+          h('p', { class: 'muted mt-2', text: 'Restarting and shutting down stop LittleBot safely (motors off first). On the Raspberry Pi the system service starts it again after a restart. After shutting down it has to be started on the robot.' }),
           h('div', { class: 'btn-row mt-2' },
             button('Restart', { kind: 'soft', iconName: 'refresh', onClick: () => power('restart') }),
             button('Shut down', { kind: 'danger-outline', iconName: 'power', onClick: () => power('shutdown') }))),

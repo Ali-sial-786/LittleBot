@@ -64,6 +64,7 @@ async def simulate(body: PowerSimBody, dash: DashState = Depends(get_dash)) -> d
     """Set the simulated pack (only with ``power.monitor: simulated``, the desktop preview)."""
     power = getattr(dash.ctx, "power", None)
     temp: Any = "keep" if "temperature_c" not in body.model_fields_set else body.temperature_c
-    if power is None or not power.simulate(percent=body.percent, charging=body.charging, temperature_c=temp):
+    if power is None or not power.simulate(percent=body.percent, charging=body.charging, temperature_c=temp,
+                                           weak=body.weak):
         raise HTTPException(status_code=409, detail="The battery isn't simulated (set power.monitor: simulated).")
     return {"ok": True, **power_view(dash.ctx)}

@@ -125,15 +125,30 @@ class DashState:
         self._add_alert("error", f"Problem with {module}", str(event.get("error") or "unknown error"), f"error:{module}")
 
     def _on_power(self, event: Event) -> None:
-        """Battery alarms (littlebot/power) become banners: low, empty, hot, charging in the cold, monitor lost."""
+        """Battery alarms (littlebot/power) become banners: low, empty, a charger that is too weak, hot, charging in
+        the cold, monitor lost."""
         topic = event.topic
         t = event.get("temperature_c")
         temp = f"{t:.0f} °C" if isinstance(t, (int, float)) else "very warm"
         pct = event.get("percent")
         level = f"{pct}%" if isinstance(pct, int) else "low"
-        if topic == Topics.POWER_LOW:
+        power = getattr(self.ctx, "power", None)
+        weak = bool(getattr(getattr(power, "gauge", None), "weak", False))
+        if topic == Topics.POWER_LOW and weak:
+            self._add_alert("power", "Battery low",
+                            f"LittleBot's battery is at {level} although it is plugged in: the charger is too weak. "
+                            "A stronger one, or a deep sleep, helps.", "power:low")
+        elif topic == Topics.POWER_LOW:
             self._add_alert("power", "Battery low",
                             f"LittleBot's battery is at {level}. Please plug the charger in soon.", "power:low")
+        elif topic == Topics.POWER_WEAK:
+            self._add_alert("power", "Plugged in, but the battery goes down",
+                            f"The charger gives less than LittleBot uses{_watts(event)}. It needs a USB-C fast charger "
+                            "(45 W or more), or a deep sleep to charge.", "power:weak")
+        elif topic == Topics.POWER_CRITICAL and event.get("deep_sleep"):
+            self._add_alert("attention", "Battery empty",
+                            "LittleBot's battery is empty and its charger too weak: it goes into deep sleep to charge. "
+                            "You can wake it up here.", "power:critical")
         elif topic == Topics.POWER_CRITICAL:
             self._add_alert("attention", "Battery empty",
                             "LittleBot's battery is empty: it said goodbye and is shutting down cleanly. "
@@ -176,6 +191,17 @@ class DashState:
         if self._robot is not None:
             return self._robot
         return self.ctx.extras.get("robot")
+
+    @property
+    def deep_sleep(self) -> dict[str, Any] | None:
+        """LittleBot is in deep sleep, or on its way there or back (littlebot/app/deep_sleep.py); else None."""
+        view = getattr(self.robot, "deep_sleep_view", None)
+        return view() if callable(view) else None
+
+    @property
+    def only_dashboard(self) -> bool:
+        """In deep sleep: the other parts of LittleBot aren't there."""
+        return getattr(self.robot, "deep_sleep", None) is not None
 
     def need(self, name: str) -> Any:
         """Return ``ctx.<name>`` or raise a friendly 503 if that subsystem is unavailable."""
@@ -349,6 +375,11 @@ def get_session(request: Request) -> Session:
 
 def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
+
+
+def _watts(event: Event) -> str:
+    gives, uses = event.get("input_watts"), event.get("uses_watts")
+    return f" ({gives:.1f} of {uses:.1f} watts)" if gives is not None and uses is not None else ""
 
 
 def _safe_status(svc: Any) -> dict[str, Any]:

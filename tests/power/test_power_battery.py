@@ -128,3 +128,73 @@ def test_time_left_needs_a_steady_trend():
     assert tl4.minutes(60.0) == 40
     tl4.add(700.0, 61.0, charging=False)
     assert tl4.minutes(61.0) is None
+
+
+# ---------------------------------------------------------------- a charger that gives less than LittleBot uses
+def hat(amps: float, *, percent: float = 60, power_in: bool = True, charging: bool = True, charged: bool = False,
+        gives: float | None = 5.0) -> Reading:
+    """A reading of a board that measures the currents (littlebot/power/ups_hat.py)."""
+    return Reading(voltage=15.6, cell1=None, temperature_c=None, charging=charging, charged=charged, uptime_s=None,
+                   cell_volts=(3.9, 3.9, 3.9, 3.9), percent=percent, pack_amps=amps, left_ah=5.0, power_in=power_in,
+                   input_volts=5.0 if power_in else None, input_amps=gives / 5.0 if power_in and gives else None)
+
+
+def run(g: BatteryGauge, r: Reading, start: float, seconds: float) -> float:
+    t = start
+    while t < start + seconds:
+        g.update(r, t)
+        t += 1.0
+    return t
+
+
+def test_a_charger_that_is_too_weak_does_not_count_as_charging():
+    g = BatteryGauge(settle_s=0)
+    t = run(g, hat(-0.45, power_in=False, charging=False), 0.0, 60)
+    assert (g.power_in, g.weak, g.charging, g.plugged_in) == (False, False, False, False)
+    assert g.uses_watts == pytest.approx(7.02, abs=0.05)
+    t = run(g, hat(-0.15), t, 40)  # just plugged in: a charger starts slowly
+    assert g.power_in and g.charging and not g.weak
+    t = run(g, hat(-0.15), t, 30)
+    assert g.weak and g.power_in and not g.charging and not g.plugged_in
+    assert g.uses_watts == pytest.approx(5.0 + 0.15 * 15.6, abs=0.05)
+    # so the percentage goes down with the pack (it never went down while "charging")
+    t = run(g, hat(-0.15, percent=50), t, 660)
+    assert g.percent == pytest.approx(50, abs=0.1)
+    # it can become enough (LittleBot uses less now), and that ends it
+    t = run(g, hat(0.10, percent=50), t, 90)
+    assert not g.weak and g.charging and g.plugged_in
+    t = run(g, hat(-0.02, percent=50), t, 300)
+    assert not g.weak  # about even: no news
+    # out and in again: judged anew
+    t = run(g, hat(-0.45, power_in=False, charging=False, percent=50), t, 2)
+    assert not g.power_in and g.amps == pytest.approx(-0.45, abs=0.01)
+    run(g, hat(1.2, percent=50, gives=30.0), t, 100)
+    assert g.charging and not g.weak and g.input_watts == pytest.approx(30.0)
+
+
+def test_a_pack_that_is_nearly_full_may_rest():
+    g = BatteryGauge(settle_s=0)
+    t = run(g, hat(-0.2, percent=96, charging=False), 0.0, 300)
+    assert g.power_in and not g.weak
+    t = run(g, hat(-0.2, percent=88, charging=False), t, 5)
+    assert g.weak
+    run(g, hat(-0.2, percent=100, charging=False, charged=True), t, 5)
+    assert not g.weak and g.charged and g.plugged_in
+
+
+def test_a_monitor_that_measures_no_current_is_believed():
+    g = BatteryGauge(settle_s=0)
+    run(g, reading(3.8, charging=True), 0.0, 600)
+    assert g.charging and g.power_in and not g.weak and g.uses_watts is None and g.minutes() == (None, None)
+
+
+def test_the_time_left_from_the_current():
+    g = BatteryGauge(settle_s=0)
+    t = run(g, hat(-0.5, percent=50, power_in=False, charging=False), 0.0, 30)
+    assert g.minutes() == (None, None)  # too soon to say
+    t = run(g, hat(-0.5, percent=50, power_in=False, charging=False), t, 60)
+    assert g.minutes() == (600, None)  # 5 Ah at 0.5 A
+    t = run(g, hat(1.0, percent=50, gives=25.0), t, 100)
+    assert g.minutes() == (None, 300)  # the other half at 1 A
+    run(g, hat(0.0, percent=100, charging=False, charged=True), t, 100)
+    assert g.minutes() == (None, None)

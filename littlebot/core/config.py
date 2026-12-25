@@ -1146,6 +1146,8 @@ class PowerConfig(_Section):
     allow_poweroff: bool | None = None
     poweroff_command: list[str] = Field(default_factory=lambda: ["systemctl", "--no-ask-password", "poweroff"])
     goodbye_wait_seconds: float = Field(default=15.0, ge=0.0, le=60.0)  # a live voice chat says goodbye first
+    # --- deep sleep (littlebot/app/deep_sleep.py): switch the Raspberry Pi 5's USB sockets off meanwhile
+    deep_sleep_usb_off: bool = True
     # --- the simulated pack (monitor: simulated)
     simulated_percent: float = Field(default=80.0, ge=0.0, le=100.0)
     simulated_drain_per_hour: float = Field(default=20.0, ge=0.0, le=1000.0)

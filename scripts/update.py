@@ -50,7 +50,8 @@ LOG, LOG_MAX = Path("data") / "logs" / "update.log", 1_000_000
 STEPS = ("==>", "WARNING", "ERROR")  # how scripts/install_pi.sh begins the lines worth showing
 # The installer runs only when one of these changed.
 INSTALL_WHEN = ("pyproject.toml", "scripts/install_pi.sh", "scripts/download_models.py", "scripts/systemd/",
-                "scripts/autostart/", "scripts/littlebot.service", "scripts/set_default_speaker.sh")
+                "scripts/udev/", "scripts/autostart/", "scripts/littlebot.service", "scripts/set_default_speaker.sh")
+DEEP_SLEEP = Path("data") / "deep_sleep.json"  # it is there while LittleBot is in deep sleep (littlebot/app/deep_sleep.py)
 
 
 class Stop(Exception):
@@ -459,6 +460,8 @@ def _update(branch: str | None, service: Service | None, *, check: bool, backup:
         return 1
     Before.done()
     say(f"\nLittleBot is updated: {was[:7]} -> {new[:7]}" + ("." if was_running else ". Start it when you like."))
+    if (REPO / DEEP_SLEEP).exists():
+        say("It is still in deep sleep: wake it up on the dashboard.")
     return 0
 
 

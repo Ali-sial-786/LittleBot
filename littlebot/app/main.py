@@ -20,6 +20,7 @@ import threading
 from typing import Any, Callable, Sequence
 
 from littlebot import __version__
+from littlebot.app import restart  # (it keeps the environment LittleBot was started with, so nothing changes it before)
 
 # How a trial start (--trial, --run-for) ends when LittleBot runs, but not all of it; scripts/update.py goes by both.
 NOT_ALL_PARTS, PARTS = 3, "parts that didn't start: "
@@ -103,12 +104,13 @@ def _end_in_time(robot: Any, ended: threading.Event, code: Callable[[], int], wi
     t = threading.Thread(target=last_things, name="last-things", daemon=True)
     t.start()
     t.join(1.0)
-    os._exit(code())
+    os._exit(restart.settle(code()))
 
 
 def run() -> None:
     """LittleBot as a program (``python -m littlebot``)."""
-    code = main()
+    restart.reap()
+    code = restart.settle(main())
     last = threading.Timer(EXIT_WITHIN_S, os._exit, args=(code,))
     last.daemon = True
     last.start()
@@ -138,11 +140,13 @@ def main(argv: Sequence[str] | None = None, *, overrides: dict[str, Any] | None 
     log = logging.getLogger("littlebot")
     log.info("LittleBot %s starting (mode=%s, python=%s)", __version__, cfg.mode.value, sys.version.split()[0])
 
+    from littlebot.app import deep_sleep
     from littlebot.app.robot import LittleBot
     from littlebot.app.signals import EndSignals
 
     try:
-        robot = LittleBot.create(cfg)
+        nap = deep_sleep.at_start(cfg.data_path)
+        robot = LittleBot.create(cfg) if nap is None else LittleBot.create(cfg, deep_sleep=nap)
     except Exception:  # noqa: BLE001
         log.exception("could not build LittleBot")
         return 2
@@ -164,6 +168,8 @@ def main(argv: Sequence[str] | None = None, *, overrides: dict[str, Any] | None 
 
             power_off_system(cfg.power.poweroff_command)
             return exit_code
+        if exit_code == 0 and getattr(robot, "again", False):
+            return restart.AGAIN
         if exit_code == 0 and robot.restart_requested:
             from littlebot.app.robot import RESTART_EXIT_CODE
 
@@ -177,6 +183,10 @@ def main(argv: Sequence[str] | None = None, *, overrides: dict[str, Any] | None 
         robot.start()
         if cfg.display.headless:
             robot.shutdown_event.wait()
+        elif nap is not None:
+            from littlebot.face.dark import run_dark
+
+            run_dark(robot)
         else:
             from littlebot.face.display import run_display
 

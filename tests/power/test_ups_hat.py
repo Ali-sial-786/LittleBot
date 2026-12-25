@@ -18,9 +18,11 @@ def le(*values: int) -> list[int]:
     return out
 
 
-def regs(*, percent: int = 76, mv: int = 15600, ma: int = -850, status: int = 0x00,
-         cells: tuple[int, ...] = (3900, 3905, 3898, 3897)) -> tuple[int, list[int], list[int]]:
-    return status, le(mv, ma, percent, 4100, 210, 0), le(*cells)
+def regs(*, percent: int = 76, mv: int = 15600, ma: int = -850, status: int = 0x00, mah: int = 4100,
+         cells: tuple[int, ...] = (3900, 3905, 3898, 3897),
+         usb_c: tuple[int, int] = (0, 0)) -> tuple[int, list[int], list[int], list[int]]:
+    """What the HAT's registers hold; ``usb_c``: mV and mA at its charging socket."""
+    return status, le(mv, ma, percent, mah, 210, 0), le(*cells), le(*usb_c)
 
 
 class FakeHat:
@@ -29,7 +31,7 @@ class FakeHat:
         self.ident_value = ident
         self.reads = 0
 
-    def read(self) -> tuple[int, list[int], list[int]]:
+    def read(self) -> tuple[int, list[int], list[int], list[int]]:
         self.reads += 1
         v = self.values.pop(0) if len(self.values) > 1 else self.values[0]
         if isinstance(v, Exception):
@@ -54,6 +56,18 @@ def test_the_registers_become_a_reading():
     assert two.cells == (4.01, 4.02)
     odd = ups_hat.decode(*regs(percent=900))
     assert odd.percent is None
+
+
+def test_what_goes_in_and_out():
+    battery = ups_hat.decode(*regs(ma=-450))
+    assert battery.pack_amps == -0.45 and battery.pack_watts == pytest.approx(-7.02) and battery.left_ah == 4.1
+    assert battery.power_in is False and battery.input_volts is None and battery.input_watts is None
+    # a plain 5 V charger: "charging", and all the same current flows out of the pack
+    weak = ups_hat.decode(*regs(ma=-160, status=0x80 | 0x20 | 0b010, usb_c=(5050, 900)))
+    assert weak.power_in is True and weak.charging is True and weak.pack_amps == -0.16
+    assert (weak.input_volts, weak.input_amps) == (5.05, 0.9) and weak.input_watts == pytest.approx(4.545)
+    strong = ups_hat.decode(*regs(ma=1500, status=0x80 | 0x20 | 0b010, usb_c=(15000, 2100)))
+    assert strong.pack_amps == 1.5 and strong.input_watts == pytest.approx(31.5)
 
 
 def test_probe_only_says_yes_to_the_hat():
@@ -87,6 +101,29 @@ def test_the_service_shows_the_hats_own_percentage():
     assert st["percent"] == 42 and len(st["cells"]) == 4 and "cell_imbalance" not in st["health"]
     feed(svc, clock, ups_hat.decode(*regs(percent=42, cells=(3900, 3700, 3900, 3900))), 120)
     assert "cell_imbalance" in svc.state()["health"]
+    ctx.db.close()
+
+
+def test_plugged_in_but_the_battery_goes_down():
+    """The charger is too weak: LittleBot says so, and the percentage goes down like on the battery."""
+    ctx, svc, clock = make()
+    charging = 0x80 | 0x20 | 0b010
+    feed(svc, clock, ups_hat.decode(*regs(percent=42, ma=-160, status=charging, usb_c=(5000, 1000))), 300)
+    st = svc.state()
+    assert st["power_in"] is True and st["weak_charger"] is True and st["percent"] == 42
+    assert (st["charging"], st["plugged_in"], st["charged"]) == (False, False, False)
+    assert st["input_watts"] == 5.0 and st["battery_watts"] == -2.5 and st["uses_watts"] == 7.5
+    assert "weak_charger" in st["health"] and "less than LittleBot uses" in svc.describe()["charger"]
+    assert st["time_left_minutes"] == 1530 and st["time_to_full_minutes"] is None  # 4.1 Ah at 0.16 A
+    feed(svc, clock, ups_hat.decode(*regs(percent=40, ma=-160, status=charging, usb_c=(5000, 1000))), 180)
+    assert svc.state()["percent"] == 40
+    # a strong one instead
+    feed(svc, clock, ups_hat.decode(*regs(percent=40, ma=-450)), 5)
+    assert svc.state()["power_in"] is False and svc.state()["uses_watts"] == 7.0
+    feed(svc, clock, ups_hat.decode(*regs(percent=40, ma=1230, status=charging, usb_c=(15000, 1900))), 300)
+    st = svc.state()
+    assert st["charging"] is True and st["weak_charger"] is False and st["health"] == ["temperature_unknown"]
+    assert st["time_to_full_minutes"] == 300  # 4.1 Ah are 40 %: 6.15 Ah more at 1.23 A
     ctx.db.close()
 
 
@@ -131,4 +168,4 @@ def test_never_written_to():
     with mock.patch.object(smbus2, "SMBus", Bus):
         ups_hat.Bus().read()
         ups_hat.Bus().ident()
-    assert calls == ["r02", "r20", "r30", "r00"]
+    assert calls == ["r02", "r10", "r20", "r30", "r00"]

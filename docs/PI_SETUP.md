@@ -113,6 +113,7 @@ What it does (idempotent - safe to run again after `git pull`):
 | Files | `data/logs/`; `config/local.yaml` from `config/hardware.example.yaml` and `.env` from `.env.example` **only if missing**; `.env` set to mode 600 |
 | Sound output | `scripts/set_default_speaker.sh`: the USB speaker and USB microphone become the default sound devices instead of the HDMI screen (a WirePlumber rule in `~/.config/wireplumber` + `wpctl set-default`; no sudo). A failure only warns; `--no-audio-default` skips it |
 | Sound through PipeWire (opt-in) | Only with `--echo-cancel`: the apt packages `pipewire-alsa libspa-0.2-modules libpipewire-0.3-modules`, then `scripts/setup_echo_cancel.sh`. LittleBot then plays through PipeWire, so its own ears also hear you while it sings or shows a video ([Echo cancelling](#echo-cancelling)). A failure only warns |
+| USB sockets in deep sleep | Raspberry Pi 5 only: a udev rule (`/etc/udev/rules.d/90-littlebot-usb-power.rules`, with sudo) that lets LittleBot's user switch the power of the Pi's USB sockets, for the dashboard's **Deep sleep** ([POWER.md](POWER.md#88-deep-sleep)). A failure only warns |
 | Never | edits `config.txt`/`cmdline.txt`, enables I2C (unless `--enable-i2c`), enables servos |
 
 Options: `--with-service` (autostart, section 10), `--headless-service`, `--enable-i2c`
@@ -385,6 +386,7 @@ would fight over the camera and microphone (`diagnose.py` warns about this).
 After a crash the service starts LittleBot again. A hang looks fine from outside, so LittleBot also tells systemd
 every 10 seconds that it is alive: that its main loop answers and its face is drawn. When it has said nothing for
 90 seconds, systemd ends it and starts it again (`littlebot/core/watchdog.py`; `NotifyAccess=main` in the service).
+In deep sleep it does the same.
 What every thread was doing at that moment is in the journal: `journalctl --user-unit littlebot -b | grep -A40 "Fatal Python error"`.
 Robots that were installed before this need the new service file once: `scripts/install_pi.sh --with-service`
 (`scripts/update.py` does that by itself).

@@ -207,9 +207,9 @@ the pins, and that the cells sit firmly in their holders.
 > a USB-C extension runs from the UPS's USB-C to the socket behind the base's rear slot, and the
 > charger plugs in there (`hardware/enclosure_v2/README.md`, *The Pi and the UPS in the base*). Section 8.1
 > (`PSU_MAX_CURRENT=5000`) applies to it as well: Waveshare's own instructions say the same.
-> The UPS reports its battery over I2C (address 0x2D, pins 3/5); LittleBot doesn't read it yet,
-> so the battery card stays empty until that reader is written. The 2S pack + RP2040-Zero
-> monitor below is the earlier plan.
+> The UPS reports its battery over I2C (address 0x2D, pins 3/5), and LittleBot reads it
+> (section 8.6). **It needs a fast charger:** with an ordinary one the battery goes down although
+> it is plugged in (section 8.7). The 2S pack + RP2040-Zero monitor below is the earlier plan.
 
 The cordless build: a **2S1P 21700 pack** (7.2 V nominal, 8.4 V full, about 36 Wh) with its
 own BMS, a 2S USB-C charger board, and a **Pololu 5 V / 5 A step-down regulator** feeding
@@ -287,7 +287,8 @@ cell), temperature, time left (once the level has fallen steadily for about 10 m
 
 To preview it all on a desktop without hardware:
 `LITTLEBOT__POWER__MONITOR=simulated .venv/bin/python -m littlebot`, then the simulator page
-has a "Battery (simulated)" card to set the level, the charger and the temperature.
+has a "Battery (simulated)" card to set the level, the charger (also one that is too weak) and
+the temperature.
 
 ### 8.4 What LittleBot does
 
@@ -297,7 +298,8 @@ has a "Battery (simulated)" card to set the level, the charger and the temperatu
 | Asked ("how much battery?") | The voice uses the `battery` tool: it answers and shows the sign |
 | Waking from a doze below 30 % | The sign shows for a moment |
 | **Low** (20 % for 5 s) | Says once, gently: "I'm getting a little sleepy. Can a grown-up charge my battery, please?" (only when idle, never while asleep, not if already charging). In a live voice chat: a quiet note to the voice instead, and the chat goes on. Dashboard banner. `power.low` |
-| **Empty** (7 %, or one cell below 3.30 V, for 20 s) | Ends a live chat politely (the voice says goodbye), stops video and activities, says "My battery is empty, so I'm going to sleep now. Night night!" (silently if asleep), exits cleanly and switches the Pi off. **Never while the charger is in**; plugging it in during the goodbye cancels it. `power.critical` |
+| **Plugged in, but the battery goes down** for 10 minutes | Dashboard banner with the watts (section 8.7), nothing is said out loud. `power.weak`; the battery card says so after 45 s already |
+| **Empty** (7 %, or one cell below 3.30 V, for 20 s) | Ends a live chat politely (the voice says goodbye), stops video and activities, says "My battery is empty, so I'm going to sleep now. Night night!" (silently if asleep), exits cleanly and switches the Pi off. **Never while it charges**; plugging the charger in during the goodbye cancels it. With a charger in that is too weak it goes into deep sleep instead, so that the battery fills up (section 8.8). `power.critical` |
 | **Hot** (50 °C for 10 s) | Dashboard warning, `power.hot` (`level: warm`) |
 | **Too hot** (60 °C for 10 s) | Says "I'm a bit too warm, so I'm going to have a rest now", stops everything and shuts down cleanly, *also while charging*. `power.hot` (`level: shutdown`) |
 | Charging below 0 °C | Dashboard alert (Li-ion must not be charged below freezing). `power.cold` |
@@ -370,8 +372,11 @@ If it doesn't find it by itself, set `power.monitor: ups_hat_e` in `config/local
 the HAT and never looks at the serial ports.
 
 What it reads once a second: the pack voltage, each cell's voltage (empty slots are left out),
-the HAT's own percentage, and whether it is charging or full. The percentage on the face and the
+the HAT's own percentage, whether it is charging or full, the current into or out of the battery,
+and what comes in through the USB-C socket. The percentage on the face and the
 dashboard is the HAT's, smoothed like the RP2040's (only down on battery, only up while charging).
+"Charging" means that the battery really gets current: the HAT also says "charging" while a weak
+charger is plugged in and the battery goes down (section 8.7).
 The weakest cell still decides "empty" (below 3.30 V for 20 s). The HAT has no temperature
 sensor, so the hot / cold rules don't apply. LittleBot never writes to the HAT: its register
 `0x01` would cut the Pi's power.
@@ -381,3 +386,75 @@ with its percentage stays in the face's top-left corner while a battery is fitte
 yellow below 50 % and red at 20 %, and shows a bolt while charging. It steps aside while an info
 card or a game is on the screen (cards put LittleBot's small eyes in that corner). The bigger sign
 (section 8.4) still pops up over anything. `power.corner: false` hides it.
+
+### 8.7 Plugged in, but the battery goes down
+
+The charger is too weak. LittleBot uses about 7 W while it is awake (6.95 W measured through the
+HAT, section 8.4), more while it talks or shows a video. An ordinary USB charger gives a USB-C board like this
+one 5 V and often not much more than 5 W; what is missing comes out of the battery. Waveshare says so
+too: *"The module should be used with a fast charging power supply, normal charging will result in
+insufficient input power and lower and lower battery voltage"*
+([UPS HAT (E), FAQ](https://www.waveshare.com/wiki/UPS_HAT_(E))).
+
+What helps:
+
+1. **A USB-C charger with Power Delivery (PD), 45 W or more**: a laptop's, or a fast charger for
+   phones that says "PD". The HAT takes up to 40 W.
+2. **A cable with USB-C at both ends.** One from USB-A to USB-C can't do Power Delivery,
+   whatever the charger can.
+3. **The battery board's own USB-C socket**, never the Raspberry Pi's. In the robot that is the
+   socket behind the base's rear slot; an extension cable in between has to be made for charging.
+4. Until then: **deep sleep** (section 8.8), in which LittleBot uses less than most chargers give.
+
+How to see it: the battery card on the dashboard's Home page says **Charger too weak**, with
+*"Uses 7.0 W · the charger gives 5.0 W"*. The numbers come from the HAT: what comes in through its
+USB-C socket, and what goes into or out of the battery. LittleBot judges the charger by the battery:
+plugged in, and the battery gives current for 45 s instead of taking any. After 10 minutes of that a
+banner says so on every page, once each time it is plugged in.
+
+A charger that is too weak also doesn't count as "charging" any more, so the low and the empty battery
+are noticed as they are without one. (Before 2026-12-25 LittleBot believed the HAT's "charging": the
+percentage then stood still while the battery went down, and in the end the HAT cut the power with
+LittleBot still running, which can damage the memory card.)
+
+### 8.8 Deep sleep
+
+For the hours when nobody needs LittleBot: **Deep sleep** on the dashboard, in the battery card on the
+Home page or on the Settings page. After half a minute at most everything is off except the
+Raspberry Pi with its network and the dashboard, and the dashboard has one button left: **Wake up**.
+It works from anywhere the dashboard does, so also away from home ([REMOTE.md](REMOTE.md)).
+
+| | Awake | Ordinary sleep (10 quiet minutes) | Deep sleep |
+|---|---|---|---|
+| "Hey LittleBot", reminders, timers, doorbell | yes | yes | **no** |
+| Speaker, microphone, camera, screen | on | on, the face is dark | no power (see below) |
+| Wakes up by | | its name, a touch, somebody walking in, the dashboard | the dashboard only, or switching it off and on |
+| Uses | about 7 W | about 6.5 to 7 W | about 3 W (an estimate: the dashboard shows what it really is) |
+
+**What happens.** LittleBot ends as if it was restarted and starts again in the same process, now with two
+parts only: the dashboard and the battery (`littlebot/app/deep_sleep.py`, `littlebot/app/restart.py`). To
+systemd it is one LittleBot all the time. Then the USB sockets go off (`littlebot/hardware/usb_power.py`).
+Waking up is the same the other way round and takes about half a minute on the robot.
+
+**The USB sockets.** The speaker, the microphone, the camera and the screen (through the cable of its touch)
+get their power from the Pi's four USB sockets, and use it also while nobody needs them. A Raspberry Pi 5
+can switch all four off together. That needs a permission that `scripts/install_pi.sh` sets up once
+(`/etc/udev/rules.d/90-littlebot-usb-power.rules`: LittleBot's user may use the ports' switches; delete the
+file and restart to take it back). `scripts/update.py` runs the installer by itself when it brings this
+along; sudo may ask for your password. LittleBot leaves the sockets alone when a USB drive is in use, when
+the network goes through a USB adapter, when the battery's monitor is plugged in there (section 8.2), or with
+`power.deep_sleep_usb_off: false` in `config/local.yaml`; the dashboard says why they still have power. If
+the screen goes on glowing in deep sleep, it gets its power from somewhere else than the Pi's USB sockets.
+
+**What it doesn't switch off.** The Raspberry Pi itself: one that is off can't be woken over the network, only
+with its button. Its Wi-Fi, Tailscale and the desktop go on, and so do programs that aren't part of LittleBot.
+
+**It ends** when you press Wake up, or when the Raspberry Pi is switched off and on. After a crash, an update or
+a restart of the service LittleBot is still in deep sleep; the note `data/deep_sleep.json` says so (delete it
+and restart LittleBot to get out by hand). A deep sleep that fails three times within ten minutes ends by
+itself, so that LittleBot never is out of reach for good.
+
+**The battery in deep sleep** is watched as always. It also stays in deep sleep when the battery is full: it
+is you who decides when it ends. If the battery gets empty even so (no charger, or one that gives next to
+nothing), the Raspberry Pi is switched off cleanly, and then only its button wakes it. An empty battery with a
+weak charger sends LittleBot into deep sleep by itself, unless **Shut down when empty** is off.

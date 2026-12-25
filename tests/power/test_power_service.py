@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 
 import pytest
 from power_helpers import FakeLive, FakeRobot, events, feed, make, reading, topics
@@ -12,7 +13,9 @@ from littlebot.core.events import Topics
 from littlebot.core.state import RobotState
 from littlebot.power import fitted, voice_instructions
 from littlebot.power.monitor import SerialMonitor, SimulatedMonitor
-from littlebot.power.service import EMPTY_LINE, HOT_LINE, LOW_LINE, NEARLY_EMPTY_LINE, PowerService
+from littlebot.power.protocol import Reading
+from littlebot.power.service import (EMPTY_LINE, HOT_LINE, LOW_LINE, LOW_WEAK_LINE, NAP_LINE, NEARLY_EMPTY_LINE,
+                                     PowerService)
 from littlebot.testing import make_test_context
 
 
@@ -364,4 +367,85 @@ async def test_the_simulated_pack_goes_through_the_inbox_and_can_be_set():
     await svc.stop()
     other = PowerService(ctx, source=SerialMonitor(lister=lambda: []))
     assert other.simulate(percent=50) is False  # only the simulated pack can be set
+    ctx.db.close()
+
+
+# ---------------------------------------------------------------- plugged in, and the battery goes down all the same
+def weak_reading(percent: float, amps: float = -0.15) -> Reading:
+    r = reading(percent, charging=True, t=None)
+    return replace(r, percent=percent, pack_amps=amps, power_in=True, input_volts=5.0, input_amps=1.0, left_ah=2.0)
+
+
+async def test_a_weak_charger_is_told_once_and_the_low_line_asks_for_a_stronger_one(caplog):
+    ctx, svc, clock = make()
+    with caplog.at_level(logging.INFO, logger="littlebot.power"):
+        feed(svc, clock, reading(60), 3)
+        feed(svc, clock, weak_reading(60), 1500)
+    assert [r.getMessage() for r in caplog.records if "too weak" in r.getMessage()] == [
+        "battery: the charger is too weak (it gives 5.0 W, LittleBot uses 6.2 W): the battery goes down although "
+        "LittleBot is plugged in"]
+    told = events(ctx, Topics.POWER_WEAK)
+    assert len(told) == 1 and told[0]["percent"] == 60 and told[0]["input_watts"] == 5.0
+    assert topics(ctx).count(Topics.POWER_CHARGING) == 1 and Topics.POWER_UNPLUGGED not in topics(ctx)
+    assert events(ctx, Topics.POWER_BATTERY)[-1]["weak_charger"] is True
+    feed(svc, clock, weak_reading(19), 3000)
+    await svc.idle()
+    assert ctx.audio.spoken == [LOW_WEAK_LINE] and "low" in svc.state()["health"]
+    # another charger: told again if that one is no better
+    feed(svc, clock, reading(19), 5)
+    assert topics(ctx).count(Topics.POWER_UNPLUGGED) == 1
+    feed(svc, clock, weak_reading(19), 700)
+    assert len(events(ctx, Topics.POWER_WEAK)) == 2
+    ctx.db.close()
+
+
+async def test_in_a_chat_the_low_battery_note_says_that_the_charger_is_too_weak():
+    ctx, svc, clock = make()
+    live = FakeLive(ctx)
+    feed(svc, clock, weak_reading(18), 120)
+    await svc.idle()
+    assert len(live.notes) == 1 and "charger is too weak" in live.notes[0][0] and live.notes[0][1] is False
+    ctx.db.close()
+
+
+async def test_empty_with_a_weak_charger_it_goes_into_deep_sleep_so_that_it_can_charge():
+    ctx, svc, clock = make(allow_poweroff=True)
+    robot = FakeRobot(ctx)
+    feed(svc, clock, weak_reading(5), 120)
+    await svc.idle()
+    assert robot.poweroffs == ["battery empty"]  # this robot has no deep sleep
+    ctx.db.close()
+
+    ctx, svc, clock = make(allow_poweroff=True)
+    robot = FakeRobot(ctx)
+    robot.can_deep_sleep, robot.naps = True, []
+    robot.request_deep_sleep = lambda reason, *, why: robot.naps.append((reason, why)) or True
+    feed(svc, clock, weak_reading(5), 120)
+    await svc.idle()
+    assert robot.naps == [("battery empty", "battery")] and robot.poweroffs == [] and robot.stop_alls == ["power"]
+    assert ctx.audio.spoken[-1] == NAP_LINE
+    assert events(ctx, Topics.POWER_CRITICAL)[0]["deep_sleep"] is True
+    assert events(ctx, Topics.POWER_SHUTDOWN) == [
+        {"reason": "battery empty", "poweroff": False, "deep_sleep": True}]
+    ctx.db.close()
+
+
+async def test_unplugged_during_that_goodbye_it_switches_off_instead():
+    ctx, svc, clock = make(allow_poweroff=True)
+    robot = FakeRobot(ctx)
+    robot.can_deep_sleep, robot.naps = True, []
+    robot.request_deep_sleep = lambda reason, *, why: robot.naps.append((reason, why)) or True
+    gate = asyncio.Event()
+
+    async def slow_say(text, *, rate=None):
+        await gate.wait()
+        return True
+
+    ctx.audio.say = slow_say
+    feed(svc, clock, weak_reading(5), 75)
+    await asyncio.sleep(0.05)
+    feed(svc, clock, reading(5), 3)
+    gate.set()
+    await svc.idle()
+    assert robot.naps == [] and robot.poweroffs == ["battery empty"]
     ctx.db.close()

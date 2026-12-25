@@ -14,10 +14,14 @@ Voltage alone jumps around: speaker peaks, Chromium starting, the charger switch
 * after that, while discharging, the percentage only ever goes **down**, at most ``max_fall_per_min``;
 * while charging, it only ever goes **up**, at most ``max_rise_per_min``, from the voltage minus what the
   charging current adds (``CHARGE_RISE_PER_CELL``); "charged" heads for 100 %. So it never jumps around
-  while charging, and unplugging (the voltage settles back) doesn't make it drop.
+  while charging, and unplugging (the voltage settles back) doesn't make it drop;
+* on a board that measures the pack's current, a charger that gives less than LittleBot uses doesn't count as
+  charging (``weak``): the pack goes down, so the percentage does too, and LittleBot must be able to notice that it
+  gets empty (the robot, 2026-12: "the battery keeps depleting even though it's plugged in").
 
 ``TimeLeft`` estimates the minutes left from the percentage's slope over the last ``window_s`` (10 min),
-and only once it has enough of it and the slope is steady.
+and only once it has enough of it and the slope is steady. A board that measures the current and the charge left
+tells sooner and better (``BatteryGauge.minutes``).
 """
 
 from __future__ import annotations
@@ -37,6 +41,12 @@ CELL_CURVE: tuple[tuple[float, float], ...] = (
 )
 CHARGE_RISE_PER_CELL = 0.10  # V a cell reads above its resting voltage while the charger pushes current
 GAP_S = 60.0  # readings further apart than this restart the voltage smoothing (the monitor was away)
+# A charger that is too weak: plugged in for this long, and on average current still flows out of the pack.
+WEAK_AFTER_S = 45.0
+WEAK_AMPS, STRONG_AMPS = -0.05, 0.02  # into the pack: below the first it is too weak, above the second it isn't
+NEARLY_FULL = 90.0  # percent: a pack this full may rest while LittleBot runs on it, whatever the charger could give
+SLOW_TAU_S = 300.0  # the time left goes by the average use over minutes, not by the last word it said
+MAX_MINUTES = 7 * 24 * 60
 
 
 def percent_for_cell(volts: float) -> float:
@@ -54,6 +64,14 @@ def percent_for_cell(volts: float) -> float:
 
 def percent_for_pack(volts: float, cells: int = CELLS) -> float:
     return percent_for_cell(volts / max(1, cells))
+
+
+def _rounded(minutes: float) -> int | None:
+    """Minutes the way one would say them: to 5 from half an hour on, to 15 from three hours on."""
+    if not math.isfinite(minutes) or minutes < 0:
+        return None
+    step = 1 if minutes < 30 else 5 if minutes < 180 else 15
+    return int(min(round(minutes / step) * step, MAX_MINUTES))
 
 
 def _ema(old: float | None, new: float | None, alpha: float) -> float | None:
@@ -76,15 +94,45 @@ class BatteryGauge:
     voltage: float | None = None  # smoothed pack volts
     cell_volts: tuple[float, ...] = ()  # smoothed cell volts (both or none)
     percent: float | None = None  # smoothed state of charge 0..100
-    charging: bool = False
+    charging: bool = False  # and the pack really gets fuller, as far as the monitor can tell
     charged: bool = False
+    power_in: bool = False  # a charger is plugged in, whatever it does for the pack
+    weak: bool = False  # ... and it gives less than LittleBot uses: the pack goes down all the same
+    amps: float | None = None  # smoothed, into the pack (+) or out of it (-); None: not measured
+    input_watts: float | None = None  # smoothed, from the charger
+    pack_watts: float | None = None  # smoothed, into the pack (+) or out of it (-)
     _at: float | None = None
     _started: float | None = None
     _cells: list[float | None] = field(default_factory=list)
+    _plug_at: float = 0.0  # the charger was plugged in or out then
+    _slow_amps: float | None = None
+    _left_ah: float | None = None
 
     @property
     def plugged_in(self) -> bool:
+        """A charger that carries LittleBot: the pack gets fuller, or is full."""
         return self.charging or self.charged
+
+    @property
+    def uses_watts(self) -> float | None:
+        """What LittleBot uses, with what gets lost on the way (None: not measured)."""
+        if self.pack_watts is None:
+            return None
+        if self.power_in:
+            return None if self.input_watts is None else max(0.0, self.input_watts - self.pack_watts)
+        return max(0.0, -self.pack_watts)
+
+    def minutes(self) -> tuple[int | None, int | None]:
+        """Minutes until the pack is empty and until it is full, from its own current: one of them, or neither."""
+        amps, left, pct = self._slow_amps, self._left_ah, self.percent
+        if amps is None or not left or not pct or self.charged:
+            return None, None
+        if self.charging and amps > abs(STRONG_AMPS):
+            whole = left / (pct / 100.0)
+            return None, _rounded((whole - left) / amps * 60.0)
+        if not self.plugged_in and amps < -abs(STRONG_AMPS):
+            return _rounded(left / -amps * 60.0), None
+        return None, None
 
     @property
     def min_cell(self) -> float | None:
@@ -99,8 +147,7 @@ class BatteryGauge:
         restart = dt is None or dt > GAP_S
         alpha = 1.0 if restart else 1.0 - math.exp(-(dt or 0.0) / max(0.1, self.tau_s))
         self._at = now
-        self.charging = reading.charging is True
-        self.charged = reading.charged is True
+        self._charger(reading, now, dt, restart)
         self.voltage = _ema(None if restart else self.voltage, reading.voltage, alpha)
         cells = reading.cells
         if cells:
@@ -136,10 +183,37 @@ class BatteryGauge:
         self.percent = max(0.0, min(100.0, self.percent))
         return self.percent
 
+    def _charger(self, reading: Reading, now: float, dt: float | None, restart: bool) -> None:
+        """What the charger does, and whether that is enough."""
+        self.charged = reading.charged is True
+        power_in = self.charged or reading.charging is True if reading.power_in is None else reading.power_in
+        if restart or power_in != self.power_in:  # what flowed before says nothing about now
+            self.amps = self.input_watts = self.pack_watts = self._slow_amps = None
+            self.weak, self._plug_at = False, now
+        self.power_in = power_in
+        fast = 1.0 - math.exp(-(dt or 0.0) / max(0.1, self.tau_s))
+        self.amps = _ema(self.amps, reading.pack_amps, fast)
+        self.pack_watts = _ema(self.pack_watts, reading.pack_watts, fast)
+        self.input_watts = _ema(self.input_watts, reading.input_watts, fast)
+        # (from when the first swings are over: a charger starts slowly)
+        settled = now - self._plug_at >= WEAK_AFTER_S
+        self._slow_amps = _ema(self._slow_amps, self.amps, 1.0 - math.exp(-(dt or 0.0) / SLOW_TAU_S)) if settled else None
+        self._left_ah = reading.left_ah
+        self.weak = settled and self._too_weak(reading)
+        self.charging = reading.charging is True and not self.weak
+
+    def _too_weak(self, reading: Reading) -> bool:
+        if not self.power_in or self.charged or self.amps is None:
+            return False
+        level = reading.percent if reading.percent is not None else self.percent
+        if not self.weak and level is not None and level >= NEARLY_FULL:
+            return False
+        return self.amps < (STRONG_AMPS if self.weak else WEAK_AMPS)
+
     def reset(self) -> None:
         self.voltage, self.cell_volts, self.percent, self._at, self._cells = None, (), None, None, []
         self._started = None
-        self.charging = self.charged = False
+        self.charging = self.charged = self.power_in = self.weak = False
 
 
 @dataclass

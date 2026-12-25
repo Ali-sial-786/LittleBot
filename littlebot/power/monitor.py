@@ -346,15 +346,18 @@ def cell_for_percent(percent: float) -> float:
 
 
 class SimulatedMonitor:
-    """A pretend pack: drains ``drain_per_hour`` % an hour, charges ``charge_per_hour`` while plugged in."""
+    """A pretend pack: drains ``drain_per_hour`` % an hour, charges ``charge_per_hour`` while plugged in (or, with a
+    charger that is too weak, goes on draining, only slower)."""
 
     kind = "simulated"
+    USES_WATTS, CHARGER_WATTS, WEAK_WATTS, FULL_AH = 7.0, 20.0, 5.0, 5.0
 
     def __init__(self, *, percent: float = 80.0, charging: bool = False, temperature_c: float | None = 24.0,
                  drain_per_hour: float = 20.0, charge_per_hour: float = 40.0, interval_s: float = 1.0,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.percent = float(percent)
         self.charging = bool(charging)
+        self.weak = False
         self.temperature_c = temperature_c
         self.drain_per_hour = drain_per_hour
         self.charge_per_hour = charge_per_hour
@@ -385,13 +388,15 @@ class SimulatedMonitor:
         self._thread = None
 
     def set(self, *, percent: float | None = None, charging: bool | None = None,
-            temperature_c: float | None | str = "keep") -> None:
+            temperature_c: float | None | str = "keep", weak: bool | None = None) -> None:
         with self._lock:
             self._advance()
             if percent is not None:
                 self.percent = max(0.0, min(100.0, float(percent)))
             if charging is not None:
                 self.charging = bool(charging)
+            if weak is not None:
+                self.weak = bool(weak)
             if temperature_c != "keep":
                 self.temperature_c = None if temperature_c is None else float(temperature_c)  # type: ignore[arg-type]
 
@@ -399,20 +404,28 @@ class SimulatedMonitor:
         now = self.clock()
         hours = max(0.0, now - self._at) / 3600.0
         self._at = now
-        if self.charging:
+        if self.charging and not self.weak:
             self.percent = min(100.0, self.percent + self.charge_per_hour * hours)
         else:
-            self.percent = max(0.0, self.percent - self.drain_per_hour * hours)
+            missing = 1.0 - self.WEAK_WATTS / self.USES_WATTS if self.charging else 1.0
+            self.percent = max(0.0, self.percent - self.drain_per_hour * missing * hours)
 
     def reading(self) -> Reading:
         """The pack now, as the monitor would report it."""
         with self._lock:
             self._advance()
-            full = self.charging and self.percent >= 99.9
-            cell = cell_for_percent(self.percent) + (0.1 if self.charging and not full else 0.0)
+            full = self.charging and not self.weak and self.percent >= 99.9
+            cell = cell_for_percent(self.percent) + (0.1 if self.charging and not self.weak and not full else 0.0)
+            gives = 0.0 if not self.charging else self.WEAK_WATTS if self.weak else self.CHARGER_WATTS
+            pack = 0.0 if full else gives - self.USES_WATTS
+            volts = 5.0 if self.weak else 15.0
             return Reading(voltage=round(2 * cell, 3), cell1=round(cell, 3), temperature_c=self.temperature_c,
                            charging=self.charging and not full, charged=full,
-                           uptime_s=int(self.clock() - self._started), fw=1)
+                           uptime_s=int(self.clock() - self._started), fw=1,
+                           pack_amps=round(pack / max(1.0, 2 * cell), 3), power_in=self.charging,
+                           left_ah=round(self.percent / 100 * self.FULL_AH, 3),
+                           input_volts=volts if self.charging else None,
+                           input_amps=round((self.USES_WATTS if full else gives) / volts, 3) if self.charging else None)
 
     def emit(self) -> Reading:
         r = self.reading()

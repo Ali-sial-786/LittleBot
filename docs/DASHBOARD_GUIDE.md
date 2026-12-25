@@ -91,7 +91,22 @@ on your home network through your own browser.)
 | **Motion** | A live drawing of LittleBot's head and arms, gestures, joint sliders, the **EMERGENCY STOP** (and its reset). Real servos stay in **simulation only** until they are enabled in the configuration *and* you arm them here by typing `ARM MOTORS` - see [MOTION_SAFETY.md](MOTION_SAFETY.md). |
 | **Audio & devices** | Speaker, microphone and camera status; volume (capped for little ears) and speaking speed; test the speaker and microphone; **Does it hear you while it talks?**, a one-minute hearing test for your room ([EARS.md](EARS.md#try-it-in-your-room-the-hearing-test)); make LittleBot say a sentence or play a sound effect; follow faces on/off; list audio devices. |
 | **Simulator** | Try LittleBot without a child or devices: type what a child might say, tap the camera box to place a pretend face, "person left", and answer caregiver questions. |
-| **Settings** | Change the password, log out (here or everywhere), see how to reach the dashboard, where home is for the weather, the saved places for traffic (home, work: [TRAFFIC.md](TRAFFIC.md)), system details, recent events, the configuration (secrets are never shown), **Night time** (below), **Backups** (LittleBot copies its settings once a day; make one now or download one), restart or shut down. |
+| **Settings** | Change the password, log out (here or everywhere), see how to reach the dashboard, where home is for the weather, the saved places for traffic (home, work: [TRAFFIC.md](TRAFFIC.md)), system details, recent events, the configuration (secrets are never shown), **Night time** (below), **Backups** (LittleBot copies its settings once a day; make one now or download one), deep sleep (below), restart or shut down. |
+
+### Deep sleep
+
+For when nobody needs LittleBot for a while, or its battery should fill up: **Deep sleep** in the battery card on the Home
+page (or on the Settings page). Everything goes off except this dashboard, which then shows one page with the battery
+and a **Wake up** button. You can press it from anywhere, also when you are away from home. Going to sleep and waking up
+take about half a minute each.
+
+Until you wake it up, LittleBot really does nothing: no "Hey LittleBot", no reminders or timers, no doorbell, no
+cameras, no recordings. For a pause in which it still hears its name, the ordinary **Go to sleep** on the Home page is the
+right one. What it saves, and what is switched off: [POWER.md](POWER.md#88-deep-sleep).
+
+The battery card also says when the **charger is too weak**: LittleBot is plugged in, and its battery goes down all the
+same. It needs a USB-C fast charger (Power Delivery, 45 W or more) with a USB-C to USB-C cable
+([POWER.md](POWER.md#87-plugged-in-but-the-battery-goes-down)).
 
 ### Night time
 

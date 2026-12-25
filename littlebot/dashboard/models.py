@@ -441,6 +441,10 @@ class PowerBody(Body):
     confirm: bool = False
 
 
+class DeepSleepBody(Body):
+    confirm: bool = False
+
+
 # ----------------------------------------------------------------- the battery (littlebot/power)
 class PowerSettingsBody(Body):
     low_percent: int | None = Field(default=None, ge=5, le=50)  # "please charge me" at or below this
@@ -452,6 +456,7 @@ class PowerSettingsBody(Body):
 class PowerSimBody(Body):
     percent: float | None = Field(default=None, ge=0, le=100)
     charging: bool | None = None
+    weak: bool | None = None  # a charger that gives less than LittleBot uses
     temperature_c: float | None = Field(default=None, ge=-30, le=100)
 
 

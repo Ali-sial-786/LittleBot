@@ -644,6 +644,17 @@ details.disclosure > summary { cursor: pointer; font-weight: 650; padding: 4px 0
 .strength span { display: block; height: 100%; width: 0; transition: width .2s, background-color .2s; }
 .footnote { text-align: center; color: var(--text-3); font-size: .85rem; }
 
+/* deep sleep: the whole page (js/deepsleep.js) */
+.deep-sleep .auth-card { gap: 20px; }
+.deep-sleep .logo h1 { font-size: 1.5rem; }
+.deep-sleep .offline-bar { position: fixed; top: 0; left: 0; right: 0; padding-top: calc(8px + env(safe-area-inset-top)); }
+.busy-dots { display: flex; gap: 10px; justify-content: center; padding: 6px 0; }
+.busy-dots[hidden] { display: none; }
+.busy-dots span { width: 11px; height: 11px; border-radius: 50%; background: var(--brand); animation: busy-dot 1.4s ease-in-out infinite; }
+.busy-dots span:nth-child(2) { animation-delay: .2s; }
+.busy-dots span:nth-child(3) { animation-delay: .4s; }
+@keyframes busy-dot { 0%, 70%, 100% { opacity: .25; transform: none; } 35% { opacity: 1; transform: translateY(-5px); } }
+
 /* offline / prompt banners */
 .offline-bar { background: var(--danger); color: #fff; text-align: center; font-weight: 650; font-size: .9rem; padding: 8px 12px; }
 .prompt-bar { display: block; background: var(--prompt-border); color: #1b2130; text-align: center; font-weight: 700; font-size: .92rem; padding: 10px 12px; text-decoration: none; position: sticky; top: calc(var(--topbar-h) + env(safe-area-inset-top)); z-index: 25; }

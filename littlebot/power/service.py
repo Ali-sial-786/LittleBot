@@ -12,6 +12,10 @@ time-left estimate, the charger's transitions and the policy's alarms, then what
   exits cleanly, then ``systemctl poweroff``) when ``power.allow_poweroff`` allows it; otherwise it goes to
   sleep and logs it loudly. Plugging the charger in before the end cancels it. The power-off is requested
   at most once.
+* **a charger that is too weak** (``BatteryGauge.weak``: plugged in, and the pack goes down all the same) is no
+  charger for any of the above. ``power.weak`` says so once, after WEAK_ALERT_S. Empty with such a charger, LittleBot
+  goes into its deep sleep instead of switching off (littlebot/app/deep_sleep.py): it uses so much less there that
+  the pack may fill up, and the dashboard can wake it. Empty in the deep sleep as well, it switches off.
 * **hot** (50 °C): ``power.hot`` + a dashboard alert; **too hot** (60 °C): the same clean shutdown (even while
   charging: the pack must cool down). **cold**: charging below 0 °C: ``power.cold`` + a dashboard alert.
 * **charging / charged / unplugged**: events, and the face shows its battery sign for a moment
@@ -46,14 +50,20 @@ TICK_S = 1.0
 HEARTBEAT_S = 60.0  # power.battery at least this often while fitted
 IMBALANCE_V = 0.15  # cells further apart than this: a health flag
 SAY_TIMEOUT_S = 15.0
+WEAK_ALERT_S = 600.0  # a charger that is too weak this long: worth telling (once each time it is plugged in)
 SOURCE = "power"
 
 LOW_LINE = "I'm getting a little sleepy. Can a grown-up charge my battery, please?"
 EMPTY_LINE = "My battery is empty, so I'm going to sleep now. Night night!"
 HOT_LINE = "I'm a bit too warm, so I'm going to have a rest now. Bye-bye!"
 NEARLY_EMPTY_LINE = "My battery is nearly empty. Please charge me soon!"
+LOW_WEAK_LINE = "I'm getting a little sleepy. I'm plugged in, but my battery still goes down. I need a stronger charger, please."
+NAP_LINE = "My battery is empty, so I'm going to have a long sleep while it charges. Night night!"
 LOW_NOTE = ("LittleBot's battery is low ({percent}%). Mention it gently, in a few words, like a sleepy robot: you "
             "are getting sleepy and a grown-up should charge you soon. Then carry on.")
+LOW_WEAK_NOTE = ("LittleBot's battery is low ({percent}%), although LittleBot is plugged in: the charger is too weak. "
+                 "Mention it gently, in a few words, like a sleepy robot: you are getting sleepy and need a stronger "
+                 "charger. Then carry on.")
 EMPTY_NOTE = ("LittleBot's battery is empty and LittleBot has to switch off in a moment. Say a very short, gentle "
               "goodbye now: you are going to sleep.")
 NEARLY_EMPTY_NOTE = ("LittleBot's battery is nearly empty. Tell them gently, in a few words, that a grown-up should "
@@ -109,6 +119,8 @@ class PowerService(Service):
         self._plugged: bool | None = None  # None until the first reading
         self._charging: bool | None = None
         self._charged: bool | None = None
+        self._weak_since: float | None = None  # the charger is too weak since then
+        self._weak_told: str = ""  # "log", then "all": about this time it was plugged in
         self._low_pending = False
         self._shutdown: asyncio.Task[Any] | None = None
         self.shutdown_reason: str | None = None
@@ -248,10 +260,11 @@ class PowerService(Service):
         pct = self.gauge.update(reading, now)
         self.time_left.add(now, pct, self.gauge.plugged_in)
         self._transitions(reading)
+        self._watch_charger(now)
         weakest = min(reading.cells) if reading.cells else (
             reading.voltage / self.gauge.cells if reading.voltage is not None else None)
         snap = Snapshot(percent=pct, min_cell=weakest, temperature_c=reading.temperature_c,
-                        charging=self.gauge.charging, plugged_in=self.gauge.plugged_in)
+                        charging=self.gauge.charging, plugged_in=self.gauge.plugged_in, power_in=self.gauge.power_in)
         fired = self.policy.update(snap, now)
         for alarm in fired:
             self._alarm(alarm)
@@ -265,11 +278,12 @@ class PowerService(Service):
 
     @property
     def plugged_in(self) -> bool:
+        """By a charger that is enough for LittleBot (``gauge.power_in``: by any)."""
         return self.gauge.plugged_in
 
     def _transitions(self, reading: Reading) -> None:
         charging, charged = reading.charging is True, reading.charged is True
-        plugged = charging or charged
+        plugged = self.gauge.power_in
         first = self._plugged is None
         before = (self._plugged, self._charging, self._charged)
         self._plugged, self._charging, self._charged = plugged, charging, charged
@@ -288,12 +302,35 @@ class PowerService(Service):
             self.ctx.bus.publish(Topics.POWER_CHARGED, data, source=SOURCE)
             if not was_plugged:
                 self.show()
+        if plugged and not was_plugged and not (charging or charged):
+            log.info("battery: charger plugged in (%s%%), but it doesn't charge yet", self.percent)
+            self.show()
         if was_plugged and not plugged:
             log.info("battery: charger unplugged (%s%%)", self.percent)
             self.ctx.bus.publish(Topics.POWER_UNPLUGGED, data, source=SOURCE)
         if plugged and self._shutdown is not None and not self._shutdown.done() \
                 and self.shutdown_reason == "battery empty":
             log.warning("battery: charger plugged in, the shutdown is cancelled")
+
+    def _watch_charger(self, now: float) -> None:
+        """A charger that gives less than LittleBot uses: a line in the log, and later a word to the grown-ups."""
+        g = self.gauge
+        if not g.power_in:
+            self._weak_told = ""
+        if not g.weak:
+            self._weak_since = None
+            return
+        if self._weak_since is None:
+            self._weak_since = now
+        if not self._weak_told:
+            self._weak_told = "log"
+            log.warning("battery: the charger is too weak (%s): the battery goes down although LittleBot is plugged in",
+                        _watts(g.input_watts, g.uses_watts))
+        if self._weak_told != "all" and now - self._weak_since >= WEAK_ALERT_S:
+            self._weak_told = "all"
+            self.ctx.bus.publish(Topics.POWER_WEAK, {
+                "percent": self.percent, "input_watts": _tenth(g.input_watts), "uses_watts": _tenth(g.uses_watts)},
+                source=SOURCE)
 
     # ------------------------------------------------------------------ alarms
     def _alarm(self, alarm: str) -> None:
@@ -305,9 +342,10 @@ class PowerService(Service):
             self._low_pending = True
             self._try_announce_low()
         elif alarm == "critical":
-            reason = self.policy.critical_reason
-            log.critical("BATTERY EMPTY (%s): saying goodbye and shutting down", reason)
-            bus.publish(Topics.POWER_CRITICAL, {"percent": self.percent, "reason": reason}, source=SOURCE)
+            reason, nap = self.policy.critical_reason, self._may_nap()
+            log.critical("BATTERY EMPTY (%s): saying goodbye and %s", reason,
+                         "going into deep sleep, so that it can charge" if nap else "shutting down")
+            bus.publish(Topics.POWER_CRITICAL, {"percent": self.percent, "reason": reason, **_nap(nap)}, source=SOURCE)
             if self._setting("power.shutdown_when_empty", True) is False:
                 log.critical("battery empty, but shutting down is switched off (power.shutdown_when_empty)")
                 if not (getattr(self.ctx, "state", None) is not None and self.ctx.state.is_(RobotState.SLEEPING)):
@@ -333,9 +371,10 @@ class PowerService(Service):
         if self.plugged_in or not self.policy.low or (self._shutdown is not None and not self._shutdown.done()):
             self._low_pending = False
             return
+        weak = self.gauge.weak
         if self._live_active():
             self._low_pending = False
-            self._note(LOW_NOTE.format(percent=self.percent), goodbye=False)
+            self._note((LOW_WEAK_NOTE if weak else LOW_NOTE).format(percent=self.percent), goodbye=False)
             return
         if self._setting("power.announce_low", True) is False:
             self._low_pending = False
@@ -345,7 +384,7 @@ class PowerService(Service):
             return  # asleep (it would wake the baby) or busy: later
         self._low_pending = False
         self.show()
-        self._spawn(self._say(LOW_LINE, None, goodbye=False, face="sleepy"))
+        self._spawn(self._say(LOW_WEAK_LINE if weak else LOW_LINE, None, goodbye=False, face="sleepy"))
 
     # ------------------------------------------------------------------ the clean shutdown
     def begin_shutdown(self, reason: str) -> bool:
@@ -367,11 +406,17 @@ class PowerService(Service):
             return True
         return False
 
+    def _may_nap(self) -> bool:
+        """Empty with a charger in (one that is too weak): deep sleep instead of switching off."""
+        robot = self.ctx.extras.get("robot") if isinstance(getattr(self.ctx, "extras", None), dict) else None
+        return self.gauge.power_in and bool(getattr(robot, "can_deep_sleep", False))
+
     async def _shutdown_sequence(self, reason: str) -> None:
         ctx = self.ctx
         hot = reason == "battery too hot"
-        allowed = poweroff_allowed(ctx.config)
-        ctx.bus.publish(Topics.POWER_SHUTDOWN, {"reason": reason, "poweroff": allowed}, source=SOURCE)
+        allowed, nap = poweroff_allowed(ctx.config), not hot and self._may_nap()
+        ctx.bus.publish(Topics.POWER_SHUTDOWN, {"reason": reason, "poweroff": allowed and not nap, **_nap(nap)},
+                        source=SOURCE)
         # 1. a live voice chat says goodbye and ends
         if self._live_active():
             self._note(HOT_NOTE if hot else EMPTY_NOTE, goodbye=True)
@@ -397,8 +442,10 @@ class PowerService(Service):
             except Exception:  # noqa: BLE001
                 log.debug("face unavailable", exc_info=True)
         if not asleep:
-            await self._say_now(HOT_LINE if hot else EMPTY_LINE)
+            await self._say_now(HOT_LINE if hot else NAP_LINE if nap else EMPTY_LINE)
         if self._cancelled_by_charger(reason):
+            return
+        if not hot and self._may_nap() and ctx.extras["robot"].request_deep_sleep(reason, why="battery"):
             return
         # 4. switch off (or, where that isn't allowed, sleep and say so loudly in the log)
         if not allowed:
@@ -526,9 +573,12 @@ class PowerService(Service):
         if not self.fitted or r is None:
             return {"fitted": self.fitted, "connected": self.connected, "percent": None, "voltage": None,
                     "cells": None, "temperature_c": None, "charging": False, "charged": False, "plugged_in": False,
+                    "power_in": False, "weak_charger": False, "input_volts": None, "input_watts": None,
+                    "uses_watts": None, "battery_watts": None,
                     "time_left_minutes": None, "time_to_full_minutes": None, "health": self._health_flags()}
         cells = [round(c, 2) for c in r.cells] if r.cells else None
-        left = self.time_left.minutes(g.percent)
+        empty_in, full_in = g.minutes()  # by the current, where the monitor measures it; else by the percentage
+        slope = self.time_left.minutes(g.percent)
         return {
             "fitted": True,
             "connected": self.connected,
@@ -538,14 +588,23 @@ class PowerService(Service):
             "temperature_c": None if r.temperature_c is None else round(r.temperature_c, 1),
             "charging": g.charging,
             "charged": g.charged,
-            "plugged_in": g.plugged_in,
-            "time_left_minutes": None if g.plugged_in else left,
-            "time_to_full_minutes": left if g.charging else None,
+            "plugged_in": g.plugged_in,  # by a charger that is enough
+            "power_in": g.power_in,  # by any
+            "weak_charger": g.weak,
+            "input_volts": None if r.input_volts is None else round(r.input_volts, 1),
+            "input_watts": _tenth(g.input_watts),
+            "uses_watts": _tenth(g.uses_watts),
+            "battery_watts": _tenth(g.pack_watts),
+            "time_left_minutes": None if g.plugged_in else empty_in if empty_in is not None else slope,
+            "time_to_full_minutes": (full_in if full_in is not None else slope) if g.charging else None,
             "health": self._health_flags(),
         }
 
     def _health_flags(self) -> list[str]:
-        flags = list(self.policy.flags())
+        # ("low" stays noted while it charges, so that it isn't said twice; it is nothing to worry about then)
+        flags = [f for f in self.policy.flags() if f != "low" or not self.plugged_in]
+        if self.gauge.weak:
+            flags.append("weak_charger")
         r = self.latest
         if self.fitted and not self.connected:
             flags.append("monitor_lost")
@@ -588,6 +647,9 @@ class PowerService(Service):
                                "plugged_in": st["plugged_in"]}
         if not self.connected:
             out["note"] = "the battery monitor isn't answering right now; this is the last reading"
+        if st["weak_charger"]:
+            out["charger"] = ("plugged in, but it gives less than LittleBot uses, so the battery still goes down; a USB-C "
+                              "fast charger (Power Delivery, 45 W or more) is needed")
         if st["time_left_minutes"] is not None:
             out["about_minutes_left"] = st["time_left_minutes"]
         if st["time_to_full_minutes"] is not None:
@@ -600,12 +662,12 @@ class PowerService(Service):
         return out
 
     def simulate(self, *, percent: float | None = None, charging: bool | None = None,
-                 temperature_c: Any = "keep") -> bool:
+                 temperature_c: Any = "keep", weak: bool | None = None) -> bool:
         """Set the simulated pack (dashboard simulator); False when the battery isn't simulated."""
         src = self.source
         if not isinstance(src, SimulatedMonitor):
             return False
-        src.set(percent=percent, charging=charging, temperature_c=temperature_c)
+        src.set(percent=percent, charging=charging, temperature_c=temperature_c, weak=weak)
         if percent is not None:
             # a jump the parent asked for, not a reading to smooth: drop readings of the old level still waiting
             self._inbox = collections.deque((i for i in self._inbox if i[0] != "reading"), maxlen=600)
@@ -640,6 +702,20 @@ class PowerService(Service):
         """Wait for the jobs started so far (tests)."""
         while self._jobs:
             await asyncio.gather(*list(self._jobs), return_exceptions=True)
+
+
+def _nap(nap: bool) -> dict[str, bool]:
+    return {"deep_sleep": True} if nap else {}
+
+
+def _tenth(value: float | None) -> float | None:
+    return None if value is None else round(value, 1) + 0.0  # (no "-0.0")
+
+
+def _watts(gives: float | None, uses: float | None) -> str:
+    if gives is None or uses is None:
+        return "its power isn't measured"
+    return f"it gives {gives:.1f} W, LittleBot uses {uses:.1f} W"
 
 
 def _safe(fn: Callable[[], Any]) -> Any:

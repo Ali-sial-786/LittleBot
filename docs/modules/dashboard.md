@@ -92,7 +92,10 @@ frame-ancestors 'none'; base-uri 'none'; form-action 'self'
 (`i.ytimg.com` is only for thumbnails of approved videos; they degrade to an icon offline.)
 
 Error mapping: `PermissionError` -> 403, `KeyError` -> 404, `ValueError` (incl. pydantic) -> 422,
-missing subsystem -> 503. Bodies are `{"detail": "<friendly message>", "code": "..."}`;
+missing subsystem -> 503. In LittleBot's deep sleep everything answers 503 with the code `deep_sleep`, except the page itself,
+the login, `/api/status`, `/api/power`, `/api/alerts`, `/api/system/power` and `/api/deep-sleep`
+(`IN_DEEP_SLEEP` in `app.py`; `/api/status` and `/api/session` carry the `deep_sleep` view, and the page shows
+`js/deepsleep.js` instead of everything else). Bodies are `{"detail": "<friendly message>", "code": "..."}`;
 422 adds `errors: [{field, message}]`.
 
 ## API reference
@@ -125,6 +128,9 @@ except login/setup). All routes except the four public ones need a session cooki
 | GET | `/api/system/config` | | `config.public_dict()` (scrubbed) |
 | GET | `/api/system/events` | `?n=1..300&pattern=glob` | `bus.recent()` newest first, scrubbed |
 | POST | `/api/system/power` | `{action: shutdown\|restart, confirm: true}` | `robot.request_shutdown("dashboard <action>")` after the reply |
+| GET | `/api/deep-sleep` | - | `{now, possible, why_not}`; `now`: `null` while awake, else `{state: falling_asleep\|asleep\|waking, since, why: parent\|battery, percent_before, watts_before, usb_off, usb_why_on}` |
+| POST | `/api/deep-sleep` | `{confirm: true}` | `robot.request_deep_sleep(...)` after the reply; 409 when it can't (says why) |
+| POST | `/api/deep-sleep/wake` | - | `robot.request_wake()` after the reply |
 
 ### Face
 

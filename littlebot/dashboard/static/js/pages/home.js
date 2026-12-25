@@ -5,11 +5,13 @@ import {
   append, banner, button, cameraState, clear, deviceState, fmtAge, fmtClock, fmtDuration, h, heldText, icon, miniFace, setText,
   stateLabel, switchRow, titleCase,
 } from '../ui.js';
+import { askDeepSleep, powerWords } from '../deepsleep.js';
 
 // The battery card's warnings (littlebot/power health flags), most serious first.
 const BATTERY_WARNINGS = [
   ['too_hot', 'danger', 'Battery too hot', 'LittleBot is shutting down to cool off. Unplug the charger and let it cool down.'],
   ['critical', 'danger', 'Battery empty', 'LittleBot says goodbye and shuts down cleanly. Plug the charger in.'],
+  ['weak_charger', 'warn', 'Plugged in, but the battery still goes down', 'The charger gives less power than LittleBot uses. It needs a USB-C fast charger (Power Delivery, 45 W or more), plugged into the socket of the battery board. Until then, a deep sleep lets the battery fill up.'],
   ['cold', 'danger', 'Charging in the cold', 'The battery is below 0 °C: unplug the charger and let LittleBot warm up first.'],
   ['hot', 'warn', 'Battery is hot', 'Check that LittleBot is not covered or in the sun. It shuts down by itself at 60 °C.'],
   ['low', 'warn', 'Battery low', 'Please plug the charger in soon.'],
@@ -226,7 +228,7 @@ export default {
       low.addEventListener('change', () => save({ low_percent: Number(low.value) }));
       crit.addEventListener('change', () => save({ critical_percent: Number(crit.value) }));
       const say = switchRow({ title: 'Say when the battery is low', text: 'Once, gently (“I’m getting sleepy…”). Never while LittleBot is asleep.', onChange: (v) => save({ announce_low: v }) });
-      const off = switchRow({ title: 'Shut down when empty', text: 'Says goodbye, then shuts down cleanly (never while charging) so the SD card is safe.', onChange: (v) => save({ shutdown_when_empty: v }) });
+      const off = switchRow({ title: 'Shut down when empty', text: 'Says goodbye, then shuts down cleanly (never while charging) so the SD card is safe. With a charger that is too weak it goes into deep sleep instead.', onChange: (v) => save({ shutdown_when_empty: v }) });
       const el = h('details', { class: 'disclosure' }, h('summary', { text: 'Battery settings' }),
         h('div', { class: 'stack-sm mt-1' },
           h('div', { class: 'form-grid two' },
@@ -250,7 +252,7 @@ export default {
       const fitted = !!p.fitted;
       const st = p.settings || {};
       const key = fitted
-        ? `${p.connected}|${p.percent}|${p.charging}|${p.charged}|${p.voltage}|${p.temperature_c}|${p.time_left_minutes}|${p.time_to_full_minutes}|${(p.health || []).join(',')}|${JSON.stringify(st)}`
+        ? `${p.connected}|${p.percent}|${p.charging}|${p.charged}|${p.power_in}|${p.voltage}|${p.temperature_c}|${p.time_left_minutes}|${p.time_to_full_minutes}|${p.input_watts}|${p.uses_watts}|${(p.health || []).join(',')}|${JSON.stringify(st)}`
         : `nf|${p.kind}`;
       if (key === batKey) return;
       batKey = key;
@@ -270,7 +272,7 @@ export default {
       const bar = h('span');
       bar.style.width = pct != null ? `${Math.max(0, Math.min(100, pct))}%` : '0%';
       const low = pct != null && pct <= (st.low_percent ?? 20) && !p.plugged_in;
-      const state = p.charged ? 'Charged' : p.charging ? 'Charging' : p.connected ? 'On battery' : 'Monitor not answering';
+      const state = !p.connected ? 'Monitor not answering' : p.charged ? 'Charged' : p.weak_charger ? 'Charger too weak' : p.charging ? 'Charging' : p.power_in ? 'Plugged in' : 'On battery';
       let when = '';
       if (p.charging && p.time_to_full_minutes != null) when = `Full in about ${fmtDuration(p.time_to_full_minutes * 60)}`;
       else if (!p.plugged_in && p.time_left_minutes != null) when = `About ${fmtDuration(p.time_left_minutes * 60)} left`;
@@ -279,12 +281,14 @@ export default {
       append(batBody, [
         h('div', { class: 'row between' },
           h('div', { class: 'battery-big tnum', text: pct != null ? `${pct}%` : '–' }),
-          h('span', { class: `badge ${p.charging || p.charged ? 'ok' : low ? 'warn' : ''}` }, icon(p.charging ? 'batteryCharging' : 'battery'), state)),
+          h('span', { class: `badge ${p.charging || p.charged ? 'ok' : low || p.weak_charger ? 'warn' : ''}` }, icon(p.charging ? 'batteryCharging' : 'battery'), state)),
         h('div', { class: `progress ${low ? 'warn' : ''}`, role: 'progressbar', 'aria-label': 'Battery level', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pct ?? 0 }, bar),
         when ? h('p', { class: 'muted', text: when }) : null,
+        p.uses_watts != null ? h('p', { class: 'muted', text: powerWords(p) }) : null,
         h('dl', { class: 'kv' },
           h('dt', { text: 'Voltage' }), h('dd', { class: 'tnum', text: p.voltage != null ? `${p.voltage.toFixed(2)} V${cells}` : 'Unknown' }),
           h('dt', { text: 'Temperature' }), h('dd', { class: 'tnum', text: p.temperature_c != null ? `${p.temperature_c.toFixed(1)} °C` : 'Unknown' }))]);
+      batBody.append(h('div', { class: 'btn-row' }, button('Deep sleep', { kind: 'soft', iconName: 'moon', onClick: () => askDeepSleep(app) })));
       if (!batSettings) batSettings = batterySettings();
       batSettings.set(st);
       batBody.append(batSettings.el);  // the same element each time: an open disclosure stays open

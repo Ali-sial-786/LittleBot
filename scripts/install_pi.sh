@@ -11,6 +11,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV_DIR="$REPO_DIR/.venv"
+USB_POWER_RULE=/etc/udev/rules.d/90-littlebot-usb-power.rules
 CURRENT_USER="$(id -un)"
 CURRENT_UID="$(id -u)"
 
@@ -191,8 +192,9 @@ case "$OS_CODENAME" in
 esac
 
 PI_MODEL=""
-if [[ -r /proc/device-tree/model ]]; then
-    PI_MODEL="$(tr -d '\0' </proc/device-tree/model)"
+MODEL_FILE="${LITTLEBOT_PI_MODEL_FILE:-/proc/device-tree/model}" # (the tests pretend to be on a Raspberry Pi)
+if [[ -r "$MODEL_FILE" ]]; then
+    PI_MODEL="$(tr -d '\0' <"$MODEL_FILE")"
 fi
 if [[ "$PI_MODEL" == *"Raspberry Pi"* ]]; then
     info "Board: $PI_MODEL"
@@ -318,6 +320,9 @@ else
     info "telling voices apart: pip install -e \".[voices]\" (sherpa-onnx, ~17 MB)$( ((NO_MODELS)) || echo ' + two voice models (57 MB)'); only used once a parent switches it on in Privacy; a failure only warns"
 fi
 ((ENABLE_I2C)) && info "i2c: enable the I2C bus with raspi-config (for the UPS HAT; motors remain disabled in config)"
+if [[ "$PI_MODEL" == *"Raspberry Pi 5"* ]]; then
+    info "deep sleep: $CURRENT_USER may switch the power of the USB sockets ($USB_POWER_RULE; a failure only warns)"
+fi
 if ((NO_AUDIO_DEFAULT)); then
     info "audio default: skipped (--no-audio-default)"
 else
@@ -488,6 +493,21 @@ if ((ENABLE_I2C)); then
         info "I2C enabled - a reboot may be needed. Servos stay disabled (motion.physical_enabled: false)."
     else
         warn "raspi-config not found: add 'dtparam=i2c_arm=on' to /boot/firmware/config.txt yourself."
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# 6b. Deep sleep: LittleBot switches the Pi 5's USB sockets off while nobody needs them (docs/POWER.md). Only root may
+#     do that; a udev rule lets this user. sudo is only used when the rule isn't there yet or has changed.
+# ---------------------------------------------------------------------------
+if [[ "$PI_MODEL" == *"Raspberry Pi 5"* ]]; then
+    step "Deep sleep (the power of the USB sockets)"
+    if ! { render "$REPO_DIR/scripts/udev/littlebot-usb-power.rules" | write_file "$USB_POWER_RULE" sudo; }; then
+        warn "The USB sockets keep their power in deep sleep. Later: run scripts/install_pi.sh again."
+    elif [[ ! -w "$(compgen -G '/sys/bus/usb/devices/usb*/*-0:1.0/usb*-port1/disable' | head -1)" ]]; then
+        { run sudo udevadm control --reload \
+            && run sudo udevadm trigger --subsystem-match=usb --sysname-match='*-0:1.0'; } \
+            || warn "The USB sockets can be switched off in deep sleep only after the Raspberry Pi was restarted."
     fi
 fi
 

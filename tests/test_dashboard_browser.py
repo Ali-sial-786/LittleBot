@@ -558,6 +558,117 @@ def test_home_battery_card_with_a_battery_fitted(phone):
     assert "null" not in card.inner_text() and "undefined" not in card.inner_text()
 
 
+@pytest.fixture
+def pretends(phone, monkeypatch):
+    """A phone, and a LittleBot that only pretends to go into deep sleep: the program itself is tests/test_deep_sleep.py's.
+    Its battery is a pretended one, too: plugged in, with a charger that is too weak."""
+    import json
+    import time
+
+    bot = phone.bot
+    phone.power = {
+        "fitted": True, "connected": True, "status": "running", "detail": "ok", "kind": "ups_hat_e", "percent": 38,
+        "voltage": 14.9, "cells": [3.72, 3.73, 3.72, 3.73], "temperature_c": None, "charging": False, "charged": False,
+        "plugged_in": False, "power_in": True, "weak_charger": True, "input_watts": 4.9, "uses_watts": 7.2,
+        "battery_watts": -2.3, "time_left_minutes": 540, "time_to_full_minutes": None, "health": ["weak_charger"],
+        "settings": {"low_percent": 20, "critical_percent": 7, "announce_low": True, "shutdown_when_empty": True}}
+    phone.reachable, phone.asked = True, []
+    note = {"since": time.time() - 90, "why": "parent", "percent_before": 38, "watts_before": 7.2, "usb_off": True,
+            "usb_why_on": None}
+
+    def now(state: str | None, **more: Any) -> None:
+        view = None if state is None else {"state": state} if state == "falling_asleep" else {**note, "state": state, **more}
+        monkeypatch.setattr(bot, "deep_sleep", None if view is None or state == "falling_asleep" else object())
+        monkeypatch.setattr(bot, "deep_sleep_view", lambda: view)
+
+    monkeypatch.setattr(bot, "request_deep_sleep", lambda reason, **kw: (phone.asked.append("sleep"), now("falling_asleep")))
+    monkeypatch.setattr(bot, "request_wake", lambda: (phone.asked.append("wake"), now("waking")))
+
+    def answer(route):
+        if not phone.reachable:
+            route.abort()
+            return
+        resp = route.fetch()
+        st = resp.json()
+        st["power"] = phone.power
+        route.fulfill(response=resp, body=json.dumps(st))
+
+    phone.page.route("**/api/status", answer)
+    phone.now = now
+    now(None)
+    yield phone
+    phone.reachable = True
+    now(None)
+    phone.errors[:] = [e for e in phone.errors if "ERR_FAILED" not in e]  # (that was us: not reachable)
+
+
+def test_deep_sleep_from_a_phone_and_awake_again(pretends):
+    phone, page = pretends, pretends.open("home")
+    card = page.locator("section.card", has=page.get_by_role("heading", name="Battery"))
+    expect(card.locator(".banner", has_text="Plugged in, but the battery still goes down")).to_contain_text("USB-C fast charger")
+    expect(card).to_contain_text("Charger too weak")
+    expect(card).to_contain_text("Uses 7.2 W · the charger gives 4.9 W")
+    expect(card).to_contain_text("9 h")
+    dialog = page.locator("#dialog")
+    card.get_by_role("button", name="Deep sleep").click()
+    expect(dialog).to_contain_text("also when you are away from home")
+    dialog.get_by_role("button", name="Cancel").click()
+    assert phone.asked == []
+    card.get_by_role("button", name="Deep sleep").click()
+    dialog.get_by_role("button", name="Deep sleep").click()
+    expect(page.get_by_role("heading", name="LittleBot is falling asleep")).to_be_visible()
+    expect(page.locator(".topbar")).to_have_count(0)  # no STOP, no pages: there is nothing behind them now
+    phone.reachable = False  # it starts again: nobody answers for a while
+    page.wait_for_timeout(1800)
+    expect(page.get_by_role("heading", name="LittleBot is falling asleep")).to_be_visible()
+    phone.now("asleep")
+    phone.power |= {"charging": True, "plugged_in": True, "weak_charger": False, "uses_watts": 2.9, "health": [],
+                    "time_left_minutes": None, "time_to_full_minutes": 1200}
+    phone.reachable = True
+    expect(page.get_by_role("heading", name="LittleBot is in deep sleep")).to_be_visible(timeout=10_000)
+    here = page.locator(".deep-sleep")
+    expect(here).to_contain_text("Uses 2.9 W · the charger gives 4.9 W (awake it used 7.2 W)")
+    expect(here).to_contain_text("38%")
+    expect(here).to_contain_text("Full in about 20 h")
+    assert "null" not in here.inner_text() and "undefined" not in here.inner_text() and phone.asked == ["sleep"]
+    page.reload()  # the page begins with it
+    page.get_by_role("button", name="Wake up").click()
+    expect(page.get_by_role("heading", name="LittleBot is waking up")).to_be_visible()
+    expect(page.get_by_role("button", name="Wake up")).to_be_hidden()
+    assert _wait(lambda: phone.asked[-1] == "wake")  # (LittleBot answers first, and then does it)
+    phone.now(None)
+    expect(page.locator(".topbar")).to_be_visible(timeout=10_000)
+    expect(page.locator("#toasts")).to_contain_text("LittleBot is awake")
+    expect(page.locator("section.card", has=page.get_by_role("heading", name="Battery"))).to_contain_text("38%")
+    assert phone.asked == ["sleep", "wake"]
+
+
+def test_a_littlebot_that_was_sent_into_deep_sleep_elsewhere(pretends):
+    """On another phone, or by itself with an empty battery: a dashboard that is open shows it, on whatever page."""
+    phone, page = pretends, pretends.open("activities")
+    phone.now("asleep", why="battery", usb_off=False, usb_why_on="LittleBot isn't allowed to switch them yet")
+    expect(page.get_by_role("heading", name="LittleBot is in deep sleep")).to_be_visible(timeout=10_000)
+    here = page.locator(".deep-sleep")
+    expect(here).to_contain_text("The battery was empty and the charger is too weak")
+    expect(here).to_contain_text("still have power: LittleBot isn't allowed to switch them yet.")
+    phone.reachable = False
+    expect(page.get_by_role("alert")).to_contain_text("Can't reach LittleBot", timeout=15_000)
+    phone.reachable = True
+    phone.now(None)
+    expect(page.locator(".topbar")).to_be_visible(timeout=15_000)  # somebody else woke it up
+
+
+def test_settings_have_a_deep_sleep_too_and_one_that_never_begins_is_said(pretends, monkeypatch):
+    phone, page = pretends, pretends.open("settings")
+    monkeypatch.setattr(phone.bot, "request_deep_sleep", lambda reason, **kw: False)  # (a full memory card)
+    card = page.locator("section.card", has=page.get_by_role("heading", name="Deep sleep, restart, shut down"))
+    card.get_by_role("button", name="Deep sleep").click()
+    page.locator("#dialog").get_by_role("button", name="Deep sleep").click()
+    expect(page.get_by_role("heading", name="LittleBot is falling asleep")).to_be_visible()
+    expect(page.locator("#toasts")).to_contain_text("didn't go into deep sleep", timeout=20_000)
+    expect(page.locator(".topbar")).to_be_visible()
+
+
 def test_assistant_page_fast_decisions_panel_saves_the_provider_and_modes(phone):
     page = phone.open("assistant")
     panel = page.locator("section.card", has_text="Fast decisions")

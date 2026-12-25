@@ -494,8 +494,11 @@ async def test_about_shows_the_dashboard_and_the_battery(ctx):
     card = await make(ctx, tab="robot")
     assert card.urls == ["192.168.1.42:8765", "littlebot.local:8765"] and not card.local_only
     assert card.battery == {"percent": 64, "charging": True, "full": False, "plugged_in": True,
-                            "minutes_left": None}
+                            "weak_charger": False, "minutes_left": None}
     assert card._row_words("battery") == ("Battery", "Charging")
+    card.battery = {**card.battery, "charging": False, "plugged_in": False, "weak_charger": True}
+    assert card._row_words("battery") == ("Battery", "Goes down: the charger is too weak")
+    card.battery = {**card.battery, "charging": True, "plugged_in": True, "weak_charger": False}
     d = card.describe()
     assert "192.168.1.42:8765" in d and "64%" in d and "charging" in d
     ctx.power.st["percent"] = 63

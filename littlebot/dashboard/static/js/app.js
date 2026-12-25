@@ -3,6 +3,7 @@
 import { ApiError, get, onUnauthorized, post, setCsrf } from './api.js';
 import { button, clear, h, icon, miniFace, setText, stateLabel, toast } from './ui.js';
 import { soundBar } from './soundbar.js';
+import { deepSleepPage } from './deepsleep.js';
 
 import home from './pages/home.js';
 import assistant from './pages/assistant.js';
@@ -40,6 +41,7 @@ const PAGES = Object.fromEntries(NAV.map((n) => [n.id, n]));
 PAGES.more = { id: 'more', label: 'More', icon: 'grid', page: more };
 
 const POLL_MS = 1500;
+const POLL_ASLEEP_MS = 5000; // in deep sleep: every answer costs LittleBot a little
 const root = document.getElementById('app');
 
 const app = {
@@ -49,6 +51,7 @@ const app = {
   listeners: new Set(),
   navigate(id) { location.hash = `#/${id}`; },
   refresh() { schedulePoll(0); },
+  deepSleep(now) { showDeepSleep(now); },
   /** Run an API action: toast errors, optional success toast, refresh status. Returns null on failure. */
   async act(fn, okMessage) {
     try {
@@ -206,12 +209,14 @@ function renderSetup(session) {
 // ------------------------------------------------------------------ shell
 let shell = null;
 let current = null; // {id, ctl}
+let deep = null; // in deep sleep: the page that is there instead of the shell (deepsleep.js)
 let pollTimer = null;
 let polling = false;
 
 function startShell(session) {
   setCsrf(session.csrf_token);
   app.session = session;
+  if (session.deep_sleep) { showDeepSleep(session.deep_sleep); return; }
   if (location.pathname !== '/') history.replaceState(null, '', '/' + (location.hash || '#/home'));
   clear(root);
   const face0 = miniFace({ expression: 'neutral', size: 44, label: 'LittleBot face' });
@@ -252,11 +257,38 @@ function stopShell() {
   pollTimer = null;
   if (current?.ctl?.destroy) { try { current.ctl.destroy(); } catch { /* ignore */ } }
   current = null;
+  app.online = true;
   shell?.sound?.destroy();
   shell = null;
+  deep = null;
   app.session = null;
   app.status = null;
   setCsrf(null);
+}
+
+// ------------------------------------------------------------------ deep sleep
+function showDeepSleep(now) {
+  if (!deep) {
+    const { session, status } = app;
+    stopShell();
+    setCsrf(session.csrf_token);
+    Object.assign(app, { session, status });
+    if (location.pathname !== '/') history.replaceState(null, '', '/' + (location.hash || '#/home'));
+    deep = deepSleepPage(app);
+    clear(root).append(deep.el);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.scrollTo(0, 0);
+  }
+  deep.update(now);
+  schedulePoll(deep.asleep && app.status ? POLL_ASLEEP_MS : POLL_MS);
+}
+
+function leaveDeepSleep(how) {
+  const session = { ...app.session, deep_sleep: null };
+  stopShell();
+  startShell(session);
+  if (how === 'awake') toast(`${session.robot_name || 'LittleBot'} is awake.`, 'ok');
+  else toast(`${session.robot_name || 'LittleBot'} didn't go into deep sleep. Please try again.`, 'error');
 }
 
 function route() {
@@ -297,13 +329,13 @@ function onVisibility() {
 }
 
 function schedulePoll(delay = POLL_MS) {
-  if (!shell) return;
+  if (!shell && !deep) return;
   clearTimeout(pollTimer);
   pollTimer = setTimeout(poll, delay);
 }
 
 async function poll() {
-  if (!shell || document.hidden) return;
+  if (!(shell || deep) || document.hidden) return;
   if (polling) { schedulePoll(200); return; }
   polling = true;
   try {
@@ -316,10 +348,11 @@ async function poll() {
   } finally {
     polling = false;
   }
-  schedulePoll(app.online ? POLL_MS : 4000);
+  schedulePoll(deep ? (deep.asleep ? POLL_ASLEEP_MS : POLL_MS) : app.online ? POLL_MS : 4000);
 }
 
 function setOnline(ok) {
+  if (deep) { deep.setOnline(ok); if (!ok) deep.tick(); }
   if (!shell || app.online === ok) return;
   app.online = ok;
   shell.offline.hidden = ok;
@@ -329,6 +362,13 @@ function setOnline(ok) {
 
 function applyStatus(st) {
   app.status = st;
+  if (deep) {
+    const how = deep.update(st.deep_sleep);
+    if (!how) return;
+    leaveDeepSleep(how);
+    app.status = st;
+  }
+  if (st.deep_sleep) { showDeepSleep(st.deep_sleep); return; } // sent there on another phone, or by an empty battery
   if (!shell) return;
   const fs = st.face || {};
   const asleep = st.state?.state === 'SLEEPING';

@@ -58,7 +58,8 @@ export default {
       h('div', { class: 'stack-sm' }, batText,
         h('div', { class: 'btn-row' }, [80, 25, 18, 5].map((v) => button(`${v}%`, { kind: 'soft small', onClick: () => sim({ percent: v }) }))),
         h('div', { class: 'btn-row' },
-          button('Plug the charger in', { kind: 'soft small', iconName: 'batteryCharging', onClick: () => sim({ charging: true }) }),
+          button('Plug the charger in', { kind: 'soft small', iconName: 'batteryCharging', onClick: () => sim({ charging: true, weak: false }) }),
+          button('Plug in one that is too weak', { kind: 'soft small', iconName: 'battery', onClick: () => sim({ charging: true, weak: true }) }),
           button('Unplug', { kind: 'soft small', iconName: 'battery', onClick: () => sim({ charging: false }) })),
         h('div', { class: 'btn-row' }, [[24, 'Normal'], [55, 'Hot (55 °C)'], [62, 'Too hot (62 °C)'], [-3, 'Cold (−3 °C)']].map(([t, label]) => button(label, { kind: 'soft small', iconName: 'thermo', onClick: () => sim({ temperature_c: t }) }))),
         h('p', { class: 'muted', text: 'LittleBot reacts like on the real battery: a gentle “please charge me” at the low level, and at the empty level a goodbye, then (on the robot only) a clean shutdown.' })));
@@ -86,7 +87,7 @@ export default {
       update(s) {
         const pw = s.power || {};
         batCard.hidden = pw.kind !== 'simulated';
-        if (!batCard.hidden) setText(batText, `${pw.percent ?? '–'}%${pw.charging ? ', charging' : pw.charged ? ', charged' : ''}${pw.temperature_c != null ? `, ${pw.temperature_c} °C` : ''}`);
+        if (!batCard.hidden) setText(batText, `${pw.percent ?? '–'}%${pw.weak_charger ? ', the charger is too weak' : pw.charging ? ', charging' : pw.charged ? ', charged' : ''}${pw.temperature_c != null ? `, ${pw.temperature_c} °C` : ''}`);
         const p = s.activities?.prompt;
         const key = p ? `${p.prompt_id}|${p.text}` : '';
         if (key === pk) return;

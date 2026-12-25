@@ -78,6 +78,17 @@ journalctl --user-unit littlebot --since "1 hour ago" | grep "no card shown"
 December 2026 every card was refused like this while LittleBot was *asleep*; now it shows them
 ([SCREENS.md](SCREENS.md#while-littlebot-sleeps)).
 
+## The screen is black, and LittleBot doesn't answer
+
+1. Open the dashboard. If it says **LittleBot is in deep sleep**, press **Wake up**. Somebody pressed Deep sleep there, or
+   LittleBot went into it by itself because its battery was empty although it is plugged in (the page says which).
+   "Hey LittleBot" doesn't end a deep sleep, and neither does starting LittleBot again: it is still in it afterwards.
+2. No dashboard at hand: switch the Raspberry Pi off and on (press its button twice quickly, wait until the green light has
+   stopped flashing, then press it once). Over ssh: `rm ~/LittleBot/data/deep_sleep.json && systemctl --user restart littlebot`.
+3. It is awake, but the speaker, the microphone, the camera and the touch are all gone: their USB sockets may still have no
+   power (LittleBot was killed in the middle of waking up, say). `systemctl --user restart littlebot` switches them on
+   again; so does switching the Raspberry Pi off and on.
+
 ## Wrong resolution / blurry / squashed face
 
 - The panel is 1024x600; anything else is scaled by the screen's own chip and looks soft.
@@ -246,6 +257,13 @@ does (`ears_between`), and `scripts/setup_echo_cancel.sh --check` what to instal
    `camera.detect_fps: 3`, `camera.capture_fps: 10`.
 4. YouTube in Chromium is the heaviest part (software video decoding, up to 480p-720p in the
    1024x600 player); keep video sessions short (that is also the parental default).
+
+## The battery goes down although it is plugged in
+
+The charger is too weak for a LittleBot that is awake; the battery card on the dashboard's Home page then says **Charger too
+weak**. Use a USB-C charger with Power Delivery (45 W or more) and a cable with USB-C at both ends, in the battery
+board's own socket (not the Raspberry Pi's). Until you have one, let it charge in **deep sleep**. More:
+[POWER.md](POWER.md#87-plugged-in-but-the-battery-goes-down).
 
 ## Under-voltage / "power supply is not capable of supplying 5A"
 

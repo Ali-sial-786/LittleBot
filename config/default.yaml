@@ -263,6 +263,7 @@ power:
   allow_poweroff: null     # switch the Pi off when empty / too hot. null = on the Pi only, never in the simulation
   hot_celsius: 50          # dashboard warning
   shutdown_celsius: 60     # clean shutdown
+  deep_sleep_usb_off: true # deep sleep (dashboard): the Pi's USB sockets have no power meanwhile
 
 media:
   player: auto           # auto | browser | kiosk | none  (auto: Pi -> kiosk Chromium, desktop -> browser)

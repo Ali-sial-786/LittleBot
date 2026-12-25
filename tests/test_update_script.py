@@ -274,6 +274,16 @@ def test_only_the_installers_steps_are_shown_unless_it_fails(robot, capsys):
     assert "WARNING: no autologin\ninstalled 3\n" in out and "update.log)" in out  # its last words
 
 
+def test_an_update_in_deep_sleep_says_that_it_still_sleeps(robot, capsys):
+    robot.release("2", scripts__udev__some="rule")
+    assert robot.update() == 0 and "deep sleep" not in capsys.readouterr().out
+    assert any(c.startswith("install 2") for c in robot.calls())  # (a rule for udev is the installer's to put in place)
+    (robot.here / "data" / "deep_sleep.json").write_text("{}")
+    robot.release("3")
+    assert robot.update() == 0 and robot.state() == "good"
+    assert "still in deep sleep: wake it up on the dashboard" in capsys.readouterr().out
+
+
 def test_a_service_that_gave_up_gets_the_new_version_started(robot):
     robot.set_state("failed")
     robot.release("2")
@@ -400,10 +410,11 @@ def test_only_one_at_a_time(robot, capsys):
 
 def test_the_words_it_goes_by_are_littlebots(robot):
     """What a trial start says and how it ends (littlebot/app/main.py), and what systemd is told (watchdog.py)."""
-    from littlebot.app import main
+    from littlebot.app import deep_sleep, main
     from littlebot.core import health, watchdog
 
     assert (robot.script.NOT_ALL_PARTS, robot.script.PARTS) == (main.NOT_ALL_PARTS, main.PARTS)
     assert f"STATUS={robot.script.RUNNING}\n" in Path(watchdog.__file__).read_text(encoding="utf-8").replace("\\n", "\n")
     assert health.UPDATE_MARK == ROOT / robot.script.MARK
+    assert robot.script.DEEP_SLEEP.name == deep_sleep.FILE
     assert main.build_parser().parse_args(["--trial"]).trial

@@ -2,14 +2,18 @@
 
 ``PowerPolicy.update(snapshot, now)`` returns the alarms that start *now*, each once, with hysteresis:
 
-* ``low``       - percent <= ``low_percent`` for ``low_sustain_s``, not plugged in. Again only after charging
-                  or climbing ``rearm_percent`` above it.
+* ``low``       - percent <= ``low_percent`` for ``low_sustain_s``, not plugged in. Again only after the charger was
+                  plugged in or out, or after climbing ``rearm_percent`` above it.
 * ``critical``  - percent <= ``critical_percent`` or a cell below ``critical_cell_v`` (under load), held for
                   ``critical_sustain_s`` so a load spike doesn't count, and **never while plugged in**: plugging
-                  in resets the timer. Again only after being plugged in.
+                  in resets the timer. Again as for ``low``.
 * ``hot``       - pack at or above ``hot_c`` for ``hot_sustain_s``; again after cooling below ``hot_c - 5``.
 * ``too_hot``   - pack at or above ``shutdown_c`` for ``hot_sustain_s`` (a clean shutdown follows).
 * ``cold``      - charging below ``cold_charge_c`` (Li-ion must not charge below 0 °C) for ``hot_sustain_s``.
+
+"Plugged in" is a charger that carries LittleBot. One that is too weak for that (``BatteryGauge.weak``) doesn't
+count: the pack gets empty with it too. Whether it is enough can change with what LittleBot does, so only the plug
+itself (``power_in``) makes a warning count anew.
 
 A reading that doesn't have the value (None) doesn't count either way for its alarm's timer.
 """
@@ -43,6 +47,7 @@ class Snapshot:
     temperature_c: float | None
     charging: bool
     plugged_in: bool
+    power_in: bool | None = None  # a charger is plugged in, strong enough or not (None: the same as plugged_in)
 
 
 class Sustain:
@@ -79,14 +84,17 @@ class PowerPolicy:
         self._hot = Sustain()
         self._too_hot = Sustain()
         self._cold = Sustain()
+        self._plug: bool | None = None
 
     def update(self, snap: Snapshot, now: float) -> list[str]:
         lim = self.limits
         fired: list[str] = []
         pct, plugged = snap.percent, snap.plugged_in
+        plug = plugged if snap.power_in is None else snap.power_in
+        replugged, self._plug = self._plug is not None and plug != self._plug, plug
 
         # --- low
-        if plugged or (pct is not None and pct >= lim.low_percent + lim.rearm_percent):
+        if replugged or (pct is not None and pct >= lim.low_percent + lim.rearm_percent):
             self.low = False
         is_low = pct is not None and pct <= lim.low_percent and not plugged
         if self._low.check(is_low, now, lim.low_sustain_s) and not self.low:
@@ -94,10 +102,10 @@ class PowerPolicy:
             fired.append("low")
 
         # --- critical (never while plugged in)
-        if plugged:
-            self.critical, self.critical_reason = False, ""
         empty = pct is not None and pct <= lim.critical_percent
         weak = snap.min_cell is not None and snap.min_cell < lim.critical_cell_v
+        if replugged or (not weak and pct is not None and pct >= lim.critical_percent + lim.rearm_percent):
+            self.critical, self.critical_reason = False, ""
         if self._critical.check((empty or weak) and not plugged, now, lim.critical_sustain_s) and not self.critical:
             self.critical = True
             self.critical_reason = "a cell is below %.2f V" % lim.critical_cell_v if weak else \

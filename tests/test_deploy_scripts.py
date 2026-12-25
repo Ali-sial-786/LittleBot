@@ -252,6 +252,34 @@ def test_local_stt_extra_matches_the_installer() -> None:
     assert "--no-wake-word" in help_text
 
 
+@pytest.mark.skipif(BASH is None, reason="bash not installed")
+@pytest.mark.parametrize("board", ["Raspberry Pi 5 Model B Rev 1.0", "Raspberry Pi 4 Model B Rev 1.4"])
+def test_install_lets_littlebot_switch_the_usb_sockets_of_a_pi_5(stub_path, tmp_path: Path, board: str) -> None:
+    """For its deep sleep (docs/POWER.md): a udev rule, on a Raspberry Pi 5 only; a dry run changes nothing."""
+    env, log = stub_path
+    (tmp_path / "home").mkdir()
+    (tmp_path / "model").write_text(board + "\0")
+    env |= {"HOME": str(tmp_path / "home"), "LITTLEBOT_PI_MODEL_FILE": str(tmp_path / "model")}
+    res = subprocess.run([BASH, str(SCRIPTS / "install_pi.sh"), "--dry-run", "--skip-apt", "--no-chromium", "--no-models",
+                          "--no-live", "--no-audio-default"], capture_output=True, text=True, env=env, cwd=ROOT, timeout=120)
+    if "This installer is for Raspberry Pi OS / Debian" in res.stderr:
+        pytest.skip("not a Debian-family system")
+    assert res.returncode == 0, res.stdout + res.stderr
+    rule = [line for line in res.stdout.splitlines() if "[dry-run]" in line and "90-littlebot-usb-power.rules" in line]
+    assert len(rule) == (1 if "Pi 5" in board else 0), res.stdout
+    assert ("udevadm control --reload" in res.stdout) is ("Pi 5" in board)
+    assert not [c for c in _calls(log) if c.split()[0] in ("sudo", "apt-get", "apt")]
+
+
+def test_the_usb_rule_only_touches_the_switches_of_the_pis_own_hubs() -> None:
+    lines = [x for x in (SCRIPTS / "udev" / "littlebot-usb-power.rules").read_text().splitlines()
+             if x and not x.startswith("#")]
+    assert len(lines) == 1  # udev reads one rule per line
+    rule = lines[0]
+    assert 'KERNEL=="[0-9]*-0:1.0"' in rule and 'DRIVER=="hub"' in rule and rule.count("@USER@") == 1
+    assert "chown -f @USER@ %S%p/usb*-port*/disable || true" in rule and rule.count('"') % 2 == 0
+
+
 def test_templates_use_only_known_placeholders() -> None:
     import re
 

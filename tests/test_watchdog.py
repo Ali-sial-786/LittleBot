@@ -73,6 +73,18 @@ def test_a_sign_of_life_every_few_seconds_until_it_stops():
     assert sd.said[-1].startswith("STOPPING=1")
 
 
+def test_starting_again_in_the_same_process_is_no_end():
+    """Into deep sleep and out of it (littlebot/app/restart.py): systemd gives it time, and doesn't count it as a stop."""
+    sd = Systemd()
+    dog = watchdog.Watchdog(send=sd.send, now=lambda: sd.t)
+    dog.start()
+    dog.stop(again=True)
+    dog.stop()
+    assert sd.said[-1] == watchdog.BUSY and not [s for s in sd.said if "STOPPING" in s]
+    seconds = int(watchdog.BUSY.split("WATCHDOG_USEC=")[1].split()[0]) / 1e6
+    assert seconds > watchdog.SILENT_S and watchdog.BUSY.endswith("WATCHDOG=1")
+
+
 def test_a_stuck_face_counts_as_hanging_but_not_one_that_waits_for_the_screen(caplog):
     caplog.set_level(logging.INFO, logger="littlebot.core.watchdog")
     sd = Systemd()

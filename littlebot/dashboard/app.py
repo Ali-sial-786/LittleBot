@@ -15,6 +15,7 @@ Security layers applied here (details in docs/modules/dashboard.md):
   Origin / Referer host (403 on mismatch); ``/hooks/doorbell/{secret}`` is outside ``/api`` on purpose (a phone
   can't log in: the secret is its password; littlebot/dashboard/routes/doorbell_routes.py), the guard above still
   applies; so is ``/share/{token}`` (one photo or video for a phone, littlebot/dashboard/routes/capture_routes.py);
+* in LittleBot's deep sleep, 503 ``deep_sleep`` for everything that needs the rest of LittleBot;
 * security headers on every response (CSP, X-Frame-Options, nosniff ...);
 * exception mapping: PermissionError -> 403, KeyError -> 404, ValueError -> 422,
   with sanitised validation errors (request values are never echoed back).
@@ -96,6 +97,11 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 FUNNEL_HEADER_B = FUNNEL_HEADER.encode("latin-1")  # ASGI header names are lower-case bytes
 FUNNEL_MESSAGE = ("LittleBot's dashboard is never on the public internet. This request came through Tailscale "
                   "Funnel: switch Funnel off on the robot (tailscale funnel reset). Use the Tailscale app instead.\n")
+# All there is in LittleBot's deep sleep (littlebot/app/deep_sleep.py), besides the page itself. Everything else says so.
+AWAKE_ONLY = ("/api/", "/hooks/", "/player", "/share/")
+IN_DEEP_SLEEP = ("/api/health", "/api/session", "/api/login", "/api/logout", "/api/setup", "/api/auth/", "/api/status",
+                 "/api/alerts/", "/api/power", "/api/deep-sleep", "/api/system/power")
+DEEP_SLEEP_MESSAGE = "LittleBot is in deep sleep. Wake it up on the dashboard first."
 # Paths served by other modules' routers that set their own security headers (/share: a photo or video for a
 # phone, littlebot/dashboard/routes/capture_routes.py).
 EXTERNAL_PREFIXES = ("/player", "/share/")
@@ -187,6 +193,8 @@ def create_app(ctx: RobotContext, robot: Any = None, *, auth: AuthManager | None
                 if method not in SAFE_METHODS and not dash.auth.check_csrf(session, request.headers.get(CSRF_HEADER)):
                     return _apply_headers(path, _error(403, "Security check failed. Please reload the page.", "csrf"))
                 request.state.session = session
+        if path.startswith(AWAKE_ONLY) and not path.startswith(IN_DEEP_SLEEP) and dash.only_dashboard:
+            return _apply_headers(path, _error(503, DEEP_SLEEP_MESSAGE, "deep_sleep"))
         response = await call_next(request)
         return _apply_headers(path, response)
 

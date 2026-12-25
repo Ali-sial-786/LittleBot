@@ -67,6 +67,9 @@ log in with the dashboard's password as usual. Add it to the home screen.
 * **Photos and videos sent to a phone** ("send it to my phone") open at the Tailscale address first, so they open
   away from home too; the notification also has an **At home** button with the home Wi-Fi address, for a phone
   without Tailscale. The QR code on the screen uses the Tailscale address too.
+* **Deep sleep** works from anywhere: send LittleBot into it when everybody has left the house, and wake it up from the
+  phone before you look through its camera or talk to it ([POWER.md](POWER.md#88-deep-sleep)). The Raspberry Pi and
+  Tailscale stay on meanwhile. (Don't shut LittleBot down from away: then only the button on the Pi switches it on.)
 * **The doorbell's hook address** (Assistant page, Doorbell and cameras) lists the Tailscale address first, so a
   phone that passes Aosu alerts on keeps working when it leaves the house.
 

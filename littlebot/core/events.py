@@ -103,12 +103,17 @@ class Topics:
     MOTION_ESTOP = "motion.estop"  # {active: bool, source}
 
     # --- power (littlebot/power: the battery monitor; nothing is published while none is fitted) ---
-    # {fitted, connected, percent, voltage, cells, temperature_c, charging, charged, plugged_in,
-    #  time_left_minutes, time_to_full_minutes, health: [...]} at most every power.publish_seconds, and on changes
+    # {fitted, connected, percent, voltage, cells, temperature_c, charging, charged, plugged_in, power_in, weak_charger,
+    #  input_volts, input_watts, uses_watts, battery_watts, time_left_minutes, time_to_full_minutes, health: [...]}
+    #  at most every power.publish_seconds, and on changes
     POWER_BATTERY = "power.battery"
     POWER_LOW = "power.low"  # {percent} low (power.low_percent, 20 %) and not charging: once
-    POWER_CRITICAL = "power.critical"  # {percent, reason} empty (or a cell < 3.3 V) for 20 s: goodbye + shutdown
+    # {percent, reason[, deep_sleep: true]} empty (or a cell < 3.3 V) for 20 s: goodbye + shutdown (or deep sleep, so
+    # that a weak charger can fill it)
+    POWER_CRITICAL = "power.critical"
     POWER_CHARGING = "power.charging"  # {percent} the charger started charging
+    # {percent, input_watts, uses_watts} plugged in for 10 minutes, and the battery still goes down: once per plugging in
+    POWER_WEAK = "power.weak"
     POWER_CHARGED = "power.charged"  # {percent} the charger says it is full
     POWER_UNPLUGGED = "power.unplugged"  # {percent} the charger was unplugged (or stopped)
     POWER_HOT = "power.hot"  # {temperature_c, level: "warm"|"shutdown"} the pack is hot (50 °C) / too hot (60 °C)
@@ -116,7 +121,8 @@ class Topics:
     POWER_MONITOR = "power.monitor"  # {connected, kind} the battery monitor was found / lost
     POWER_SHOW = "power.show"  # {percent, charging, seconds} the face shows its battery sign for a moment
     POWER_NOTE = "power.note"  # {text, goodbye} a quiet note for a live voice chat (goodbye: then it ends)
-    POWER_SHUTDOWN = "power.shutdown"  # {reason, poweroff} battery empty / too hot: the clean shutdown starts
+    # {reason, poweroff[, deep_sleep: true]} battery empty / too hot: the clean shutdown (or the deep sleep) starts
+    POWER_SHUTDOWN = "power.shutdown"
 
     # --- dashboard ---
     DASHBOARD_SETUP = "dashboard.setup"  # {active, code, url} first-run setup code (shown on the robot's screen)

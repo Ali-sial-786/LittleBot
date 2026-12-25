@@ -4,8 +4,14 @@ The HAT sits under a Raspberry Pi 5 on pogo pins and answers on I2C bus 1 at 0x2
 manual, https://docs.waveshare.com/UPS-HAT-E-Tutorials-Register). Every value is little-endian:
 
 * ``0x02`` charging status: bit 7 charging, bit 5 USB-C power present, bits 2..0 the charger's state (5 = full);
+* ``0x10`` what comes in through the USB-C socket: volts (mV), amps (mA, signed: + in);
 * ``0x20`` the pack's voltage (mV), ``0x22`` its current (mA, signed: + charging), ``0x24`` the percentage,
-  ``0x28`` the minutes left; ``0x30``..``0x37`` each cell's voltage (mV; an empty slot reads about 0).
+  ``0x26`` the charge left (mAh); ``0x30``..``0x37`` each cell's voltage (mV; an empty slot reads about 0).
+
+The pack's current is what tells a charger that is too weak: a plain 5 V one can give less than LittleBot uses, and
+the pack goes down although something charges it (``BatteryGauge.weak``). Waveshare's own words: "normal charging
+will result in insufficient input power and lower and lower battery voltage"
+(https://www.waveshare.com/wiki/UPS_HAT_(E), FAQ).
 
 ``UpsHatMonitor`` polls those once a second on a daemon thread and hands each ``Reading`` to the same
 callbacks as ``SerialMonitor``: the gauge then smooths the HAT's percentage like any other, and the weakest
@@ -29,6 +35,7 @@ BUS = 1
 ADDRESS = 0x2D
 REG_ID, ID = 0x00, 0x0A
 REG_STATUS = 0x02
+REG_INPUT = 0x10  # volts, amps at the USB-C socket: 2 x 16 bits
 REG_BATTERY = 0x20  # voltage, current, percent, mAh left, minutes left, minutes to full: 6 x 16 bits
 REG_CELLS = 0x30  # 4 x 16 bits
 CHARGING, VBUS = 0x80, 0x20
@@ -45,16 +52,21 @@ def _s16(data: list[int], i: int) -> int:
     return v - 0x10000 if v & 0x8000 else v
 
 
-def decode(status: int, battery: list[int], cells: list[int]) -> Reading:
+def decode(status: int, battery: list[int], cells: list[int], usb_c: list[int] | None = None) -> Reading:
     """A ``Reading`` from the raw registers (pure, for tests)."""
     volts = _u16(battery, 0) / 1000.0
     percent = _u16(battery, 4)
     cell_volts = tuple(round(v, 3) for v in (_u16(cells, i) / 1000.0 for i in range(0, 8, 2)) if v >= MIN_CELL_V)
     full = (status & 0b111) == STATE_FULL
     charging = bool(status & CHARGING) and not full
+    power_in = bool(status & VBUS)
+    measured = power_in and usb_c is not None  # (nothing to measure without a charger)
     return Reading(voltage=round(volts, 3) if volts > 0 else None, cell1=None, temperature_c=None,
-                   charging=charging, charged=full or (bool(status & VBUS) and not charging and percent >= 99),
-                   uptime_s=None, cell_volts=cell_volts, percent=float(percent) if 0 <= percent <= 100 else None)
+                   charging=charging, charged=full or (power_in and not charging and percent >= 99),
+                   uptime_s=None, cell_volts=cell_volts, percent=float(percent) if 0 <= percent <= 100 else None,
+                   pack_amps=_s16(battery, 2) / 1000.0, left_ah=_u16(battery, 6) / 1000.0, power_in=power_in,
+                   input_volts=_u16(usb_c, 0) / 1000.0 if measured else None,
+                   input_amps=_s16(usb_c, 2) / 1000.0 if measured else None)
 
 
 class Bus:
@@ -63,14 +75,16 @@ class Bus:
     def __init__(self, bus: int = BUS, address: int = ADDRESS) -> None:
         self.bus, self.address = bus, address
 
-    def read(self) -> tuple[int, list[int], list[int]]:
+    def read(self) -> tuple[int, list[int], list[int], list[int]]:
+        """What ``decode`` takes."""
         from smbus2 import SMBus  # noqa: PLC0415 - only on the Pi ("pi" extra)
 
         with SMBus(self.bus) as b:
             status = b.read_byte_data(self.address, REG_STATUS)
+            usb_c = b.read_i2c_block_data(self.address, REG_INPUT, 4)
             battery = b.read_i2c_block_data(self.address, REG_BATTERY, 12)
             cells = b.read_i2c_block_data(self.address, REG_CELLS, 8)
-        return status, battery, cells
+        return status, battery, cells, usb_c
 
     def ident(self) -> int:
         from smbus2 import SMBus  # noqa: PLC0415
