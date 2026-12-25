@@ -7,8 +7,8 @@
   rain or storms are likely (``WET_CHANCE``) to start within ``WEATHER_AHEAD_H`` hours while it is dry now; at most
   once every ``WEATHER_GAP_S``, between ``WEATHER_HOURS``. Checked every ``WEATHER_EVERY_S`` from Open-Meteo.
 * **Birthdays**: an all-day "Zayn's birthday" in the calendar gets confetti and a "Happy birthday, Zayn!" for the first
-  person LittleBot sees that day (after ``BIRTHDAY_ANYWAY_H`` also without seeing anybody); once, never in the night,
-  asleep or in the middle of a conversation or a video.
+  person LittleBot sees that day (at ``BIRTHDAY_ANYWAY_H`` when its camera is off); once, never in the night, asleep or
+  in the middle of a conversation or a video.
 * **Reminders**: a reminder that rings (the reminders skill already says it) goes to the phones too.
 
 Where it goes: out loud (a chime, the sentence, a card; through the conversation when one is on) unless it is quiet
@@ -44,7 +44,7 @@ WEATHER_HOURS = (7, 20)  # local hours a weather heads-up may be given (from, to
 WEATHER_WAIT_S = 30 * 60.0
 WET_CHANCE = 60  # percent
 BIRTHDAY_HOURS = (7, 20)  # local hours a birthday is celebrated (from, to)
-BIRTHDAY_ANYWAY_H = 10  # nobody seen by then (no camera, privacy mode): it is said all the same
+BIRTHDAY_ANYWAY_H = 10  # without a camera (none, or privacy mode) nobody is ever seen: it is said at this hour then
 SOON_MARGIN_S = 90.0  # an event this much inside its heads-up time still gets one (the check runs every TICK_S)
 MAX_REMEMBERED = 200
 WET_WORDS = ("thunder", "freezing", "snow", "rain", "drizzle", "showers", "hail")
@@ -294,19 +294,22 @@ class HeadsUp(Skill):
             key = f"birthday:{day.isoformat()}:{(who or '').lower()}"  # (it may be in two calendars)
             if who is None or key in self._told:
                 continue
-            if not self._speaker_ok() or self._busy() or not (now.hour >= BIRTHDAY_ANYWAY_H or self._somebody_there()):
+            there = self._somebody_there()
+            if not self._speaker_ok() or self._busy() or there is False or there is None and now.hour < BIRTHDAY_ANYWAY_H:
                 return  # the next look, half a minute from now
             self._remember(key)
             self._celebrate()
             self.give(birthday_words(who, self._is_family(cal, who)), kind="birthday", phone=False, sound="yay")
             return  # another one's birthday today: the next look
 
-    def _somebody_there(self) -> bool:
+    def _somebody_there(self) -> bool | None:
+        """Does the camera see somebody? None when it can't tell (no camera, or it is off)."""
         vision = getattr(self.ctx, "vision", None)
         try:
-            return bool(vision is not None and (vision.status() or {}).get("person_present"))
+            seen = (vision.status() or {}) if vision is not None else {}
         except Exception:  # noqa: BLE001
-            return False
+            return None
+        return bool(seen.get("person_present")) if seen.get("camera") == "ok" else None
 
     def _is_family(self, cal: Any, who: str) -> bool:
         """The little one or somebody on Who's who: they may be the one who hears it."""

@@ -152,7 +152,7 @@ LittleBot picks up a new sign-in within 5 minutes, or at once with `systemctl --
 | Heads-up | When | Example |
 |---|---|---|
 | Calendar | 30 minutes before an event with a time (not all-day ones, and not one you just added by voice) | "Heads up: Dentist at 3 pm, in 30 minutes, at Main St Clinic." |
-| Birthdays | an all-day "Zayn's birthday" (also "Birthday: Zayn", "Grandma's 70th birthday"; not "Leo's birthday party"): the first time LittleBot sees somebody after 7 am, or at 10 am when it saw nobody; once, not in the middle of a conversation or a video | confetti on its face and "It's Zayn's birthday today! Happy birthday, Zayn!" (for somebody who isn't on Who's who only the first half) |
+| Birthdays | an all-day "Zayn's birthday" (also "Birthday: Zayn", "Grandma's 70th birthday"; not "Leo's birthday party"): the first time LittleBot sees somebody after 7 am (at 10 am when its camera is off); once, not in the middle of a conversation or a video | confetti on its face and "It's Zayn's birthday today! Happy birthday, Zayn!" (for somebody who isn't on Who's who only the first half) |
 | Weather | rain, snow, freezing rain or storms likely (60% or more) to start within 3 hours while it's dry now; between 7 am and 8 pm; at most once every 6 hours | "Heads up: rain is likely around 3 pm. Take an umbrella if you go out." |
 | Reminders | a reminder that rings is also sent to your phone | (the robot already says it) |
 

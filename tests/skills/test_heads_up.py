@@ -133,7 +133,7 @@ async def test_a_birthday_gets_confetti_for_the_first_person_it_sees(env, caplog
     """An all-day "Zayn's birthday" went by without a word: only events with a time are said."""
     ctx, cal, heads, clock, ntfy, said = env
     ctx.settings.set("profile", {**ctx.settings.get("profile"), "nickname": "Zayn"}, source="test")
-    seen = {"person_present": False}
+    seen = {"camera": "ok", "person_present": False}
     ctx.vision = SimpleNamespace(status=lambda: seen)
     clock.set(MONDAY_10.replace(day=3, hour=6, minute=30))  # Tuesday, the 3rd: quiet hours
     await cal.refresh()
@@ -143,7 +143,10 @@ async def test_a_birthday_gets_confetti_for_the_first_person_it_sees(env, caplog
     await cal.refresh()
     seen["person_present"] = False
     await heads.tick()
-    assert said == []  # nobody there yet
+    clock.set(MONDAY_10.replace(day=3, hour=11))
+    await cal.refresh()
+    await heads.tick()
+    assert said == []  # nobody there yet: it isn't said to an empty room
     seen["person_present"] = True
     with caplog.at_level(logging.INFO):
         await heads.tick()
