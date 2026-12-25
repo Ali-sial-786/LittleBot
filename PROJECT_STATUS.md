@@ -4,7 +4,7 @@ _Last updated: 2026-12-25._
 
 **Summary:** LittleBot runs on its Raspberry Pi 5 (4 GB) with the real screen, camera, microphone and speaker, talks with
 the family (through the assistant, `docs/ASSISTANT.md`, or GPT-Live), and shows cards, videos and games. **All of its more
-than 7,700 automated tests pass**, those that click through the dashboard and the video page in a browser among them. The table
+than 8,300 automated tests pass**, those that click through the dashboard and the video page in a browser among them. The table
 "[What was changed last](#what-was-changed-last-2026-12-24)" says what is new and what still has to be tried on the
 robot. Everything below it is the state of the first software build (2026-10-20), kept because its evidence is still
 valid; where it says that something awaits the hardware, the newer pages under `docs/` are right.

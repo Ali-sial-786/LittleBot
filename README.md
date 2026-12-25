@@ -10,7 +10,7 @@ LittleBot"), and a phone-friendly parent dashboard. Built for a Raspberry Pi 5 (
 > (see `docs/MOTION_SAFETY.md` and `HARDWARE_ARRIVAL_CHECKLIST.md`).
 
 **Honest status:** LittleBot runs on a Raspberry Pi 5 with a real screen, camera, microphone and speaker, and in a
-desktop simulation, with more than 7,700 automated tests. What was changed last, above all how it hears you while it talks
+desktop simulation, with more than 8,300 automated tests. What was changed last, above all how it hears you while it talks
 (`docs/EARS.md`), has been measured in simulated rooms and on recordings, not yet on the robot. See
 **`PROJECT_STATUS.md`**.
 

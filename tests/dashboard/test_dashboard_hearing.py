@@ -81,8 +81,11 @@ async def test_only_the_parent(client, tests):
 async def test_it_runs_once_at_a_time_and_gives_the_devices_back(authed, dctx, tests):
     assert (await authed.get(URL)).json()["why_not"] is None
     assert (await authed.post(URL)).json()["running"]
-    await asyncio.sleep(0.05)
-    d = (await authed.get(URL)).json()
+    for _ in range(500):
+        d = (await authed.get(URL)).json()
+        if d["step"] != "start":
+            break
+        await asyncio.sleep(0.01)
     assert d["running"] and d["step"] == "quiet" and d["text"] == "Please be quiet for a moment."
     assert dctx.audio.suspended == "hearing test" and dctx.arbiter.holder(Resource.MICROPHONE).owner == "hearing test"
     again = await authed.post(URL)

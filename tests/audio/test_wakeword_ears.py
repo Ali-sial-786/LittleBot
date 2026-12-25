@@ -103,7 +103,7 @@ async def test_its_name_is_heard_while_it_sings_and_ends_the_song(erig, caplog):
     r = await erig()
     r.ctx.activities = Activity()
     await _listening(r)
-    assert "wake word: heard also while LittleBot plays something" in caplog.text
+    await until(lambda: "wake word: heard also while LittleBot plays something" in caplog.text, what="the ears are on")
     await _singing(r)
     r.mic.talk_s = 0.8
     fed = r.rec.fed
