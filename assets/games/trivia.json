@@ -128,7 +128,7 @@
     {"cat": "tv", "lvl": "easy", "q": "What is the name of the town where The Simpsons live?", "a": "Springfield", "wrong": ["Shelbyville", "Riverdale", "Quahog"], "fact": "There are Springfields in many U.S. states, which is part of the joke."},
     {"cat": "tv", "lvl": "easy", "q": "Which cartoon character lives in a pineapple under the sea?", "a": "SpongeBob SquarePants", "wrong": ["Patrick Star", "Squidward", "Nemo"], "fact": "SpongeBob works as a fry cook at the Krusty Krab."},
     {"cat": "tv", "lvl": "medium", "q": "In Doctor Who, what does the TARDIS look like from the outside?", "a": "A police box", "wrong": ["A phone booth", "A red bus", "A post box"], "fact": "TARDIS stands for Time And Relative Dimension In Space."},
-    {"cat": "tv", "lvl": "medium", "q": "Which TV chef is famous for Hell's Kitchen?", "a": "Gordon Ramsay", "wrong": ["Jamie Oliver", "Nigella Lawson", "Bobby Flay"], "fact": "Gordon Ramsay once hoped to become a professional footballer."},
+    {"cat": "tv", "lvl": "medium", "q": "Which TV chef is famous for Kitchen Nightmares?", "a": "Gordon Ramsay", "wrong": ["Jamie Oliver", "Nigella Lawson", "Bobby Flay"], "fact": "Gordon Ramsay once hoped to become a professional footballer."},
     {"cat": "tv", "lvl": "medium", "q": "What colour is Cookie Monster on Sesame Street?", "a": "Blue", "wrong": ["Green", "Red", "Purple"], "fact": "Sesame Street first aired in 1969."},
     {"cat": "tv", "lvl": "medium", "q": "Which show's characters work at the paper company Dunder Mifflin?", "a": "The Office", "wrong": ["Parks and Recreation", "Superstore", "Brooklyn Nine-Nine"], "fact": "The American show was based on a British series by Ricky Gervais and Stephen Merchant."},
     {"cat": "tv", "lvl": "hard", "q": "In the sitcom Seinfeld, what is Kramer's first name?", "a": "Cosmo", "wrong": ["Kenny", "Newman", "Jerry"], "fact": "Kramer's first name stayed a mystery until the show's sixth season."},
@@ -228,7 +228,7 @@
 
     {"cat": "holidays", "lvl": "easy", "q": "What do people traditionally carve for Halloween?", "a": "Pumpkins", "wrong": ["Watermelons", "Apples", "Potatoes"], "fact": "The first jack-o'-lanterns were carved from turnips."},
     {"cat": "holidays", "lvl": "easy", "q": "In which month is Valentine's Day?", "a": "February", "wrong": ["January", "March", "May"], "fact": "Valentine's Day is on February 14th."},
-    {"cat": "holidays", "lvl": "medium", "q": "What is the name of Santa's reindeer with a red nose?", "a": "Rudolph", "wrong": ["Dasher", "Comet", "Blitzen"], "fact": "Rudolph first appeared in a 1939 booklet from a department store."},
+    {"cat": "holidays", "lvl": "medium", "q": "What is the name of Santa's reindeer with a red nose?", "a": "Rudolph", "wrong": ["Dasher", "Comet", "Blitzen"], "fact": "His shiny nose lights the way for Santa's sleigh."},
     {"cat": "holidays", "lvl": "medium", "q": "Which festival of lights is celebrated by Hindus, Sikhs and Jains?", "a": "Diwali", "wrong": ["Hanukkah", "Holi", "Vesak"], "fact": "People light small oil lamps called diyas."},
     {"cat": "holidays", "lvl": "medium", "q": "In which country did the Christmas tree tradition begin?", "a": "Germany", "wrong": ["England", "Sweden", "Canada"], "fact": "Prince Albert, Queen Victoria's German husband, made it popular in Britain."},
     {"cat": "holidays", "lvl": "medium", "q": "Which holiday falls on March 17th?", "a": "St. Patrick's Day", "wrong": ["Bastille Day", "Canada Day", "Guy Fawkes Night"], "fact": "Saint Patrick is the patron saint of Ireland."},

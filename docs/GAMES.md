@@ -110,8 +110,8 @@ games), `POST /api/games/stop`.
 
 A game takes `Resource.SCREEN` plus `FACE` and `AUDIO_OUT` at `Priority.ACTIVITY` (two leases:
 screen, and face + speaker), and moves the robot to `PLAYING_ACTIVITY` so it doesn't doze off
-mid-game. It ends on STOP ALL, `arbiter.preempt_all`, preemption by a video (MEDIA), an activity,
-or the parent, when the robot goes to SLEEPING / ERROR / PLAYING_MEDIA, on Esc, or when its time
+mid-game. It ends on STOP ALL, `arbiter.preempt_all`, preemption by a video (MEDIA), an activity
+(also one asked for in a chat, when the voice holds the face and the speaker), or the parent, when the robot goes to SLEEPING / ERROR / PLAYING_MEDIA, on Esc, or when its time
 is up. The face is restored afterwards (eyes open, gaze released, neutral - or happy + sparkle
 after a finished game; a preempting owner keeps control of the face).
 
@@ -188,16 +188,20 @@ Played by talking, with a card on the screen (`littlebot/games/voice`):
 "yes" to "Want another round?") starts another, with the same players and settings. "What's my high score in
 trivia?" reads the scores. The toddler touch games above are separate and unchanged.
 
+A game nobody finishes ends by itself: five minutes after its last move, on STOP ALL, and when the chat is ended with
+"stop" or "goodbye" (`VoiceGames.end_quietly()`, safe from any thread). It says nothing, the score is kept, the card
+leaves the screen, and a late "again" or "yes" starts nothing.
+
 | Game | id | How it plays |
 |---|---|---|
 | Trivia | `trivia` | Alone: `voice_games.trivia_questions` (10) questions, A to D. With players: everyone takes turns for `voice_games.party_rounds` (3) rounds. Instant right/wrong with the answer and a one-line fun fact. 10 points a right answer, +5 from the third in a row, half after a fifty-fifty hint. A missed question can be **stolen** by the next player for 5 points. 22 topics (below) or any topic when the text model writes the questions; easy / medium / hard, for the game or per player. |
-| Categories | `categories` | "A fruit beginning with P!" Name something that fits: 10 points for one on LittleBot's list, 5 for a word it doesn't know that starts with the letter ("I'll allow it!"). Two tries; a wrong letter, a word from another category ("potato is a vegetable, not a fruit") or one already said is caught. Easy, medium or hard letters. |
+| Categories | `categories` | "A fruit beginning with P!" Name something that fits: 10 points for one on LittleBot's list, 5 for a word it doesn't know that starts with the letter ("I'll allow it!"). Two tries; a wrong letter, a word from another category ("potato is a vegetable, not a fruit") or one already said is caught. Easy, medium or hard letters. LittleBot takes "wine" for a drink, but never names or hints an alcoholic one itself. |
 | Two Truths and a Lie | `two_truths` | Three statements, two true: say "one", "B" or "the second one" (or tap). 10 points for spotting the lie; a hint crosses out one truth (half points). |
 | Higher or Lower | `higher_lower` | A chain from one deck (planets' sizes, years, heights, speeds...): "Earth is 12,700 km across. Saturn: bigger or smaller?" Say higher / lower (or the deck's words: "older", "taller") or tap. 10 points a right call. |
-| Closest Wins | `closest_wins` | "How many keys are on a piano?" With players everyone guesses in turn, then the reveal: the closest gets 10, spot on 20, ties share. Alone: 20 for spot on, 10 within 5%, 5 within 20%. Numbers are read forgivingly ("1.5 million", "nineteen sixty nine", "5k"). |
+| Closest Wins | `closest_wins` | "How many keys are on a piano?" With players everyone guesses in turn, then the reveal: the closest gets 10, spot on 20, ties share. Alone: 20 for spot on, 10 within 5%, 5 within 20%; a year is judged in years (10 within 5 years, 5 within 20). Numbers are read forgivingly ("1.5 million", "four and a half billion", "nineteen sixty nine", "5k"). |
 | Hangman | `hangman` | Five words a round, six lives each; the card shows the blanks, the letters tried and the hearts. "E", "is there an S", "T as in Tom", or the whole word. |
-| Twenty Questions | `twenty_questions` | LittleBot thinks of an animal, food, thing, vehicle or something in nature; you ask yes/no questions (the AI answers them honestly, it knows the secret), guesses are judged on the robot. Fewer questions, higher score. |
-| Riddles | `riddles` | Five riddles; any short answer is a guess; a hint comes by itself after two misses, the answer after three. |
+| Twenty Questions | `twenty_questions` | LittleBot thinks of an animal, food, thing, vehicle or something in nature; you ask yes/no questions (the AI answers them honestly, it knows the secret), guesses are judged on the robot: a slip ("pengin") is forgiven, but another thing never wins because it sounds alike ("parrot" for a carrot). Fewer questions, higher score. |
+| Riddles | `riddles` | Five riddles; any short answer is a guess; a hint comes by itself after two misses, the answer after three. Something asked of LittleBot ("play baby shark", "good morning") is no guess: the AI does it, and the riddle waits. |
 | Would You Rather | `would_you_rather` | Five pairs; LittleBot reacts with its own pick and the household tally ("most people here pick flying, 3 to 1"). Tap a side or say it. No score. |
 
 ## Party play: players, rounds, topics
@@ -252,7 +256,8 @@ game in its context. GPT-Live plays through the tools instead (`start_voice_game
 `game_skip`, `stop_voice_game`, `game_scores`), whose results carry the exact words to say. `start_voice_game`
 also takes `players`, `rounds`, `topics`, `player_settings` (a name with topics and a difficulty) and `setup`
 (the lobby first). Answers are matched forgivingly (`answers.py`): "bee", "option b", "the second one", "two",
-"jupitor", "da vinci", "nineteen sixty nine".
+"jupitor", "da vinci", "nineteen sixty nine". Who changes their mind in one breath means the last one ("B, no wait, C"),
+and "is it B or C?" is thinking aloud, not an answer.
 
 **Questions.** With `voice_games.use_model_questions` on, Claude set up and the cloud allowed, Trivia asks the text
 model for questions in one structured call per topic and level (6 s at most; a built-in topic starts with a bank

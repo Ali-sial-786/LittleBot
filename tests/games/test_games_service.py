@@ -105,6 +105,18 @@ async def test_stop_all_event_stops_the_game(svc, ctx):
     assert ctx.state.state == RobotState.IDLE
 
 
+async def test_an_activity_started_in_a_chat_ends_the_game(svc, ctx):
+    """In a chat the voice holds the face and the speaker, so the activity's leases didn't touch the game: bubbles went
+    on popping in front of the animal sounds, and the activity's pictures were never seen."""
+    talk = ctx.arbiter.acquire("assistant", [Resource.FACE, Resource.AUDIO_OUT], Priority.CONVERSATION)
+    await svc.start("bubbles")
+    assert svc.active and svc.status()["shared"]
+    ctx.bus.publish(Topics.ACTIVITY_STARTED, {"id": "animal_sounds", "name": "Animal Sounds"})
+    assert not svc.active and holders(ctx)["screen"] is None
+    assert svc.status()["last"]["reason"] == "an activity started"
+    talk.release()
+
+
 async def test_preempt_all_stops_the_game(svc, ctx):
     await svc.start("memory")
     ctx.arbiter.preempt_all(by="parent")

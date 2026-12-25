@@ -21,6 +21,10 @@ The card (quiz / word_game / game_board / party, littlebot/screens/cards) is put
 itself (it reads the game's live view); a tap on an option answers, and the reply is spoken with
 :meth:`Skill.announce` (kind "game"). Showing ``reply.card`` again is harmless: the card already up is kept.
 
+A game nobody finishes doesn't stay on: :data:`IDLE_SECONDS` after the last move it took it ends by itself, STOP
+ALL ends it, and the conversation ends it with :meth:`VoiceGames.end_quietly` when it is told "stop" or "goodbye". It
+used to run on for days, and took "play baby shark" for a wrong answer to a riddle nobody remembered.
+
 Scores, recently asked questions and the would-you-rather tally live in SQLite (littlebot/games/voice/scores.py).
 Trivia asks the text model for a fresh round (one structured call) when ``voice_games.use_model_questions`` is on,
 Claude is set up and the cloud is allowed; otherwise it uses the offline bank.
@@ -33,10 +37,12 @@ import importlib
 import logging
 import random
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from littlebot.core.events import Topics
 from littlebot.games.voice import answers
 from littlebot.games.voice.base import Reply, VoiceGame
 from littlebot.games.voice.party import Setup, parse_setup, split_names
@@ -125,6 +131,7 @@ _LOBBY_CUE = re.compile(r"\b(?:with|for)\s+(?:my\s+|the\s+|some\s+|a\s+|our\s+)?
 AGAIN_SECONDS = 120.0  # "play again" works this long after a game
 OFFER_SECONDS = 45.0  # "yes" to "Want another round?" works this long
 ENDED_NOTE_SECONDS = 90.0  # the brain hears how the last game ended for this long
+IDLE_SECONDS = 300.0  # no move for this long: they went on to something else, and the game ends by itself
 
 
 def game_id(name: Any) -> str | None:
@@ -307,11 +314,17 @@ class VoiceGames(Skill):
         self._last: VoiceGame | None = None
         self._last_end = -1e9
         self._offer_until = -1e9
+        self._moved = -1e9  # when the running game last took a move
+        self._idle_timer: asyncio.TimerHandle | None = None
+        self._ending = threading.Lock()  # end_quietly may come from any thread
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock: asyncio.Lock | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
         # A group game with nobody named starts by asking "How many players?" ("one" plays alone; more: their names).
         self.ask_players = bool(getattr(self._cfg(), "voice_games_ask_players", True))
+        bus = getattr(ctx, "bus", None)
+        if bus is not None:
+            bus.subscribe(Topics.STOP_ALL, lambda _e: self.end_quietly())
 
     # ------------------------------------------------------------ setup
     def _cfg(self) -> Any:
@@ -371,15 +384,79 @@ class VoiceGames(Skill):
         if g is not None and not g.over:
             g.finish("stopped")
         self._game = None
+        self._idle_off()
         for t in list(self._tasks):
             t.cancel()
+
+    # ------------------------------------------------------------ a game nobody finishes
+    def end_quietly(self) -> None:
+        """End the voice game without a word: LittleBot was told "stop" or "goodbye", STOP ALL was pressed, or
+        nobody has made a move for :data:`IDLE_SECONDS`. Its score is kept, its card leaves the screen, and a late
+        "again" or "yes" starts nothing. Safe from any thread, and when no game runs."""
+        with self._ending:
+            g, self._game = self._game, None
+            shown = g or self._last  # (a finished game's scoreboard goes too)
+            self._last_end = self._offer_until = -1e9
+            if g is not None:
+                self._last = g
+                g.hushed = True
+        if shown is None:
+            return
+        loop = self._loop
+        if loop is not None and loop.is_running() and not _on_loop(loop):
+            try:
+                loop.call_soon_threadsafe(self._put_away, shown)  # a game is only touched on the robot's loop
+                return
+            except RuntimeError:  # it closed this moment
+                pass
+        self._put_away(shown)
+
+    def _put_away(self, g: VoiceGame) -> None:
+        """The end of a game nobody finished: its result kept, its card off the screen (no words)."""
+        if self._game is None:
+            self._idle_off()
+        g.on_tap = None
+        if not g.over:
+            g.finish("stopped")
+            log.info("voice game %s ended without a word (stopped, or nobody was playing it any more)", g.id)
+        screens = getattr(self.ctx, "screens", None)
+        cur = getattr(screens, "current", None)
+        if cur is not None and getattr(cur, "session", None) == g.session:
+            try:
+                screens.close("the game ended")
+            except Exception:  # noqa: BLE001 - it leaves the screen by itself, a little later
+                log.debug("voice game %s: its card could not be closed", g.id, exc_info=True)
+
+    def _idle(self) -> bool:
+        return self.now() - self._moved > IDLE_SECONDS
+
+    def _took_a_move(self) -> None:
+        """The running game took a move (or just started): it has :data:`IDLE_SECONDS` from now."""
+        self._moved = self.now()
+        if self._idle_timer is None and self._loop is not None and _on_loop(self._loop):
+            self._idle_timer = self._loop.call_later(IDLE_SECONDS + 1.0, self._end_if_idle)
+
+    def _end_if_idle(self) -> None:
+        self._idle_timer = None
+        if self._game is None or self._loop is None:
+            return
+        if self._idle():
+            self.end_quietly()
+            return
+        left = min(IDLE_SECONDS, max(0.0, IDLE_SECONDS - (self.now() - self._moved)))
+        self._idle_timer = self._loop.call_later(left + 1.0, self._end_if_idle)
+
+    def _idle_off(self) -> None:
+        timer, self._idle_timer = self._idle_timer, None
+        if timer is not None:
+            timer.cancel()
 
     # ------------------------------------------------------------ the games
     @property
     def active(self) -> VoiceGame | None:
-        """The running game, or None."""
+        """The running game, or None (also when nobody has made a move for :data:`IDLE_SECONDS`)."""
         g = self._game
-        return g if g is not None and not g.over else None
+        return g if g is not None and not g.over and not self._idle() else None
 
     def game_for(self, session: Any) -> VoiceGame | None:
         for g in (self._game, self._last):
@@ -441,6 +518,7 @@ class VoiceGames(Skill):
                 log.exception("voice games: could not make %s", gid)
                 return Reply("Hmm, that game isn't working right now.")
             g.on_tap = lambda i, s=g.session: self._tap_soon(s, i)
+            self._took_a_move()
             self._game = g
             self._offer_until = -1e9
             try:
@@ -455,13 +533,15 @@ class VoiceGames(Skill):
                 return Reply("Hmm, that game isn't working right now.")
             log.info("voice game %s started (%s)", gid, g.status().get("topic") or "-")
         await self._after(g, reply)
-        return reply
+        return Reply("", done=True) if g.hushed else reply  # told to stop while it was still finding its questions
 
     async def handle_utterance(self, text: str) -> Reply | None:
         """The person's words, before the brain: a Reply to speak now, or None (not a game move)."""
         if not self.available():
             return None
         self._remember_loop()
+        if self._game is not None and self._idle():  # an old game: these words are not meant for it
+            self.end_quietly()
         g = self.active
         want = start_request(text)
         if g is not None:
@@ -472,10 +552,15 @@ class VoiceGames(Skill):
                 g.starting = True  # type: ignore[attr-defined]
                 reply = Reply(" ".join(said))
             else:
+                version = g.version
                 reply = g.handle(str(text or "")[:300])
+                if g.version != version:  # (twenty questions counts a question that the brain answers)
+                    self._took_a_move()
             if reply is not None:
                 reply = await self._play_if_starting(g, reply)
                 await self._after(g, reply)
+                if g.hushed:  # told to stop while it was still finding its questions
+                    return Reply("", done=True)
             return reply
         if want is not None:
             return await self._start(want)
@@ -517,6 +602,9 @@ class VoiceGames(Skill):
         return Reply(say, done=first.done, card=first.card, sound=first.sound or reply.sound)
 
     async def _after(self, g: VoiceGame, reply: Reply) -> None:
+        if g.hushed:  # ended without a word meanwhile: nothing more is shown or offered for it
+            return
+        self._took_a_move()
         if g.over:
             self._ended(g)
             if "another round" in reply.say.lower() or "play again" in reply.say.lower() or \
@@ -543,6 +631,8 @@ class VoiceGames(Skill):
         if g.over and cur is None:
             return  # the game ended with its card already gone: don't bring it back just to say goodbye
         await self.show(spec)
+        if g.hushed:  # ended without a word while its card was on the way
+            self._put_away(g)
 
     # ------------------------------------------------------------ taps (display thread -> the loop)
     def _tap_soon(self, session: str, index: int) -> None:
@@ -690,6 +780,7 @@ class VoiceGames(Skill):
                 return err("say what the user answered")
             if g.id == "twenty_questions" and answers.normalize(text) and _is_20q_move(g, text):
                 result = g.answer_tool(text)  # type: ignore[attr-defined]
+                self._took_a_move()
                 if g.over:
                     self._ended(g)
                 await self._ensure_card(g)
@@ -728,6 +819,8 @@ class VoiceGames(Skill):
 
     def _said(self, reply: Reply) -> str:
         self._sound(reply.sound)
+        if not reply.say:  # told to stop while the game was still finding its questions
+            return ok("they stopped the game: say nothing about it")
         return ok(f"say exactly: {reply.say}")
 
     # ------------------------------------------------------------ for the brain
@@ -761,6 +854,14 @@ class VoiceGames(Skill):
         g = self.active
         return {"name": self.name, "available": self.available(), "active": g.status() if g is not None else None,
                 "games": [{"id": k, "name": NAMES.get(k, k)} for k in GAMES]}
+
+
+def _on_loop(loop: asyncio.AbstractEventLoop) -> bool:
+    """This thread is the one that runs ``loop``."""
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False
 
 
 def _text_arg(value: Any, limit: int) -> str:
@@ -825,5 +926,5 @@ def _nudge(gid: str) -> str:
     }.get(gid, "steer them back to the game")
 
 
-__all__ = ["GAMES", "GAME_ALIASES", "PARTY_GAMES", "StartRequest", "VoiceGames", "game_id", "parse_start",
-           "start_request"]
+__all__ = ["GAMES", "GAME_ALIASES", "IDLE_SECONDS", "PARTY_GAMES", "StartRequest", "VoiceGames", "game_id",
+           "parse_start", "start_request"]

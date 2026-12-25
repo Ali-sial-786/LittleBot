@@ -50,7 +50,12 @@ _NOT_NAME = frozenset(
     "five six seven eight nine ten more less some any what who how why where when which do does did can could "
     "would will should want wants gets get give has have had on off in out of at by about category categories "
     "topic topics level levels mode difficulty easy medium hard harder easier normal tough difficult "
-    "not dont isnt cant wont remove add without minus join joining joined against versus vs lets let can maybe".split())
+    "not dont isnt cant wont remove add without minus join joining joined against versus vs lets let can maybe "
+    "none nobody somebody someone anybody anyone nothing something hungry thirsty tired sleepy bored sad happy scared "
+    "sick cold hot busy done finished sorry fine good bad great nice cool funny silly mad angry excited wow huh wait "
+    "potty pee poop bathroom today tonight tomorrow later".split())
+# What people say while they think: never a player ("Umm is in!").
+_NOISE = re.compile(r"\b(?:u+h*m+|u+h+|h+m+|e+r+m*|[ao]+h+|m+h*m+)\b[\s,.!?]*", re.IGNORECASE)
 _SELF_WORDS = frozenset(("me", "myself", "i", "im", "yours truly"))
 
 # ---------------------------------------------------------------- the setup's sentences (normalized text)
@@ -165,6 +170,8 @@ def name_words(piece: str, reserved: Callable[[str], bool] | None = None) -> lis
         return []
     if " ".join(words) in _SELF_WORDS:
         return [SELF_NAME]
+    if words[-1] == "will" and (len(words) == 1 or (len(words) == 2 and words[0] in RELATIONS)):
+        return [tidy_name(" ".join(words))]  # "Will and Mommy", "Uncle Will": on its own it can only be the name
     out: list[str] = []
     i = 0
     while i < len(words):
@@ -194,7 +201,7 @@ def _name_like(w: str, reserved: Callable[[str], bool] | None) -> bool:
 def split_names(text: str, reserved: Callable[[str], bool] | None = None) -> list[str] | None:
     """The players a phrase lists ("Ali, Sara and Dad", "me and my dad", "Uncle Bob & Jo"), or None when it
     isn't only names. At most :data:`MAX_PLAYERS`, each once."""
-    raw = str(text or "")[:200]
+    raw = _NOISE.sub(" ", str(text or "")[:200])
     raw = re.sub(r"\b(?:my|our|the)\s+", " ", raw, flags=re.IGNORECASE)
     pieces = re.split(r"\s*(?:,|&|\+|/|\band\b|\bplus\b|\bwith\b|\bversus\b|\bvs\b|\bagainst\b)\s*", raw,
                       flags=re.IGNORECASE)

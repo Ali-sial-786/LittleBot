@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from littlebot.games.voice import answers, data
 from littlebot.games.voice.riddles import Riddles
 from littlebot.games.voice.would_you_rather import WouldYouRather
@@ -59,6 +61,19 @@ async def test_chat_is_not_a_guess_and_hints_and_give_up(ctx):
     assert '"' in g.describe() and "never give the answer away" in g.describe()
     json.dumps(g.card_spec())
     assert g.card_spec()["title"] == "Riddle 2 of 3"
+
+
+@pytest.mark.parametrize("about, said", [
+    ("What has a head and a tail", "a nickel"), ("What has a head and a tail", "a dime"),
+    ("What has legs but", "a couch"), ("What has lots of teeth", "a saw"), ("What month", "twelve"),
+    ("What month", "all twelve of them"),
+])
+async def test_natural_answers_are_right_too(ctx, about, said):
+    g = Riddles(store=store(ctx), rng=rng(), riddles=3)
+    await g.start()
+    _riddle(g, about)
+    g.handle(said)
+    assert g.score == 1
 
 
 # ---------------------------------------------------------------- would you rather

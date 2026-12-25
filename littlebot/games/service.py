@@ -216,6 +216,7 @@ class GamesService(Service):
         bus = ctx.bus
         self._subs: list[Subscription] = [
             bus.subscribe(Topics.STOP_ALL, self._on_stop_all),
+            bus.subscribe(Topics.ACTIVITY_STARTED, self._on_activity),
             bus.subscribe(Topics.STATE_CHANGED, self._on_state),
             bus.subscribe(Topics.VISION_FACES, self._on_faces),
             bus.subscribe(Topics.VISION_PERSON_LEFT, self._on_person_left),
@@ -634,6 +635,15 @@ class GamesService(Service):
 
     def _on_stop_all(self, _event: Event) -> None:
         self.stop("stop all")
+
+    def _on_activity(self, _event: Event) -> None:
+        """An activity takes the game's place, also when it was asked for in a chat: the voice holds the face and the
+        speaker then, so the activity's leases never touched the game, and the bubbles went on popping in front of the
+        animal sounds. The face is the activity's by now: it is left alone."""
+        with self._lock:
+            s = self._session
+        if s is not None:
+            self._end(s, "an activity started", preempted=True)
 
     def _on_state(self, event: Event) -> None:
         new = event.get("new")

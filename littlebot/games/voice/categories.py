@@ -8,6 +8,8 @@ The answer is judged on the robot (assets/games/categories.json, 16 categories w
   "potato's a vegetable!"; anything else that starts with the letter is allowed for :data:`HOUSE_POINTS`
   (house rules: the table can argue about it, the robot keeps the game moving).
 
+A family robot never says or hints a drink for grown-ups (:data:`GROWN_UP`), but it takes "wine" from whoever says it.
+
 A wrong letter or a wrong category is "try again" once; the second miss (or "skip") ends the turn with what
 LittleBot would have said. "Hint" gives the first letters of one it knows, for half the points.
 
@@ -42,6 +44,10 @@ LEVELS = ("easy", "medium", "hard")
 _NOT_ANSWER = re.compile(r"^(?:what|why|how|who|where|when|can you|could you|do you|is it|are you|wait|hold on|"
                          r"let me think|hmm+|um+|uh+|oh|ok|okay|yes|yeah|no|nope|thats|this is|i dont|i cant|"
                          r"good one|nice|cool|wow|haha|lol)\b")
+# On LittleBot's list, so a grown-up's answer counts, but never what LittleBot itself says or hints: small children
+# play along.
+GROWN_UP = frozenset("beer champagne cider cocktail gin mojito rum sangria tequila vodka whisky wine".split()) | {
+    "pina colada"}
 HOUSE = ("Not on my list, but I'll allow it!", "Hmm, not one I know, but I'll allow it!",
          "Ooh, creative! I'll allow it.")
 
@@ -59,10 +65,10 @@ def load() -> list[dict[str, Any]]:
 
 def letters_for(cat: dict[str, Any], level: str, used: set[str]) -> list[str]:
     """The letters a category can be played on at a level: easy has six or more answers LittleBot knows, medium
-    three or more, hard two to five."""
+    three or more, hard two to five. Drinks for grown-ups don't count: a letter must have answers a child knows."""
     counts: dict[str, int] = {}
     for w in cat["words"]:
-        if w in used or not w[:1].isalpha():
+        if w in used or w in GROWN_UP or not w[:1].isalpha():
             continue
         counts[w[0]] = counts.get(w[0], 0) + 1
     want = {"easy": (6, 999), "medium": (3, 999), "hard": (2, 5)}.get(level, (3, 999))
@@ -171,7 +177,8 @@ class Categories(PartyGame):
 
     def _examples(self) -> list[str]:
         assert self.cat is not None
-        known = [w for w in self.cat["words"] if w.startswith(self.letter) and w not in self.used]
+        known = [w for w in self.cat["words"] if w.startswith(self.letter) and w not in self.used
+                 and w not in GROWN_UP]
         self.rng.shuffle(known)
         return known[:2]
 
@@ -186,6 +193,8 @@ class Categories(PartyGame):
             return None
         said = re.sub(r"^(?:some|a|an|the)\s+", "", said)
         known = _find(said, cat["words"])
+        if known is None and answers.is_request(text):
+            return None  # ("play baby shark" is no toy beginning with P)
         word = known or said
         if word in self.used or (known is None and any(answers.close(said, u) for u in self.used)):
             return Reply(f"{_cap(word)}'s been said already! Another one?")
@@ -334,7 +343,8 @@ def _find(said: str, words: list[str]) -> str | None:
     if said in words:
         return said
     for w in words:
-        if answers.close(said, w) and said[:1] == w[:1]:
+        # ("bear" is not taken for beer, only "beers" is: LittleBot doesn't bring up the drinks for grown-ups)
+        if answers.close(said, w) and said[:1] == w[:1] and (w not in GROWN_UP or said.startswith(w[:-1])):
             return w
     return None
 
@@ -343,4 +353,4 @@ def _cap(s: str) -> str:
     return s[:1].upper() + s[1:]
 
 
-__all__ = ["Categories", "HOUSE_POINTS", "POINTS", "letters_for", "load"]
+__all__ = ["Categories", "GROWN_UP", "HOUSE_POINTS", "POINTS", "letters_for", "load"]

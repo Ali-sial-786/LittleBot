@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from littlebot.games.voice.twenty_questions import TwentyQuestions, pick_category, things
 from voice_game_helpers import rng, store
 
@@ -116,3 +118,37 @@ async def test_stopping_says_the_secret_and_records_nothing(ctx):
     r = g.handle("stop the game")
     assert r.done and r.say == "Okay! I was thinking of a penguin."
     assert s.best("twenty_questions") is None
+
+
+@pytest.mark.parametrize("secret, guess", [
+    ("a carrot", "a parrot"), ("a lamp", "a sheep"), ("a book", "a shoe"), ("a boat", "a shoe"),
+    ("a monkey", "a donkey"), ("a moose", "a mouse"), ("a boat", "a goat"), ("a ball", "a bell"),
+    ("a mountain", "a fountain"), ("a clock", "a lock"), ("a boat", "a chip"), ("a flower", "a nose"),
+    ("an airplane", "a planet"), ("a potato", "tomatoes"),
+])
+async def test_another_thing_never_wins_however_alike_it_sounds(ctx, secret, guess):
+    """ "Is it a parrot?" "Yes! It's a carrot!": a slip of the tongue was forgiven, and so was another thing."""
+    g = await _game(ctx, secret)
+    r = g.handle(f"is it {guess}?")
+    assert not g.won and not g.over and (r is None or r.say.startswith("No, it's not"))
+    assert g.questions == 1
+
+
+async def test_nothing_on_the_list_wins_for_something_else(ctx):
+    g = await _game(ctx)
+    bare = {t["name"]: {n.split(" ", 1)[-1] if n.split()[0] in ("a", "an", "the") else n
+                        for n in (t["name"], *t["aliases"])} for t in things()}
+    for secret in things():
+        g.secret = secret
+        others = {n for name, own in bare.items() if name != secret["name"] for n in own} - bare[secret["name"]]
+        wins = sorted(n for n in others if g.is_secret(n))
+        assert wins == [], secret["name"]
+
+
+@pytest.mark.parametrize("secret, said", [
+    ("a horse", "a hors"), ("a penguin", "a pengin"), ("a penguin", "penguins"), ("an elephant", "an elefant"),
+    ("a giraffe", "a girafe"), ("ice cream", "icecream"), ("a monkey", "monkeys"), ("a carrot", "a carot"),
+])
+async def test_a_slip_still_wins(ctx, secret, said):
+    g = await _game(ctx, secret)
+    assert g.handle(f"is it {said}?").say.startswith("Yes!") and g.won

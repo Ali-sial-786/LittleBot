@@ -12,8 +12,8 @@ import pygame
 import pytest
 
 from littlebot.games.voice import answers
-from littlebot.games.voice.categories import Categories
-from littlebot.games.voice.closest import ClosestWins
+from littlebot.games.voice.categories import GROWN_UP, Categories, _find, letters_for
+from littlebot.games.voice.closest import ClosestWins, load as closest_questions
 from littlebot.games.voice.higher_lower import HigherLower, direction
 from littlebot.games.voice.party import SELF_NAME, Player, final_words, parse_setup, split_names, standings
 from littlebot.games.voice.scores import score_words
@@ -334,6 +334,32 @@ async def test_categories_other_category_and_house_rules(ctx):
     assert "allow it" in r.say and g2.score == 5
 
 
+async def test_littlebot_never_names_a_drink_for_grown_ups(ctx):
+    """Passing on "a drink beginning with W" got "I'd have said whisky and wine", to whoever was playing."""
+    g = await _cats(ctx, turns=30)
+    drinks = next(c for c in g.cats if c["id"] == "drink")
+    assert GROWN_UP <= {w for c in g.cats for w in c["words"]}  # each is on the list: a grown-up's answer counts
+    for level in ("easy", "medium", "hard"):
+        for letter in letters_for(drinks, level, set()):
+            assert any(w[0] == letter and w not in GROWN_UP for w in drinks["words"]), letter
+    for letter in sorted({w[0] for w in drinks["words"]}):
+        g.cat, g.letter, g.used = drinks, letter, set()
+        for _ in range(12):
+            assert not GROWN_UP & set(g._examples())
+    g.cat, g.letter, g.tries, g.hinted, g.used = drinks, "w", 0, False, {"water"}
+    assert "Anything that starts with the letter" in g.hint().say  # nothing it would say: no "W-I, 4 letters"
+    before = g.score
+    assert "10 points" in g.handle("wine").say and g.score == before + 10
+    for said, taken in (("whiskey", "whisky"), ("beers", "beer"), ("bear", None), ("gym", None)):
+        assert _find(said, drinks["words"]) == taken
+
+
+async def test_a_request_is_no_answer_in_categories(ctx):
+    g = await _cats(ctx, turns=4)
+    g.letter = "p"
+    assert g.handle("play baby shark") is None and g.score == 0 and g.tries == 0
+
+
 async def test_categories_hint_halves_and_players_take_turns(ctx):
     g = await _cats(ctx, players=["Ali", "Sara"], rounds=1, difficulty="easy")
     assert g.level == "easy" and g.current_player().name == "Ali"
@@ -362,7 +388,7 @@ async def test_two_truths_judging(ctx):
 # ---------------------------------------------------------------- higher or lower
 @pytest.mark.parametrize("text, want", [
     ("higher", 1), ("lower", -1), ("it's bigger", 1), ("smaller I think", -1), ("more", 1),
-    ("not higher", None), ("higher or lower", None), ("what", None),
+    ("not higher", None), ("higher or lower", None), ("what", None), ("No, higher!", 1), ("No. Lower", -1),
 ])
 def test_higher_or_lower_words(text, want):
     assert direction(text) == want
@@ -388,6 +414,8 @@ async def test_higher_or_lower_scores(ctx):
 @pytest.mark.parametrize("text, n", [
     ("1.5 million", 1_500_000), ("nineteen sixty nine", 1969), ("5k", 5000), ("about 300", 300),
     ("two hundred and six", 206), ("I think 42", 42), ("hello there", None),
+    ("four and a half billion", 4_500_000_000), ("half a million", 500_000), ("a million and a half", 1_500_000),
+    ("two and a quarter", 2.25), ("three and three quarters", 3.75),
 ])
 def test_spoken_numbers(text, n):
     assert answers.spoken_number(text) == n
@@ -409,6 +437,48 @@ async def test_closest_wins_with_players(ctx):
     g.handle(str(b + 1))
     r = g.handle(str(b * 5 + 100))
     assert r.done and "share" in r.say.lower() or "Closest" in r.say or "tie" in r.say.lower()
+
+
+async def _closest(ctx, about, **kw):
+    g = ClosestWins(store=store(ctx), rng=rng(), **kw)
+    await g.start()
+    g.current = next(q for q in closest_questions() if about in q["q"])
+    return g
+
+
+@pytest.mark.parametrize("said, points", [
+    ("4.5 billion", 20), ("four and a half billion", 20), ("four and a half", 20), ("4.5", 20), ("five", 5),
+    ("four billion years", 5), ("half a billion", 0), ("five hundred million", 0), ("a hundred", 0),
+])
+async def test_how_many_billion_years_can_be_said_either_way(ctx, said, points):
+    """ "How many billion years old is the Earth?" "4.5 billion." "Way off! It's about 4.5 billion years." """
+    g = await _closest(ctx, "How many billion years")
+    assert g.handle(said) is not None and g.score == points
+
+
+async def test_the_billions_are_shared_by_every_player(ctx):
+    g = await _closest(ctx, "How many billion years", players=["Ali", "Sara"], rounds=2)
+    assert g.handle("four billion").say.startswith("Ali says 4 billion.")
+    r = g.handle("9")
+    assert g.players[0].score == 10 and "Closest: Ali, with 4 billion" in r.say
+
+
+@pytest.mark.parametrize("about, said, points", [
+    ("Titanic sink", "1912", 20), ("Titanic sink", "1910", 10), ("Titanic sink", "1930", 5),
+    ("Titanic sink", "2000", 0), ("land on the Moon", "1800", 0), ("land on the Moon", "nineteen seventy", 10),
+    ("Harry Potter", "1800", 0),
+])
+async def test_a_year_is_judged_in_years(ctx, about, said, points):
+    """The year 1800 is within 10% of 1969: "Not bad!" for the Moon landing."""
+    g = await _closest(ctx, about)
+    g.handle(said)
+    assert g.score == points
+
+
+async def test_a_year_is_said_as_a_year(ctx):
+    g = await _closest(ctx, "Titanic sink", players=["Ali", "Sara"], rounds=2)
+    assert "it was after 18" in g.hint().say
+    assert g.handle("1905").say.startswith("Ali says 1905.")
 
 
 async def test_closest_wins_alone(ctx):
@@ -557,6 +627,27 @@ async def test_a_count_alone_after_i_said_and_a_number_that_isnt_one(ctx):
     await sk.handle_utterance("let's play trivia")
     assert (await sk.handle_utterance("one more thing")).say.startswith("Sorry, I didn't catch that")
     assert (await sk.handle_utterance("I said three")).say == "3 players. What are your names?"
+
+
+@pytest.mark.parametrize("words", ["umm", "Hmm...", "uh", "er", "mommy I'm hungry", "nobody", "Daddy I'm tired"])
+async def test_thinking_aloud_and_being_hungry_are_not_players(ctx, words):
+    """ "How many players?" "Umm." "Umm is in!" """
+    sk = VoiceGames(ctx, rng=rng(), model=False)
+    await sk.handle_utterance("let's play categories")
+    r = await sk.handle_utterance(words)
+    assert sk.active.players == [] and (r is None or " in!" not in r.say)
+
+
+@pytest.mark.parametrize("words, names", [
+    ("umm, Zoe and Daddy", ["Zoe", "Daddy"]), ("uh Zoe, um, and Daddy", ["Zoe", "Daddy"]),
+    ("Will and Mommy", ["Will", "Mommy"]), ("Mommy, Will and Zoe", ["Mommy", "Will", "Zoe"]),
+    ("Uncle Will and me", ["Uncle Will", "You"]), ("Will and Mommy are playing", ["Will", "Mommy"]),
+])
+async def test_names_with_an_umm_and_somebody_called_will(ctx, words, names):
+    sk = VoiceGames(ctx, rng=rng(), model=False)
+    await sk.handle_utterance("let's play categories")
+    r = await sk.handle_utterance(words)
+    assert [p.name for p in sk.active.players] == names, r
 
 
 async def test_names_without_a_count_wait_for_start(ctx):

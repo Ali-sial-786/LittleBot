@@ -175,6 +175,8 @@ class Hangman(VoiceGame):
         w = answers.compact(s)
         if not w.isalpha() or len(s.split()) > 2 or s in _NOT_GUESSES or w in _NOT_GUESSES:
             return ""
+        if answers.is_request(text) and not self._is_word(w):
+            return ""  # ("play music" is no nine-letter word)
         if len(w) == len(self.word) or self._is_word(w):  # a bare word of the right length is a guess
             return w
         return ""

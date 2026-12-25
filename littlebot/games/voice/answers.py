@@ -11,6 +11,7 @@ pure and quick:
   2 up to 10, else 3);
 * :func:`match_choice` - which of a few options was picked (letters, ordinals, numbers, the option's words);
 * :func:`matches` - whether an answer is one of the accepted ones (riddles, guesses);
+* :func:`is_request` - whether it is something asked of LittleBot, or said to it, instead of an answer;
 * :func:`spoken_letter` - the letter in "is there an S", "the letter tee", "T as in Tom" (hangman);
 * :func:`spoken_number` - the number in a guess ("about two hundred", "1.5 million", "nineteen sixty nine").
 
@@ -302,12 +303,40 @@ def _option_score(said: str, option: str) -> float:
     return 0.0
 
 
+_CORRECTED = re.compile(r"\b(?:no wait|wait no|no no|no i mean|i mean|no actually|actually|no sorry|sorry|or rather|"
+                        r"no make that|make that|no its|wait|no)\b")
+_SEE_YOU = re.compile(r"^(?:c|see|sea) (?:you|ya|u)\b")
+
+
 def match_choice(text: Any, options: Sequence[Any]) -> int | None:
     """The index of the option ``text`` picks, or None (not an answer, or two options at once).
 
     Understands letters ("B", "bee", "option b", "is it b", "b as in boy"), ordinals ("the second one",
     "the last one"), numbers ("two", "number 2": the position, unless an option *is* that number), and the
-    option's own words, forgiving small slips ("jupitor") and partial names ("da vinci")."""
+    option's own words, forgiving small slips ("jupitor") and partial names ("da vinci"). Who changes their mind in
+    one breath means the last one ("B, no wait, C"), and "is it B or C?" is thinking aloud."""
+    norm = normalize(text)
+    if _SEE_YOU.match(norm):
+        return None  # "see you later", as speech-to-text spells it to a quiz
+    said = core(text)
+    for i, o in enumerate(options[:len(LETTERS)]):  # an option may hold an "or" or a "no" ("trick or treat")
+        if said and said == core(o):
+            return i
+    parts = [p.strip() for p in _CORRECTED.split(norm)]
+    if len(parts) > 1 and parts[0] and parts[-1] and _choice(parts[0], options) is not None:
+        last = _choice(parts[-1], options)
+        if last is not None:
+            return last
+    parts = [p.strip() for p in re.split(r"\bor\b", norm)]
+    if len(parts) > 1:
+        picks = {_choice(p, options) for p in parts if p}
+        if None not in picks and len(picks) > 1:
+            return None
+    return _choice(text, options)
+
+
+def _choice(text: Any, options: Sequence[Any]) -> int | None:
+    """:func:`match_choice` for one answer said once."""
     opts = [core(o) for o in options][:len(LETTERS)]
     n = len(opts)
     if n == 0:
@@ -362,6 +391,25 @@ def match_choice(text: Any, options: Sequence[Any]) -> int | None:
     return best
 
 
+# ---------------------------------------------------------------- not an answer at all
+_REQUEST = re.compile(
+    r"^(?:(?:please|ok|okay|hey|hi|now|and|so|well|um+|uh+|littlebot|little bot|can we|could we|can i|may i|lets|"
+    r"let us|i want to|i wanna|i would like to|id like to)\s+)*(?:"
+    r"(?:play|sing|tell|read|show|turn|switch|put|set (?:a|an|the|my|up)|open|close|shut|call|send|remind|wake|pause|"
+    r"draw|count|say|spell|look|listen|come|go|give|bring|buy|get|make|find|search|watch|translate|dance|help)\s+\S+|"
+    r"sing|dance|pause|louder|quieter|be quiet|never ?mind|volume (?:up|down)|stop (?:it|that|talking)|"
+    r"good (?:morning|night|afternoon|evening)|hello|hi|bye|goodbye|see you|thanks|thank you|(?:i )?(?:love|miss) you|"
+    r"i (?:want|need|have to|dont|cant|hate)\s+\S+|is it (?:going to|gonna|time (?:to|for)|raining|snowing)|"
+    r"im (?:hungry|thirsty|tired|sleepy|bored|sad|happy|scared|cold|hot|sick|busy|sorry|fine|not)\b)\b")
+
+
+def is_request(text: Any) -> bool:
+    """``text`` asks LittleBot for something, or says something to it ("play baby shark", "turn on the lights", "good
+    morning", "I love you"): no answer to a riddle. The games in which any few words are a guess leave it to the
+    brain."""
+    return bool(_REQUEST.match(normalize(text)))
+
+
 # ---------------------------------------------------------------- free answers
 def matches(text: Any, accepted: Sequence[Any]) -> bool:
     """``text`` gives one of the ``accepted`` answers: the same words give or take a slip, or the answer's words
@@ -414,7 +462,8 @@ _HANG_CUE = (r"(?:(?:um+|uh+|hmm+|ok|okay|so|well|and|then|now|next|yeah|alright
              r"does it have any|has it got|have you got|any|got any|what about|how about|try|lets try|ill try|"
              r"guess|i guess|ill guess|i say|ill say|ill take|i want|give me|i pick|ill pick|i choose|maybe|"
              r"next letter|my letter is|my next letter is|my guess is|i think|i think theres|is it)\s+)?"
-             r"(?:(?:an|a|any|the|letter|the letter|a letter)\s+)*")
+             r"(?:(?:an|a|any|the|letter|the letter|a letter|capital|big|small|upper case|uppercase|lower case|"
+             r"lowercase)\s+)*")
 _HANG_RE = re.compile(rf"^{_HANG_CUE}(?P<l>{_LETTER_TOKEN})(?:\s+(?:as in|for|like)\s+(?P<w>[a-z]+))?"
                       r"(?:\s+(?:please|maybe|then|now|in it|in there|in the word|letter|in the puzzle|next))*$")
 _LETTER_PLURAL = re.compile(r"\b([a-z])[’'`]s\b")
@@ -450,12 +499,17 @@ _POINT_WORDS = re.compile(r"\b(?P<a>\d+|" + "|".join(_DIGIT_WORDS) + r")\s+point
 _SCALED = re.compile(r"(?P<n>\d+(?:\.\d+)?)(?:\s+(?P<s>1000|1000000|1000000000|thousand|million|billion|k))?\b")
 _SCALE_VALUE = {"1000": 1e3, "thousand": 1e3, "k": 1e3, "1000000": 1e6, "million": 1e6, "1000000000": 1e9,
                 "billion": 1e9}
+_PARTS = {"a half": ".5", "half": ".5", "a quarter": ".25", "1 quarter": ".25", "3 quarters": ".75"}
+_AND_PART = re.compile(r"\b(?P<n>\d+)\s+and\s+(?P<p>" + "|".join(_PARTS) + r")\b")
+_BIG_AND_A_HALF = re.compile(r"\b(?:1\s+)?(?P<s>1000|1000000|1000000000)\s+(?:and\s+)?a\s+half\b")
+_HALF_OF = re.compile(r"\bhalf\s+(?:of\s+)?(?P<s>1000|1000000|1000000000)\b")
 MAX_NUMBER_WORDS = 9  # a guess, not a story
 
 
 def spoken_number(text: Any) -> float | None:
     """The first number in a guess ("about 200", "two hundred and fifty", "1.5 million", "one point five
-    million", "nineteen sixty nine"), or None. A sentence longer than :data:`MAX_NUMBER_WORDS` words is chat."""
+    million", "four and a half billion", "nineteen sixty nine"), or None. A sentence longer than
+    :data:`MAX_NUMBER_WORDS` words is chat."""
     s = normalize(text)
     if not s:
         return None
@@ -471,6 +525,9 @@ def spoken_number(text: Any) -> float | None:
 
     s = _POINT_WORDS.sub(point, s)
     s = words_to_digits(s)
+    s = _BIG_AND_A_HALF.sub(r"1.5 \g<s>", s)  # "a million and a half"
+    s = _AND_PART.sub(lambda m: m.group("n") + _PARTS[m.group("p")], s)  # "four and a half billion"
+    s = _HALF_OF.sub(r"0.5 \g<s>", s)  # "half a million"
     m = _SCALED.search(s)
     if not m:
         return None
@@ -485,5 +542,5 @@ def spoken_number(text: Any) -> float | None:
 
 
 __all__ = ["allowed_edits", "close", "compact", "content_tokens", "core", "edit_distance", "is_letter_name",
-           "match_choice", "matches", "normalize", "spoken_letter", "spoken_number", "strip_article", "strip_filler",
-           "words_to_digits"]
+           "is_request", "match_choice", "matches", "normalize", "spoken_letter", "spoken_number", "strip_article",
+           "strip_filler", "words_to_digits"]

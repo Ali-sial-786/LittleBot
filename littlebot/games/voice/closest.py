@@ -4,8 +4,10 @@ closest wins the round.
 With named players, each question goes round the table: every player says a number in turn ("Sara, your guess?"),
 then the host reveals the answer and who was closest (:data:`POINTS`; spot on: :data:`BULLSEYE`; ties share).
 Who guesses first moves round each question. One person plays :data:`SOLO_TURNS` questions and scores by how
-close they get (within 5%: :data:`POINTS`, within 20%: half). Numbers are read on the robot
-(``answers.spoken_number``: "about two hundred", "1.5 million", "nineteen sixty nine").
+close they get (within 5%: :data:`POINTS`, within 20%: half). A year is judged in years, not percent (the year 1800 is
+within 10% of 1969, and nowhere near the Moon landing). Numbers are read on the robot (``answers.spoken_number``:
+"about two hundred", "1.5 million", "nineteen sixty nine"); for "how many billion years ..." both "four" and "four
+billion" are four.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ BULLSEYE = 20
 SOLO_TURNS = 5
 CLOSE = 0.05  # within 5%: full points (one person)
 NEAR = 0.20  # within 20%: half
+CLOSE_YEARS, NEAR_YEARS = 5, 20  # the same for "in what year ..."
+UNITS = {"billion": 1e9, "million": 1e6, "thousand": 1e3}  # "how many billion years old is the Earth?"
 GUESS_CALLS = ("{name}, your guess?", "{name}?", "And {name}?", "What do you say, {name}?")
 
 
@@ -37,8 +41,10 @@ def load() -> list[dict[str, Any]]:
         a = q.get("a")
         if not q.get("q") or not isinstance(a, (int, float)) or isinstance(a, bool):
             continue
+        asked = str(q["q"]).lower()
         out.append({"q": str(q["q"]), "a": float(a), "say": str(q.get("say") or a), "fact": str(q.get("fact") or ""),
-                    "key": data.key_of(q["q"])})
+                    "key": data.key_of(q["q"]), "year": "what year" in asked,
+                    "unit": next((u for u in UNITS if f"how many {u} " in asked), "")})
     return out
 
 
@@ -144,6 +150,9 @@ class ClosestWins(PartyGame):
     def _guess(self, n: float) -> Reply:
         c = self.current
         assert c is not None
+        unit = c.get("unit") or ""
+        if unit and n >= UNITS[unit] / 10:  # asked in billions: "4.5 billion" is 4.5
+            n /= UNITS[unit]
         if not self.multi:
             return self._solo(n)
         p = self.current_player()
@@ -152,21 +161,31 @@ class ClosestWins(PartyGame):
         nxt = self.current_player()
         if nxt is not None:
             who = "You say" if is_self(p) else f"{p.name} says"
-            return Reply(f"{who} {number_words(n)}. {self._call(nxt)}", sound="pop")
+            return Reply(f"{who} {self._said(n)}. {self._call(nxt)}", sound="pop")
         return self._reveal()
+
+    def _said(self, n: float) -> str:
+        """A guess said back: "1,500", "4.5 billion", and a year as a year ("1912", not "1,912")."""
+        c = self.current or {}
+        if c.get("year") and abs(n - round(n)) < 1e-9:
+            return str(int(round(n)))
+        return f"{number_words(n)} {c.get('unit') or ''}".strip()
 
     def _solo(self, n: float) -> Reply:
         c = self.current
         assert c is not None
         a = c["a"]
         off = abs(n - a) / max(abs(a), 1e-9)
+        close, near = off <= CLOSE, off <= NEAR
+        if c.get("year"):
+            close, near = abs(n - a) <= CLOSE_YEARS, abs(n - a) <= NEAR_YEARS
         if abs(n - a) < 1e-9:
             self.right(BULLSEYE)
             head, sound, good = f"Bullseye! It's {c['say']}!", "success", True
-        elif off <= CLOSE:
+        elif close:
             self.right(POINTS)
             head, sound, good = f"So close! It's {c['say']}.", "success", True
-        elif off <= NEAR:
+        elif near:
             self.right(POINTS // 2)
             head, sound, good = f"Not bad! It's {c['say']}.", "pop", True
         else:
@@ -199,7 +218,7 @@ class ClosestWins(PartyGame):
         elif len(winners) == 1:
             w = winners[0]
             g = self.guesses[w.name]
-            head = (f"The answer is {c['say']}! Closest: {names}, with {number_words(g)}. {pts} points"
+            head = (f"The answer is {c['say']}! Closest: {names}, with {self._said(g)}. {pts} points"
                     f"{'' if is_self(w) else ' to ' + w.name}!")
         else:
             head = f"The answer is {c['say']}! {names} tie for closest: {pts} points each!"
@@ -223,6 +242,9 @@ class ClosestWins(PartyGame):
         if c is None or self.phase != "play":
             return self._out(Reply("No question right now."), remember=False)
         a = c["a"]
+        if c.get("year"):
+            after = int(a - self.rng.uniform(20, 80)) // 10 * 10
+            return self._out(Reply(f"Here's a clue: it was after {after}."), remember=False)
         low = a * self.rng.uniform(0.3, 0.6)
         return self._out(Reply(f"Here's a clue: it's more than {number_words(_round_nice(low))}."), remember=False)
 
@@ -275,7 +297,7 @@ class ClosestWins(PartyGame):
         c = self.current
         p = self.current_player()
         who = f" Waiting for {p.name}'s guess." if p is not None and not is_self(p) else ""
-        said = "; ".join(f"{n} said {number_words(g)}" for n, g in self.guesses.items())
+        said = "; ".join(f"{n} said {self._said(g)}" for n, g in self.guesses.items())
         scores = f" Scores: {standings(self.players, 8)}." if self.multi else f" Score: {self.score}."
         return (f"Voice game on: Closest Wins, question {self.number} of {self.total}: {c['q'] if c else ''}"
                 f"{who}{' Guesses so far: ' + said + '.' if said else ''}{scores} Numbers they say are judged "
@@ -302,7 +324,7 @@ class ClosestWins(PartyGame):
             for row in view:
                 g = self.guesses.get(row["name"])
                 if g is not None:
-                    row["note"] = number_words(g)
+                    row["note"] = self._said(g)
             spec["players"] = view
         return spec
 

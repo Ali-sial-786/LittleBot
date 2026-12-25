@@ -135,6 +135,7 @@ class VoiceGame:
         self.view: dict[str, Any] = {}
         self.last_say = ""  # for "repeat"
         self.recorded = False
+        self.hushed = False  # ended without a word (VoiceGames.end_quietly): nothing more is said or shown for it
         # Set by the skill: called from the display thread when a card option is tapped (it must only schedule).
         self.on_tap: Callable[[int], Any] | None = None
         _LIVE[self.session] = self

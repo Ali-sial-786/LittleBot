@@ -3,7 +3,8 @@
 Any short answer is a guess ("a towel?", "is it a candle"), judged against the riddle's accepted answers
 (littlebot/games/voice/answers.py ``matches``: forgiving about slips, articles and filler). A wrong guess gets
 "try again"; the second brings the hint by itself; the third reveals the answer and moves on. "hint", "I give up",
-"skip" work any time. One point per riddle solved, the hint costs nothing (it's for fun).
+"skip" work any time. Something asked of LittleBot meanwhile ("play baby shark", "good morning") is no guess: the
+brain does it, and the riddle waits. One point per riddle solved, the hint costs nothing (it's for fun).
 """
 
 from __future__ import annotations
@@ -96,6 +97,9 @@ class Riddles(VoiceGame):
         r = self.current
         if r is None:
             return None
+        said = answers.core(text)
+        if answers.is_request(text) and not any(answers.close(said, answers.core(a)) for a in r["accept"]):
+            return None  # ("turn on the light" is no answer, not even to the riddle about light)
         if answers.matches(text, r["accept"]):
             self.right()
             self.result = {"id": self.number, "answer": r["say"], "right": True}

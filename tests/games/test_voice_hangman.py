@@ -123,3 +123,13 @@ async def test_the_word_as_speech_to_text_spelled_it_still_wins(ctx):
     assert sounds_like("eleyphant") == sounds_like("ELEPHANT") == "elfnt"
     _set_word(g, "CANYON")
     assert g.handle("is it canoe").say.startswith("Nope")  # a short sound-key is not enough
+
+
+async def test_a_capital_letter_and_a_request_cost_no_life(ctx):
+    """ "Capital E" was taken for the word "Capitale", and "play music" for a nine-letter one: a life each."""
+    g = Hangman(store=store(ctx), rng=rng())
+    await g.start()
+    g.word, g.guessed, g.wrong_letters = "ELEPHANTS", [], []
+    assert g.handle("capital E").say.startswith("Yes, two E's!") and g.lives == g.max_lives
+    assert g.handle("play music") is None and g.lives == g.max_lives
+    assert g.handle("elephants").say.startswith("Yes! It's Elephants!")

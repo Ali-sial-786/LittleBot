@@ -117,3 +117,30 @@ def test_a_question_about_an_option_is_not_a_pick():
     assert A.match_choice("which one is jupiter", PLANETS) is None
     assert not A.matches("what is a towel made of", ["towel"])
     assert A.matches("is it a towel", ["towel"])
+
+
+@pytest.mark.parametrize("said, want", [
+    ("B, no wait, C", 2), ("B. No, C", 2), ("I think B, actually D", 3), ("Mars, I mean Saturn", None),
+    ("is it B or C?", None), ("B or C", None), ("A or maybe B", None), ("C you later", None), ("see you later", None),
+    ("C because it's bigger", 2), ("not B", None), ("it's not B", None),
+])
+def test_a_change_of_mind_and_thinking_aloud(said, want):
+    """ "B, no wait, C" was marked as B, and so was "is it B or C?"."""
+    options = ["Pluto", "Jupiter", "Neptune", "Earth"]
+    if want is None and "Saturn" in said:
+        assert A.match_choice(said, ["Mars", "Saturn", "Venus", "Earth"]) == 1  # the words count like the letters
+        return
+    assert A.match_choice(said, options) == want
+
+
+def test_options_with_an_or_or_a_no_in_them():
+    assert A.match_choice("trick or treat", ["Boo", "Trick or treat", "Candy please", "Hello"]) == 1
+    assert A.match_choice("No Time to Die", ["Skyfall", "No Time to Die", "Spectre", "Casino Royale"]) == 1
+    assert A.match_choice("never stub your toe again", ["never stub your toe again", "never sneeze again"]) == 0
+
+
+@pytest.mark.parametrize("said, want", [("capital E", "e"), ("a capital E", "e"), ("is there a big S", "s"),
+                                        ("upper case B", "b"), ("capital", None)])
+def test_a_capital_letter_is_a_letter(said, want):
+    """ "Capital E" cost a life: "Nope, it's not Capitale." """
+    assert A.spoken_letter(said) == want

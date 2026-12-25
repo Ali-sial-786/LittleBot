@@ -34,6 +34,7 @@ UP = ("higher", "more", "bigger", "larger", "greater", "above", "over", "up", "t
 DOWN = ("lower", "less", "fewer", "smaller", "below", "under", "down", "shorter", "slower", "lighter", "closer",
         "colder", "low", "small", "short", "slow", "minus")
 _NOT = re.compile(r"\b(?:not|isnt|wasnt|no)\b")
+_NO_FIRST = re.compile(r"^\s*(?:no|nope)\s*[,.!]+\s*(?=\S)", re.IGNORECASE)  # "No, higher!" says higher
 
 
 def load() -> list[dict[str, Any]]:
@@ -55,7 +56,7 @@ def load() -> list[dict[str, Any]]:
 
 def direction(text: Any, deck: dict[str, Any] | None = None) -> int | None:
     """+1 for "higher" (and the deck's own words: "taller", "later"), -1 for "lower", None for neither or both."""
-    s = answers.strip_filler(answers.normalize(text))
+    s = answers.strip_filler(answers.normalize(_NO_FIRST.sub("", text) if isinstance(text, str) else text))
     if not s or len(s.split()) > MAX_WORDS or _NOT.search(s):
         return None
     words = set(s.split())

@@ -45,6 +45,17 @@ _CATEGORY_WORDS = frozenset(
     "building clothing weapon game sport color colour".split())
 
 
+# Everyday things that aren't on LittleBot's list but are a letter or two away from a name that is ("chip" and "ship",
+# "nose" and "rose"): guesses of their own, not slips. (Not "house": speech-to-text often makes it of "horse".)
+_LOOK_ALIKES = frozenset(
+    "goose mouse donkey goat coat boot bolt bell bull bill wall hall cook hook lock block cloak rock sack lamb "
+    "limb ramp camp clamp stamp hair chain rain drain brain grain horn acorn coin cork cord handle peach bench "
+    "fountain money pocket locket racket socket willow stair scar shop show soap sheet beagle pear tricycle "
+    "unicycle trunk track dock deck chip plant planet plate lane nose hose robe rope root road toad pond spark "
+    "crib lobster monster cricket coaster dumpling leaf roast tomato hoodie puffin patch match hatch latch batch "
+    "grass class belly jelly night flight softball speaker sweater loon".split())
+
+
 def pick_category(topic: Any) -> str:
     t = answers.strip_article(answers.normalize(topic))
     return TOPIC_ALIASES.get(t, "")
@@ -154,9 +165,17 @@ class TwentyQuestions(VoiceGame):
         return max(0, self.limit - self.questions)
 
     def is_secret(self, text: str) -> bool:
-        """``text`` names the secret itself (not just mentions it: "bigger than a cat" is not "a cat")."""
+        """``text`` names the secret itself (not just mentions it: "bigger than a cat" is not "a cat").
+
+        A slip is forgiven ("pengin"), but another thing is another thing, however alike it sounds: "a sheep" never
+        wins for a lamp, "a parrot" for a carrot or "a donkey" for a monkey."""
         said = answers.core(text)
-        return bool(said) and any(_same_thing(said, _bare(n)) for n in self.names if n)
+        if not said:
+            return False
+        one = _singular(said)
+        if (one in self.known or one in _LOOK_ALIKES) and one not in {_singular(_bare(n)) for n in self.names if n}:
+            return False
+        return any(_same_thing(said, _bare(n)) for n in self.names if n)
 
     # ------------------------------------------------------------ counting questions
     def count_question(self, text: str = "") -> int:
