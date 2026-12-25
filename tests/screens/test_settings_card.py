@@ -894,8 +894,7 @@ async def test_an_app_row_opens_it_and_closes_it_while_it_is_on(ctx, row, attr, 
 
 @pytest.mark.parametrize(("row", "attr", "code", "words"), [
     ("nanit", "nanit", "disabled", S.SWITCHED_OFF), ("nanit", "nanit", "not_set_up", S.NOT_SET_UP),
-    ("nanit", "nanit", "no_player", S.NOT_SET_UP), ("nanit", "nanit", "asleep", "LittleBot is asleep"),
-    ("doorcam", "doorcam", "asleep", "LittleBot is asleep"),
+    ("nanit", "nanit", "no_player", S.NOT_SET_UP),
     ("doorcam", "doorcam", "disabled", S.SWITCHED_OFF), ("doorcam", "doorcam", "not_installed", S.NOT_SET_UP),
     ("whatsapp", "calls", "disabled", S.SWITCHED_OFF), ("whatsapp", "calls", "microphone_off", "Needs the microphone"),
     ("android", "android", "disabled", S.SWITCHED_OFF), ("android", "android", "not_set_up", S.NOT_SET_UP),
@@ -917,15 +916,26 @@ async def test_an_app_that_is_switched_off_or_not_set_up_is_greyed_and_only_says
     assert card.status()["apps"] == {row: "ready"} and card._button_words(row)[2] is False
 
 
+async def test_the_apps_are_not_greyed_while_littlebot_sleeps(ctx):
+    """They wake it (the real views' own check, nothing set up here but the state)."""
+    from littlebot.core.state import RobotState
+    from littlebot.mirror.service import MirrorService
+
+    ctx.mirror = MirrorService(ctx, which=lambda n: f"/usr/bin/{n}", screen=True)
+    ctx.state.transition(RobotState.SLEEPING, "idle timeout")
+    assert S.RobotLink(ctx).features()["iphone"] == S.READY
+
+
 async def test_an_app_that_cannot_open_says_why_in_few_words(ctx):
-    ctx.nanit = _Svc(fail={"error": "asleep", "detail": "LittleBot is asleep. Say hey LittleBot first, then ask."})
+    ctx.nanit = _Svc(fail={"error": "not_ready", "detail": "LittleBot has an error right now. Switch it off and on."})
     ctx.calls = _Svc(fail={"error": "low_memory",
                            "detail": "There isn't enough free memory for WhatsApp right now. Close something."})
     ctx.android = _Svc(fail={"error": ""})
     card = await make(ctx, tab="apps")
     press(card, "nanit")
     await settle(card, "nanit")
-    assert card.notice == "LittleBot is asleep." and "uhoh" in card.host.sounds and "nanit" not in card.active
+    assert card.notice == "LittleBot has an error right now."  # its first sentence
+    assert "uhoh" in card.host.sounds and "nanit" not in card.active
     press(card, "whatsapp")
     await settle(card, "whatsapp")
     assert card.notice == "There isn't enough free memory for WhatsApp right now."  # its first sentence

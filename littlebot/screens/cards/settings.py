@@ -49,10 +49,10 @@ Switch off only where ``power.allow_poweroff`` lets the battery switch the Raspb
 What a row needs
 ----------------
 A row is only there when its feature is on this robot (the service exists and its config switch is on). A feature
-the parent switched off on the dashboard, that isn't set up yet, or that can't open right now (LittleBot is asleep,
-the camera is off, nothing is recorded) shows greyed with a few words saying so; a tap on it only says the same.
-Everything else a feature checks (memory, the screen being busy, privacy) stays its own: the row calls the feature's
-own entry point with ``source="screen"`` and shows why it refused.
+the parent switched off on the dashboard, that isn't set up yet, or that can't open right now (the camera is off,
+nothing is recorded) shows greyed with a few words saying so; a tap on it only says the same. Everything else a
+feature checks (memory, the screen being busy, privacy) stays its own: the row calls the feature's own entry point
+with ``source="screen"`` and shows why it refused. What opens while LittleBot sleeps wakes it up.
 
 Arming the motors is here because the owner wants it at the robot (2026-12-06); it asks for a second tap, as the
 dashboard asks for typed words, and it is refused during an emergency stop, as the dashboard's is.
@@ -156,7 +156,6 @@ SWITCHED_OFF = "Switched off on the dashboard"
 NOT_SET_UP = "Not set up yet"
 CLOSED = "closed in the settings on the screen"
 SHORT = {
-    "asleep": "LittleBot is asleep.",
     "busy": "The screen is busy with something else.",
     "disabled": "That is switched off on the dashboard.",
     "unavailable": "That isn't available on this robot.",
@@ -296,7 +295,6 @@ class Feature:
 READY = Feature()
 OFF = Feature("off", SWITCHED_OFF)
 NOT_SET = Feature("off", NOT_SET_UP)
-ASLEEP = Feature("off", "LittleBot is asleep")  # (the cameras and the phones don't wake it; WhatsApp and Android do)
 
 
 # ---------------------------------------------------------------- the robot side
@@ -488,11 +486,11 @@ class RobotLink:
         out: dict[str, Feature | None] = {}
         nanit = getattr(self.ctx, "nanit", None)
         if nanit is not None:
-            out["nanit"] = {"unavailable": None, "disabled": OFF, "not_set_up": NOT_SET, "no_player": NOT_SET,
-                            "asleep": ASLEEP}.get(nanit.check(), READY)
+            out["nanit"] = {"unavailable": None, "disabled": OFF, "not_set_up": NOT_SET,
+                            "no_player": NOT_SET}.get(nanit.check(), READY)
         door = getattr(self.ctx, "doorcam", None)
         if door is not None:
-            out["doorcam"] = {"unavailable": None, "disabled": OFF, "not_installed": NOT_SET, "asleep": ASLEEP,
+            out["doorcam"] = {"unavailable": None, "disabled": OFF, "not_installed": NOT_SET,
                               "mirror_off": Feature("off", "Needs phone mirroring switched on"),
                               "not_paired": Feature("off", "No phone is paired yet")}.get(door.check(), READY)
         home = getattr(self.ctx, "homecams", None)
@@ -502,8 +500,8 @@ class RobotLink:
                 why = "not_set_up"
             # ready: the words carry the cameras' names (the row is called after them)
             names = ", ".join(c["name"] for c in home.cameras()) if why is None else ""
-            out["homecams"] = {"unavailable": None, "disabled": OFF, "not_set_up": NOT_SET, "no_player": NOT_SET,
-                               "asleep": ASLEEP}.get(why, Feature("ready", names))
+            out["homecams"] = {"unavailable": None, "disabled": OFF, "not_set_up": NOT_SET,
+                               "no_player": NOT_SET}.get(why, Feature("ready", names))
         return out
 
     def _capture(self) -> dict[str, Feature | None]:
@@ -544,7 +542,7 @@ class RobotLink:
         mirror = getattr(self.ctx, "mirror", None)
         if mirror is None:
             return {}
-        why = {"unavailable": None, "bad_kind": None, "disabled": OFF, "not_installed": NOT_SET, "asleep": ASLEEP}
+        why = {"unavailable": None, "bad_kind": None, "disabled": OFF, "not_installed": NOT_SET}
         out: dict[str, Feature | None] = {"iphone": why.get(mirror.check("iphone"), READY),
                                           "phone": why.get(mirror.check("android"), READY)}
         if out["phone"] is READY and not mirror.phones():

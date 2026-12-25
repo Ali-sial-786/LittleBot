@@ -5,8 +5,8 @@ Public API (``ctx.screens``; used by the voice's director and tools, and by the 
     await screens.show(spec, source="voice") -> {"ok", "showing", "error"}
         builds ``spec`` (littlebot.screens.base.build: spec["card"] is the kind) and shows it,
         replacing any card on the screen. ``error``: "disabled" (the parent's switch or config),
-        "busy" (a game, a video or an activity has the screen, or LittleBot is asleep) or
-        "no_card" (nothing could be built); None when it worked. ``showing``: describe().
+        "busy" (a game, a video or an activity has the screen; ``detail`` says which: "a video is
+        playing") or "no_card" (nothing could be built); None when it worked. ``showing``: describe().
     screens.show_card(card, source="voice") -> the same, for a card that is already built
     screens.make_host()        -> a CardHost bound to this service (to build a card yourself)
     screens.command(action, args, card=None) -> bool   (steers the card: "next", "day", ...; ``card``: one of
@@ -51,6 +51,14 @@ or calls ``host.close()``, is closed. A card also goes on STOP ALL, when LittleB
 a video or an activity starts, when the parent switches cards off, on a tap on the presenter's eyes
 and on Esc. A card shown with no chat on (the dashboard, a long press for the games menu) lingers from
 the moment it appears, and every touch on it starts the wait again.
+
+While LittleBot sleeps
+----------------------
+A card also shows while LittleBot sleeps: over the sleeping face, which comes back when the card goes (LittleBot
+sleeps on: no hello, no movement). Someone who talks to it through the dashboard can't say "Hey LittleBot" first, and
+it falls asleep after ten quiet minutes ("it keeps saying the screen is busy", the owner, 2026-12-25). What nobody
+asked for (a heads-up, someone at the door) is kept back while it sleeps by whoever would bring it up
+(littlebot/skills/heads_up.py, doorbell.py), not here.
 
 Timers behind another card
 --------------------------
@@ -104,8 +112,17 @@ KEEP_AWAKE = "screen.keep_awake"  # {kind}: a sticky card (a running timer) is s
 VOICE_OWNERS = frozenset({"conversation", "live_voice", "assistant"})  # assistant: littlebot/assistant/session.py
 VOICE_RESOURCES = (Resource.FACE, Resource.AUDIO_OUT, Resource.MICROPHONE)
 GAME_STARTED = "game.started"  # littlebot.games.service.GAME_STARTED
+# Getting into one of these takes the card off the screen ...
 _STOP_STATES = {RobotState.SLEEPING.value, RobotState.ERROR.value, RobotState.PLAYING_MEDIA.value}
-_BUSY_STATES = {RobotState.SLEEPING, RobotState.ERROR, RobotState.PLAYING_MEDIA}
+# ... and in one of these no card goes up. Asleep it does ("While LittleBot sleeps" above).
+_BUSY_STATES = {RobotState.ERROR: "LittleBot has a problem", RobotState.PLAYING_MEDIA: "a video is playing"}
+# What has the screen, for whoever asked for a card: by the owner of the screen's lease.
+_IN_THE_WAY = {
+    "games": "a game is on", "media": "a video is playing", "capture_player": "a recording is playing",
+    "activities": "an activity is on", "browser": "the browser is open", "calls": "WhatsApp is open",
+    "android": "Android is open", "mirror": "a phone's screen is on it", "nanit": "the baby camera is on it",
+    "homecams": "a home camera is on it",
+}
 
 WATCH_PERIOD = 0.25  # s, lifetime watchdog (linger, done, headless driving)
 HEADLESS_AFTER = 0.6  # s without a drawn frame -> the watchdog advances the card itself
@@ -814,34 +831,40 @@ class ScreenService(Service):
 
     # ================================================================ internals
     def _result(self, ok: bool, error: str | None) -> dict[str, Any]:
+        out: dict[str, Any] = {"ok": ok, "showing": self.describe(), "error": error}
         if not ok:
             self.last_error = error
-        return {"ok": ok, "showing": self.describe(), "error": error}
+            if error == "busy":
+                out["detail"] = self.in_the_way() or "something else is on it"
+            log.info("no card shown: %s%s", error, f" ({out['detail']})" if "detail" in out else "")
+        return out
 
     def _blocked(self, kind: str = "") -> str | None:
         """Why a card can't go up right now: "disabled", "busy" or None. LittleBot's own settings panel
         (``ALWAYS_SHOWN``) opens with the info cards switched off: it is where they are switched back on."""
         if not self.enabled and kind not in ALWAYS_SHOWN:
             return "disabled"
+        return "busy" if self.in_the_way() is not None else None
+
+    def in_the_way(self) -> str | None:
+        """What has the screen instead of a card, in a few words ("a video is playing"); None: a card can go up."""
         ctx = self.ctx
         games = getattr(ctx, "games", None)
         try:
             if games is not None and games.active:
-                return "busy"
+                return _IN_THE_WAY["games"]
         except Exception:  # noqa: BLE001
             log.debug("games status failed", exc_info=True)
         holder = ctx.arbiter.holder(Resource.SCREEN)
         if holder is not None and holder.owner != OWNER:
-            return "busy"
+            return _IN_THE_WAY.get(holder.owner, "something else is on it")
         acts = getattr(ctx, "activities", None)
         try:
             if acts is not None and acts.status().get("running"):
-                return "busy"
+                return _IN_THE_WAY["activities"]
         except Exception:  # noqa: BLE001
             log.debug("activities status failed", exc_info=True)
-        if ctx.state.state in _BUSY_STATES:
-            return "busy"
-        return None
+        return _BUSY_STATES.get(ctx.state.state)
 
     def _advance(self, s: _Session, dt: float, now: float) -> None:
         """Move the card and the presenter's mouth on by ``dt`` (caller holds the lock)."""

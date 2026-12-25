@@ -24,7 +24,7 @@ REFUSED = {
     "disabled": "say the home cameras are switched off on the dashboard.",
     "unavailable": "say LittleBot can't show the home cameras.",
     "no_player": "say the video player isn't installed on LittleBot; the dashboard says how.",
-    "asleep": "say LittleBot is asleep.",
+    "not_ready": "say LittleBot has a problem right now, so the camera can't open.",
     "busy": "say the screen is busy with something more important right now.",
 }
 

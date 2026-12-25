@@ -99,7 +99,8 @@ flutter half open and drift shut again. The frame rate drops to 10 fps. Awake re
 topics): a voice chat (`live.call_started` .. `live.call_ended`), the wake word
 (`audio.wake_word`), any robot state but IDLE, speech / sounds / listening (`audio.*`), an
 activity, game, video or info card on the screen (`activity.*`, `game.started/finished`,
-`media.*`, `screen.card_shown/closed/keep_awake`), something said or answered, STOP ALL, and the
+`media.*`, `screen.card_shown/closed/keep_awake`), something said or answered, a question on the
+dashboard whose answer is seen or heard on the robot (`assistant.asked`), STOP ALL, and the
 face's own commands (an expression, animation, look or blink someone asked for keeps it awake at
 least 5 s or its hold; `neutral` / `sleepy` don't wake it). Someone walking in
 (`vision.person_present`, or one more face than in the last 10 s) or moving (the tracked face

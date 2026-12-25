@@ -191,6 +191,11 @@ is showing right now (its face, a card, a game), a few pictures a second, so you
 see its answer. Pictures are only made while the panel is open. A video, the browser or a mirrored phone are other
 windows on the robot's screen and aren't in it. (`/api/screencast`, `littlebot/face/screencast.py`.)
 
+**If it is asleep** (it falls asleep after ten quiet minutes), it wakes up when you ask it something while you are
+watching its screen or it answers out loud, and stays awake while you go on. What you ask it to show ("a recipe for
+butter chicken", "a five-minute timer") comes up on its screen either way. When it says that its screen is busy,
+something else is on it, and it says what ([SCREENS.md](SCREENS.md#while-littlebot-sleeps)).
+
 A browser only gives a page the microphone on a secure address: over Tailscale (docs/REMOTE.md, https) the Talk
 button records straight away. On the plain home-Wi-Fi address (http://...) the phone's own recorder opens instead:
 record, then choose the recording. The microphone key on the phone's keyboard also works for dictating into the box.

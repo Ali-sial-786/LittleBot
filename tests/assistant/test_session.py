@@ -877,6 +877,50 @@ async def test_typed_chat_uses_the_same_brain() -> None:
     assert out["provider"] == "intent" and out["reply"] == "Volume 20."
 
 
+RECIPE = ("show_on_screen", {"card": "recipe", "fields": {"title": "Butter chicken", "steps": ["Marinate", "Simmer"]}})
+
+
+@pytest.fixture
+def asleep() -> Any:
+    """The service with real cards on a robot that fell asleep; its brain puts a recipe up."""
+    from littlebot.screens.service import ScreenService
+
+    brain = Scripted([RECIPE, "The recipe is up."])
+    svc, _, _, _ = _service(brain)
+    svc.ctx.screens = ScreenService(svc.ctx)
+    svc.ctx.state.transition(RobotState.SLEEPING, "idle timeout")
+    yield svc, brain
+    svc.ctx.screens.detach()
+
+
+@pytest.mark.parametrize(("how", "wakes"), [("watched", True), ("aloud", True), ("neither", False)])
+async def test_a_card_asked_for_on_the_dashboard_while_it_sleeps(asleep: Any, how: str, wakes: bool) -> None:
+    """The owner away from home, the dashboard's chat with "Show its face" on (2026-12-25): LittleBot had fallen asleep
+    after its quiet minutes, every card was refused, and it answered that its screen was busy."""
+    from littlebot.face.screencast import get_screencast
+
+    svc, brain = asleep
+    asked: list[dict[str, Any]] = []
+    svc.ctx.bus.subscribe(ev.ASKED, lambda e: asked.append(dict(e.data)))
+    if how == "watched":
+        get_screencast(svc.ctx).want()  # the page asks for the next picture of the screen
+    out = await svc.handle_text("show me a recipe for butter chicken", speak=how == "aloud")
+    assert out["reply"] == "The recipe is up." and out["error"] is None
+    assert brain.results[0].startswith("ok: on the screen now: Step 1 of 2: Marinate")
+    assert svc.ctx.screens.current.kind == "recipe"  # it shows either way
+    assert svc.ctx.state.state == (RobotState.IDLE if wakes else RobotState.SLEEPING)
+    assert asked == ([{"source": "dashboard"}] if wakes else [])
+
+
+async def test_the_brain_hears_what_has_the_screen(asleep: Any) -> None:
+    from littlebot.core.arbiter import Priority, Resource
+
+    svc, brain = asleep
+    svc.ctx.arbiter.acquire("calls", [Resource.SCREEN], Priority.MEDIA)
+    await svc.handle_text("show me a recipe for butter chicken")
+    assert brain.results == ["error: the screen is busy (WhatsApp is open); just say the answer"]
+
+
 async def test_voice_front_falls_back_to_gpt_live_without_speech_to_text() -> None:
     from littlebot.assistant import voice_front
 

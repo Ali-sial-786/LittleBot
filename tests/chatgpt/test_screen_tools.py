@@ -25,6 +25,7 @@ async def _build(spec: dict[str, Any], ctx: Any, host: Any) -> None:
 class FakeScreens:
     def __init__(self, busy: bool = False) -> None:
         self.busy = busy
+        self.why: str | None = None
         self.shown: list[tuple[dict[str, Any], str]] = []
 
     active = False
@@ -36,7 +37,7 @@ class FakeScreens:
     async def show(self, spec: dict[str, Any], *, source: str = "voice") -> dict[str, Any]:
         self.shown.append((spec, source))
         if self.busy:
-            return {"ok": False, "showing": None, "error": "busy"}
+            return {"ok": False, "showing": None, "error": "busy", **({"detail": self.why} if self.why else {})}
         return {"ok": True, "showing": f"{spec['card']} for {spec.get('place') or 'home'}"}
 
 
@@ -79,7 +80,9 @@ async def test_show_on_screen_checks_the_card_and_shows_it(ctx, cards):
     assert out.startswith("error: that card couldn't be made (blocked by the safety rules") and len(cards.shown) == 1
     assert (await run(box, "show_on_screen", card="spaceship")).startswith("error: that card couldn't be made")
     cards.busy = True
-    assert "the screen is busy" in await run(box, "show_on_screen", card="weather")
+    assert "the screen is busy (a game or a video)" in await run(box, "show_on_screen", card="weather")
+    cards.why = "the browser is open"  # (littlebot/screens/service.py knows what it is)
+    assert "the screen is busy (the browser is open)" in await run(box, "show_on_screen", card="weather")
     ctx.screens = None
     assert "can't show cards" in await run(box, "show_on_screen", card="weather")
 
@@ -293,6 +296,20 @@ async def test_change_card_adds_a_picture_to_a_recipe_made_without_one(ctx, card
     ctx.screens = PictureScreens(picture=False)  # a card with no room for one: as before, and the failure is kept
     assert (await run(box, "change_card", action="picture")).startswith("error: the card on the screen has no")
     assert box.failed == ["change_card"]
+
+
+async def test_a_timer_that_finds_the_screen_busy_says_with_what(ctx, cards):
+    from littlebot.chatgpt import quick
+
+    async def ask() -> str:
+        question = "Set a timer for 5 minutes"
+        return await quick.answer(quick.match(question), RobotToolbox(ctx, mode="live", defer=True), question) or ""
+
+    assert (await ask()).startswith("Done: a timer for 5 minutes is counting down")
+    cards.busy, cards.why = True, "a phone's screen is on it"
+    assert await ask() == "LittleBot's screen is busy (a phone's screen is on it), so no timer was set. Say so briefly."
+    cards.why = None
+    assert "busy (a game or a video), so no timer" in await ask()
 
 
 async def test_show_the_picture_full_screen_needs_no_text_model(ctx, cards):

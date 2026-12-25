@@ -358,8 +358,6 @@ class AndroidService(Service):
             why = self.check()
             if why is not None:
                 return self._fail(why)
-            if self.ctx.state.state == RobotState.SLEEPING:
-                self.ctx.state.transition(RobotState.IDLE, "Android was opened")
             await make_room(self.ctx, "android", "Android started")
             s = self._new_session(source, package)
             if not self._take_screen(s):

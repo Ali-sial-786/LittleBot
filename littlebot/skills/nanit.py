@@ -27,7 +27,7 @@ REFUSED = {
     "not_running": "say the camera connection on LittleBot isn't running right now; a grown-up can check it on the "
                    "dashboard (Assistant page, Baby camera).",
     "no_cameras": "say LittleBot hasn't found the Nanit camera yet; try again in a minute.",
-    "asleep": "say LittleBot is asleep.",
+    "not_ready": "say LittleBot has a problem right now, so the camera can't open.",
     "busy": "say the screen is busy with something more important right now.",
 }
 

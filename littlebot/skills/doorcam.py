@@ -24,7 +24,7 @@ REFUSED = {
     "not_paired": "say the phone with the Aosu app has to be paired once on the dashboard first (Assistant page, "
                   "Phone mirroring).",
     "unavailable": "say LittleBot can't show the door camera.",
-    "asleep": "say LittleBot is asleep.",
+    "not_ready": "say LittleBot has a problem right now, so the camera can't open.",
 }
 
 

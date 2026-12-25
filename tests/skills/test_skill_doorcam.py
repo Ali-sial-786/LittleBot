@@ -89,7 +89,7 @@ async def test_what_went_wrong_is_said_afterwards() -> None:
 async def test_refused_before_anything_happens() -> None:
     skill, svc, ctx = _skill()
     for code, words in (("disabled", "switched off on the dashboard"), ("not_paired", "paired once"),
-                        ("mirror_off", "phone mirroring is switched off"), ("asleep", "asleep"),
+                        ("mirror_off", "phone mirroring is switched off"), ("not_ready", "a problem"),
                         ("not_installed", "isn't set up")):
         svc.why = code
         out = await skill.run("show_door_camera", {})

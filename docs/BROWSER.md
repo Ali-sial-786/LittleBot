@@ -98,6 +98,8 @@ Two paths ask for it, and the browser does each thing once even when both fire:
   a chat it stays; a touch starts the wait again (and keeps LittleBot from dozing off).
 * The parent's switch or cloud communication going off, Chromium exiting.
 
+Opened while LittleBot sleeps, the browser wakes it.
+
 It takes only the screen (`Resource.SCREEN`): taken like a video (a card or the games menu goes), then
 held at priority 45, so a game (50) or a video (60) wins. The robot's state doesn't change and the face
 keeps running underneath, so the voice chat carries on, and "Hey LittleBot" works as usual with the

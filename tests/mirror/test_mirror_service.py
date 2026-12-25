@@ -355,7 +355,17 @@ async def test_sleep_closes_it(env: Env) -> None:
     await env.svc.start("iphone")
     env.ctx.state.transition(RobotState.SLEEPING, "bedtime", force=True)
     assert not env.svc.active and env.topics(STOPPED)[-1]["reason"] == "LittleBot went to sleep"
-    assert (await env.svc.start("iphone"))["error"] == "asleep"
+
+
+async def test_asked_for_while_it_sleeps_it_wakes_up_for_the_phone(env: Env) -> None:
+    env.ctx.state.transition(RobotState.SLEEPING, "bedtime", force=True)
+    assert (await env.svc.start("iphone"))["state"] == "waiting"
+    assert env.ctx.state.state == RobotState.SLEEPING  # no phone yet: its face is all there is to see
+    env.launcher.proc.say("raop_rtp_mirror starting mirroring")
+    await env.until(lambda: env.svc.status()["state"] == "showing")
+    assert env.ctx.state.state == RobotState.IDLE
+    env.ctx.state.transition(RobotState.ERROR, "test")
+    assert not env.svc.active and (await env.svc.start("iphone"))["error"] == "not_ready"
 
 
 async def test_a_game_taking_the_screen_stops_it(env: Env) -> None:

@@ -207,6 +207,18 @@ def test_dozing_and_waking_are_published_for_the_battery_sign(dozer, clock, face
     assert seen[-1] == {"dozing": False, "reason": "someone walked in"} and len(seen) == 2
 
 
+def test_a_question_on_the_dashboard_wakes_a_dozing_face(dozer, clock, face_ctx):
+    from littlebot.assistant.events import ASKED
+
+    advance(dozer, clock, 31.0)
+    assert dozer.dozing
+    face_ctx.bus.publish(ASKED, {"source": "dashboard"})
+    advance(dozer, clock, 0.25)
+    assert not dozer.dozing
+    advance(dozer, clock, 31.0)
+    assert dozer.dozing  # a moment, not a hold
+
+
 def test_a_voice_chat_keeps_the_face_awake(dozer, clock, face_ctx):
     bus = face_ctx.bus
     bus.publish("audio.wake_word", {"phrase": "hey littlebot"})

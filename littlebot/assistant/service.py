@@ -6,7 +6,7 @@
 * ``use_cascade()``: ``assistant.pipeline`` auto = this pipeline when a streaming speech-to-text key (Deepgram) and
   a fast voice key (Cartesia or ElevenLabs) are set, else GPT-Live as before; cascade / live force one.
 * ``handle_text(text, speak=)``: the same brain for typed chat (the dashboard's Assistant page), optionally said
-  aloud.
+  aloud. Its face wakes up for it when they can see it (the dashboard's live view of its screen) or hear it.
 * ``speak(text)``: say something with the assistant's voice outside a session (an announcement).
 * Announcements (bus ``assistant.announce``, littlebot/skills/base.py: a reminder rang, a game's tap was judged):
   said in the session if one is on, else passed to GPT-Live's call as news, else spoken through the speaker.
@@ -729,6 +729,8 @@ class AssistantService(Service):
         screens = getattr(self.ctx, "screens", None)
         card_before = getattr(screens, "current", None)
         aloud = speak and self._session is None
+        if aloud or self._watched():
+            self._face_them(source)
         to_say = asyncio.Queue() if aloud else None
         if to_say is not None:  # LittleBot says each sentence as it is ready, one after another
             async def say_all(q: asyncio.Queue[str | None] = to_say) -> None:
@@ -768,6 +770,25 @@ class AssistantService(Service):
         if reply and self._wants_backup_card(out, box, screens, card_before):
             self._background(self._backup_card(text, reply, box, screens, card_before))
         return out
+
+    def _watched(self) -> bool:
+        """Someone is looking at LittleBot's screen on the dashboard ("Show LittleBot's screen")."""
+        from littlebot.face.screencast import get_screencast  # noqa: PLC0415
+
+        try:
+            return bool(get_screencast(self.ctx).wanted)
+        except Exception:  # noqa: BLE001 - a watched face is a nicety: the answer comes all the same
+            return False
+
+    def _face_them(self, source: str) -> None:
+        """Someone talks to LittleBot through the dashboard and sees or hears it: a sleeping face wakes up for them
+        (they can't say "Hey LittleBot" first), and it doesn't fall asleep in the middle of the talk."""
+        from littlebot.assistant.events import ASKED  # noqa: PLC0415
+        from littlebot.core.state import RobotState  # noqa: PLC0415
+
+        if self.ctx.state.state == RobotState.SLEEPING:
+            self.ctx.state.transition(RobotState.IDLE, f"someone talks to it ({source})")
+        self.ctx.bus.publish(ASKED, {"source": source}, source=self.name)
 
     def hush(self) -> bool:
         """Stop saying a dashboard answer (they talked over it, or asked something new). True when one was on."""

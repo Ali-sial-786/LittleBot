@@ -19,7 +19,8 @@ important needs the screen. Then the face comes back.
 * To stop: stop mirroring on the phone, say **"stop mirroring"**, press **Stop** on the card, or the big STOP.
 
 It also stops by itself when LittleBot goes to sleep, a video, game or activity starts, or the parent's switch
-goes off.
+goes off. Started while LittleBot sleeps (from the dashboard, say), it wakes LittleBot; for an iPhone, once the phone
+connects.
 
 The Aosu door camera uses the Android part too: LittleBot opens the camera's live view in the Aosu app on a paired
 phone and shows that phone (see [DOORBELL.md](DOORBELL.md#the-door-camera-on-littlebots-screen)).

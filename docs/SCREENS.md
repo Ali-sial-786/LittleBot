@@ -112,9 +112,10 @@ the games is a list of rows under small headings, and drags to scroll. Every but
 What it follows:
 
 * **Only what this robot has.** A row is there when its feature exists on this robot and is switched on in the
-  config. A feature switched off on the dashboard, not set up yet, or that can't open right now (LittleBot is
-  asleep, the camera is off in Privacy, nothing is recorded yet) is greyed with a few words saying so, and a tap
-  only says the same. No battery, no wake word, no camera, simulated motors: no rows for them. Restart is only
+  config. A feature switched off on the dashboard, not set up yet, or that can't open right now (the camera is
+  off in Privacy, nothing is recorded yet) is greyed with a few words saying so, and a tap only says the same.
+  LittleBot being asleep greys nothing: opening something wakes it.
+  No battery, no wake word, no camera, simulated motors: no rows for them. Restart is only
   there when LittleBot runs as its service (something starts it again); Switch off also needs
   `power.allow_poweroff` ([POWER.md](POWER.md) 8.5).
 * **The feature's own entry point.** A row calls what the dashboard's button or the voice's tool calls
@@ -177,6 +178,22 @@ button.
   screen; a game always wins over a card; a timer carries on behind them, above), and the parent
   switching cards off.
 
+### While LittleBot sleeps
+
+After ten quiet minutes (`system.sleep_after_idle_minutes`) LittleBot falls asleep. Until December 2026 no card could
+go up then, and it said that its screen was *busy*. Now:
+
+* A card asked for shows, over the sleeping face: a recipe from the typed chat, a note, a timer, a reminder that is
+  due. It goes away as above (30 s after it came up when nobody is in a voice chat), and LittleBot sleeps on. A
+  running timer keeps counting and rings.
+* Talking to LittleBot on the dashboard's Assistant page **wakes it** when somebody has *its screen* open there or it
+  answers out loud, and it stays awake while you go on talking. An answer that is only read on the phone wakes nobody.
+* Something bigger that is asked for (a camera, the browser, a mirrored phone, WhatsApp, Android) wakes it too.
+* What comes by itself still keeps quiet while it sleeps: heads-ups, and the door camera on an alert.
+
+The screen is **busy** only while something else is on it, and LittleBot then says what: a video, a game, an activity,
+the browser, a camera, WhatsApp, Android, a mirrored phone or a recording (`ScreenService.in_the_way`).
+
 A card takes only the screen (`Resource.SCREEN`, at conversation priority). The face and speaker stay
 with the voice, so a card never stops the voice; a game or a video simply takes the screen from it.
 Other taps go to the card (next page, next step).
@@ -219,8 +236,8 @@ card from the dashboard (`{"spec": {"card": "explain", "title": "...", "points":
 
 `littlebot/screens/service.py`, `ScreenService`:
 
-* `await show(spec, source="voice")` → `{"ok", "showing", "error"}`; errors `"disabled"`, `"busy"` (a
-  game, video or activity has the screen, or LittleBot is asleep), `"no_card"`.
+* `await show(spec, source="voice")` → `{"ok", "showing", "error"}`; errors `"disabled"`, `"no_card"` and `"busy"`
+  (with `"detail"`: what has the screen, in words, e.g. "a video is playing"; `in_the_way()` says the same).
 * `show_card(card, source=...)` for a card already built (`make_host()` gives the real host to build with).
 * `command(action, args)` → bool, `close(reason)` → bool, `current`, `active`, `describe()`, `status()`.
 * Display hooks for `face/display.py`: `render(surface, rect, dt)`, `handle_tap(nx, ny)`,

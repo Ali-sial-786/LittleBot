@@ -66,7 +66,7 @@ ERRORS = {
     "not_running": "The camera can't be reached.",
     "no_cameras": f"No home camera is set up on LittleBot yet. On the robot, run: {SETUP_COMMAND}",
     "no_such_camera": "There's no home camera with that name.",
-    "asleep": "LittleBot is asleep.",
+    "not_ready": "LittleBot has an error right now.",
     "busy": "LittleBot's screen is busy with something more important right now.",
     "failed": "The camera view didn't start.",
 }

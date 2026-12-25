@@ -14,5 +14,8 @@ SENTENCE = "assistant.sentence"  # {index, chars, expression: str | None, last: 
 INTERRUPTED = "assistant.interrupted"  # {} the person talked over LittleBot and it stopped
 TURN_DONE = "assistant.turn_done"  # {ms_to_first_audio, tools: [names]} an answer finished
 CAPTION = "assistant.caption"  # {who: "user" | "robot", text}
+# {source} a question from the dashboard (typed, or said into the phone) while its screen is watched there, or whose
+# answer LittleBot says aloud: its face stays awake for it, as for a voice session
+ASKED = "assistant.asked"
 
-__all__ = ["CAPTION", "HEARD", "INTERRUPTED", "PHASE", "SENTENCE", "SESSION", "TURN_DONE"]
+__all__ = ["ASKED", "CAPTION", "HEARD", "INTERRUPTED", "PHASE", "SENTENCE", "SESSION", "TURN_DONE"]

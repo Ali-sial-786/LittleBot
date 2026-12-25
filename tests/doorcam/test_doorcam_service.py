@@ -244,6 +244,19 @@ async def test_it_wakes_unlocks_opens_mirrors_taps_and_puts_the_phone_back(env: 
     assert env.svc.status()["last"]["reason"] == "parent" and await env.svc.close("parent") is False
 
 
+async def test_asked_for_while_littlebot_sleeps_it_wakes_up_for_it(env: Env) -> None:
+    """(On an alert it stays closed then: test_an_alert_waits_for_what_matters.)"""
+    from littlebot.core.state import RobotState  # noqa: PLC0415
+
+    env.ctx.state.transition(RobotState.SLEEPING, "bedtime", force=True)
+    assert env.svc.check() is None and env.svc.auto_why_not("doorbell") == "asleep"
+    assert (await env.svc.show("front door", source="dashboard"))["state"] == "showing"
+    assert env.ctx.state.state == RobotState.IDLE
+    await env.svc.close("parent")
+    env.ctx.state.transition(RobotState.ERROR, "test")
+    assert env.svc.offered() and (await env.svc.show("front door"))["error"] == "not_ready"
+
+
 async def test_the_parents_default_camera_and_asking_again(env: Env) -> None:
     env.ctx.settings.set("door_camera.camera", "Backyard")
     res = await env.svc.show(None, source="dashboard")

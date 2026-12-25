@@ -16,6 +16,7 @@ from pydantic import Field, field_validator
 
 from littlebot.dashboard.deps import DashState, get_dash, log
 from littlebot.dashboard.models import Body, clean_text
+from littlebot.dashboard.routes.screens_routes import why_not_shown
 from littlebot.dashboard.scrub import scrub
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
@@ -300,8 +301,7 @@ async def note(body: NoteBody, dash: DashState = Depends(get_dash)) -> dict[str,
         raise HTTPException(status_code=503, detail="LittleBot's screen cards are unavailable.")
     res = await screens.show({"card": "note", "title": body.title or "Message", "text": body.text}, source="dashboard")
     if not res.get("ok"):
-        raise HTTPException(status_code=409, detail="LittleBot's screen is busy (a game, a video or an activity), "
-                                                    "asleep, or cards are switched off.")
+        raise HTTPException(status_code=409, detail=why_not_shown(res))
     if body.say:
         from littlebot.skills.base import announce  # noqa: PLC0415
 
@@ -374,7 +374,9 @@ async def glance(dash: DashState = Depends(get_dash)) -> dict[str, Any]:
     if screens is None:
         raise HTTPException(status_code=503, detail="LittleBot's screen cards are unavailable.")
     res = await screens.show({"card": "glance"}, source="dashboard")
-    return {"ok": bool(res.get("ok")), "error": res.get("error")}
+    if not res.get("ok"):  # (the page says "Shown on LittleBot." to anything else)
+        raise HTTPException(status_code=409, detail=why_not_shown(res))
+    return {"ok": True, "error": None}
 
 
 @router.post("/session/start")

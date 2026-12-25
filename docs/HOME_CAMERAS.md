@@ -2,7 +2,7 @@
 
 "Hey LittleBot, show me the garage camera" puts a home camera's live picture full screen on LittleBot's screen.
 "Close the camera" (or "stop") brings the face back. It closes by itself after 10 minutes, and when a video, a game or
-STOP comes.
+STOP comes. Asked for while LittleBot sleeps, it wakes LittleBot.
 
 It works with cameras that stream on the home network by themselves (RTSP). The picture comes straight from the
 camera to the robot: nothing goes through Eufy's (or anyone's) cloud.

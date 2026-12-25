@@ -336,8 +336,9 @@ async def _answer_timer(args: dict[str, Any], box: Any) -> str | None:
     if result.startswith("ok:"):
         return (f"Done: a timer for {_say_duration(int(args['seconds']))}{label} is counting down on LittleBot's "
                 f"screen; it chimes when it's done. Tell them in a few words.")
-    if "busy" in result:
-        return "LittleBot's screen is busy (a game or a video), so no timer was set. Say so briefly."
+    busy = re.search(r"\bbusy \(([^()]*)\)", result)
+    if busy is not None:
+        return f"LittleBot's screen is busy ({busy.group(1)}), so no timer was set. Say so briefly."
     return None
 
 

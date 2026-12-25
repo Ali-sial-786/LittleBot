@@ -69,6 +69,19 @@ async def test_show_errors(authed, screens, dctx):
     assert r.status_code == 409 and "switched off" in r.json()["detail"]
 
 
+async def test_a_busy_screen_says_what_is_on_it_and_a_sleeping_one_is_not_busy(authed, screens, dctx):
+    from littlebot.core.arbiter import Priority, Resource
+    from littlebot.core.state import RobotState
+
+    dctx.state.transition(RobotState.SLEEPING, "idle timeout")
+    lease = dctx.arbiter.acquire("nanit", [Resource.SCREEN], Priority.MEDIA)
+    r = await authed.post("/api/screens/show", json={"spec": {"card": KIND, "title": "Hello"}})
+    assert r.status_code == 409 and r.json()["detail"] == "LittleBot's screen is busy: the baby camera is on it."
+    lease.release()
+    r = await authed.post("/api/screens/show", json={"spec": {"card": KIND, "title": "Hello"}})
+    assert r.status_code == 200 and screens.active and dctx.state.state == RobotState.SLEEPING
+
+
 async def test_parent_switches(authed, screens, dctx):
     r = await authed.put("/api/screens/settings", json={"web_pictures": False})
     assert r.status_code == 200 and r.json()["web_pictures"] is False and r.json()["enabled"] is True

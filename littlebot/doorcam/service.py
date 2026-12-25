@@ -13,8 +13,9 @@ Public API (``ctx.doorcam``; used by the voice's tools, littlebot/skills/doorcam
     doorcam.status(), doorcam.check(), doorcam.offered(), doorcam.active
 
 Error codes: "unavailable" (the config switch, no mirroring, no screen), "disabled" (the parent's switch),
-"mirror_off" (phone mirroring's switch), "not_installed" (adb / scrcpy), "not_paired", "asleep", "no_phone",
-"locked", "no_app", "phone_in_use" (only when it opens by itself), "busy", "failed". ``ERRORS`` has the words.
+"mirror_off" (phone mirroring's switch), "not_installed" (adb / scrcpy), "not_paired", "not_ready" (an error state),
+"no_phone", "locked", "no_app", "phone_in_use" (only when it opens by itself), "busy", "failed". ``ERRORS`` has the
+words. Asked for while LittleBot sleeps, it wakes up for it; by itself it stays closed then ("asleep", below).
 
 Why a phone
 -----------
@@ -99,7 +100,7 @@ ERRORS = {
                      "scripts/setup_mirroring.sh",
     "not_paired": "No Android phone is paired yet: pair the phone with the Aosu app on the dashboard (Assistant "
                   "page, Phone mirroring).",
-    "asleep": "LittleBot is asleep.",
+    "not_ready": "LittleBot has an error right now.",
     "no_phone": ("The phone with the Aosu app didn't answer on the Wi-Fi. On it, switch Wireless debugging on "
                  "(Settings, Developer options), on the same Wi-Fi as LittleBot."),
     "locked": ("The phone with the Aosu app is locked, and LittleBot can't unlock it. Use a phone without a screen "
@@ -111,7 +112,7 @@ ERRORS = {
 }
 # Mirroring's error codes -> the door camera's
 FROM_MIRROR = {"disabled": "mirror_off", "not_paired": "not_paired", "no_phone": "no_phone", "busy": "busy",
-               "not_installed": "not_installed", "asleep": "asleep", "unavailable": "unavailable"}
+               "not_installed": "not_installed", "not_ready": "not_ready", "unavailable": "unavailable"}
 
 
 @dataclass(eq=False)
@@ -253,8 +254,8 @@ class DoorCameraService(Service):
         return None
 
     def offered(self) -> bool:
-        """The voice may offer it: it exists, the parent switched it on and a phone is paired (asleep: it says so)."""
-        return self.check() in (None, "asleep")
+        """The voice may offer it: it exists, the parent switched it on and a phone is paired."""
+        return self.check() in (None, "not_ready")
 
     # ================================================================ showing
     @property
@@ -527,6 +528,8 @@ class DoorCameraService(Service):
             return "kind_off"
         if why is not None:
             return why
+        if self.ctx.state.state == RobotState.SLEEPING:
+            return "asleep"  # nobody asked for it: LittleBot isn't woken (asked for, it is: mirroring's make_room)
         if not said:
             return "not_said"
         if self.active:

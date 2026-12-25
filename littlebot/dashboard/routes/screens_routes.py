@@ -16,9 +16,15 @@ UNAVAILABLE = "Info cards are unavailable right now."
 # Why a card couldn't be shown, for the parent (ScreenService.show error codes).
 SHOW_ERRORS = {
     "disabled": "Info cards are switched off (Privacy page).",
-    "busy": "LittleBot's screen is busy (a game, a video or an activity), or LittleBot is asleep.",
+    "busy": "LittleBot's screen is busy: {why}.",
     "no_card": "That card couldn't be made (unknown kind, missing fields, or nothing to show).",
 }
+
+
+def why_not_shown(result: dict[str, Any]) -> str:
+    """``ScreenService.show``'s refusal in words for the page ("LittleBot's screen is busy: a video is playing.")."""
+    words = SHOW_ERRORS.get(str(result.get("error") or ""), "LittleBot can't show that card right now.")
+    return words.format(why=str(result.get("detail") or "something else is on it")[:80])
 
 
 class ScreensSettingsBody(Body):
@@ -75,6 +81,5 @@ async def show_card(body: ShowBody, dash: DashState = Depends(get_dash)) -> dict
     result = await screens.show(body.spec, source="dashboard")
     if not result.get("ok"):
         err = str(result.get("error") or "")
-        raise HTTPException(status_code=422 if err == "no_card" else 409,
-                            detail=SHOW_ERRORS.get(err, "LittleBot can't show that card right now."))
+        raise HTTPException(status_code=422 if err == "no_card" else 409, detail=why_not_shown(result))
     return {"ok": True, "showing": result.get("showing"), **_view(dash)}

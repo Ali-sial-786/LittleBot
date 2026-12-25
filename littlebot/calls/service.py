@@ -450,8 +450,6 @@ class CallsService(Service):
             PlayerBackendError,
         )
 
-        if self.ctx.state.state == RobotState.SLEEPING:
-            self.ctx.state.transition(RobotState.IDLE, "WhatsApp was opened")
         await make_room(self.ctx, "calls", "WhatsApp opened")
         await self._others_make_way()
         self._ids += 1

@@ -273,6 +273,9 @@ It only opens by itself when all of these hold:
   baby camera (an info card is fine: the camera takes its place);
 * nobody is using the phone (awake, unlocked, and an app other than Aosu or the home screen in front).
 
+So an alert never wakes a sleeping LittleBot to show the camera. Asking for it does ("show me the front door", or
+**Show the door camera now** on the dashboard).
+
 Another alert while it shows keeps it open longer, on the same camera. It closes by itself after 45 seconds
 (`door_camera.auto_seconds`); one you asked for after 5 minutes (`door_camera.max_minutes`): battery cameras run down
 while someone watches. It also closes on STOP, sleep, a video or game starting, "stop mirroring", either parent's

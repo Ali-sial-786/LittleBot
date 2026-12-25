@@ -64,6 +64,20 @@ a video is closed for a chat the earcon waits until the browser has let go of th
 5. Boots to a console instead of the desktop: you flashed *Lite*, or the desktop failed -
    `sudo raspi-config` -> System Options -> Boot / Auto Login -> Desktop Autologin.
 
+## It says its screen is busy, and shows no card
+
+Something else is on the screen then, and LittleBot says what it is: a video, a game, an activity, the browser, a
+camera, WhatsApp, Android, a mirrored phone. Close that ("close the browser", STOP), then ask again. The log has the
+same words:
+
+```bash
+journalctl --user-unit littlebot --since "1 hour ago" | grep "no card shown"
+```
+
+`busy (something else is on it)` with nothing to be seen on the screen is a fault: send that log. Before the update of
+December 2026 every card was refused like this while LittleBot was *asleep*; now it shows them
+([SCREENS.md](SCREENS.md#while-littlebot-sleeps)).
+
 ## Wrong resolution / blurry / squashed face
 
 - The panel is 1024x600; anything else is scaled by the screen's own chip and looks soft.

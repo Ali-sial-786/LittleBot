@@ -188,9 +188,12 @@ def test_the_default_test_context_has_no_browser(ctx: Any) -> None:
     assert view.unavailable_reason() is not None and not view.offered()
 
 
-async def test_asleep_means_no_browser(env: Any) -> None:
+async def test_asked_for_while_it_sleeps_it_wakes_up_for_it(env: Any) -> None:
     env.ctx.state.transition(RobotState.SLEEPING, "test", force=True)
-    assert (await env.open())["error"] == "asleep"
+    assert (await env.open(source="tool"))["ok"] and env.browser.active
+    assert env.ctx.state.state == RobotState.IDLE
+    env.ctx.state.transition(RobotState.ERROR, "test")
+    assert not env.browser.active and (await env.open())["error"] == "not_ready"
 
 
 async def test_bad_urls_are_refused(env: Any) -> None:

@@ -16,7 +16,8 @@ Public API (``ctx.mirror``; used by the voice's tools, littlebot/skills/mirror.p
     mirror.status(), mirror.check(kind), mirror.active, mirror.installed()
 
 Error codes: "unavailable" (the config switch, no screen), "disabled" (the parent's switch), "not_installed",
-"bad_kind", "asleep", "not_paired", "no_phone", "busy", "failed", "bad_input", "pair_failed". ``ERRORS`` has the words.
+"bad_kind", "not_ready" (an error state), "not_paired", "no_phone", "busy", "failed", "bad_input", "pair_failed".
+``ERRORS`` has the words. Asleep, LittleBot wakes up for it: someone asked.
 
 iPhone (UxPlay)
 ---------------
@@ -123,7 +124,7 @@ ERRORS = {
     "disabled": "Phone mirroring is switched off on the dashboard (Assistant page).",
     "not_installed": "The program for that phone isn't installed on LittleBot yet.",
     "bad_kind": "LittleBot can mirror an iPhone or an Android phone.",
-    "asleep": "LittleBot is asleep.",
+    "not_ready": "LittleBot has an error right now.",
     "not_paired": "No Android phone is paired yet: pair it once on the dashboard (Assistant page, Phone mirroring).",
     "no_phone": ("No paired Android phone answered on the Wi-Fi. On the phone, switch Wireless debugging on "
                  "(Settings, Developer options) and keep it on the same Wi-Fi."),
@@ -195,8 +196,12 @@ async def default_launcher(argv: Sequence[str], env: dict[str, str] | None = Non
 
 
 async def make_room(ctx: Any, who: str, why: str) -> None:
-    """A playing video and a running activity stop first (as for the browser view); ``who`` names the caller in
-    the log, ``why`` is the activity's stop reason. Used by mirroring and the Nanit camera view."""
+    """Something that takes the whole screen was asked for: a sleeping LittleBot wakes up (whoever asks from the
+    dashboard can't say "Hey LittleBot" first), and a playing video and a running activity stop. ``who`` names the
+    caller in the log, ``why`` is the reason given for it. What opens by itself never wakes LittleBot: the door
+    camera on an alert stays closed while it sleeps (littlebot/doorcam)."""
+    if ctx.state.state == RobotState.SLEEPING:
+        ctx.state.transition(RobotState.IDLE, why)
     media = getattr(ctx, "media", None)
     try:
         st = media.status() if media is not None else None
@@ -362,8 +367,8 @@ class MirrorService(Service):
             return "disabled"
         if any(self._path(t) is None for t in NEEDS[kind]):
             return "not_installed"
-        if self.ctx.state.state in (RobotState.SLEEPING, RobotState.ERROR):
-            return "asleep"
+        if self.ctx.state.state == RobotState.ERROR:
+            return "not_ready"
         return None
 
     @staticmethod
@@ -657,7 +662,7 @@ class MirrorService(Service):
         if addr is None or pin is None:
             return self._fail("bad_input", kind="android", log_it=False)
         why = self.check("android")
-        if why is not None and why != "asleep":
+        if why is not None and why != "not_ready":
             return self._fail(why, kind="android")
         rc, out = await self._adb("pair", addr, timeout=PAIR_TIMEOUT_S, stdin=(pin + "\n").encode("ascii"))
         paired, guid = A.parse_pair(out)

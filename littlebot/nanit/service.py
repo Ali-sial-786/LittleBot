@@ -10,7 +10,8 @@ Public API (``ctx.nanit``; used by the voice's tools, littlebot/skills/nanit.py,
     nanit.status(), nanit.check(), nanit.cameras(), nanit.set_up(), nanit.offered(), nanit.active
 
 Error codes: "unavailable" (the config switch, no screen), "disabled" (the parent's switch), "not_set_up",
-"no_player", "not_running", "no_cameras", "no_such_camera", "asleep", "busy", "failed". ``ERRORS`` has the words.
+"no_player", "not_running", "no_cameras", "no_such_camera", "not_ready" (an error state), "busy", "failed". ``ERRORS``
+has the words. Asleep, LittleBot wakes up for it: someone asked.
 
 The bridge
 ----------
@@ -113,7 +114,7 @@ ERRORS = {
     "not_running": f"The Nanit bridge isn't running on LittleBot. Check it with: {STATUS_COMMAND}",
     "no_cameras": "The Nanit bridge hasn't found a camera yet. Give it a minute after it starts.",
     "no_such_camera": "There's no Nanit camera with that name.",
-    "asleep": "LittleBot is asleep.",
+    "not_ready": "LittleBot has an error right now.",
     "busy": "LittleBot's screen is busy with something more important right now.",
     "failed": "The baby camera view didn't start.",
 }
@@ -355,8 +356,8 @@ class NanitService(Service):
             return "not_set_up"
         if self._player() is None:
             return "no_player"
-        if self.ctx.state.state in (RobotState.SLEEPING, RobotState.ERROR):
-            return "asleep"
+        if self.ctx.state.state == RobotState.ERROR:
+            return "not_ready"
         return None
 
     # ================================================================ showing

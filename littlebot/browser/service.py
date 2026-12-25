@@ -14,8 +14,9 @@ Public API (``ctx.browser``; used by the screen director and the voice's tools, 
 
 Error codes: "unavailable" (no Chromium, no screen, the config switch), "disabled" (the parent's switch),
 "offline", "cloud_off" (Privacy: cloud communication), "child" (voice recognition says the child spoke),
-"asleep", "blocked" (the query breaks LittleBot's safety rules), "bad_url", "busy" (something more important has
-the screen), "failed", "not_open", "no_result", "bad_action". ``ERRORS`` has the words for each.
+"not_ready" (an error state), "blocked" (the query breaks LittleBot's safety rules), "bad_url", "busy" (something
+more important has the screen), "failed", "not_open", "no_result", "bad_action". ``ERRORS`` has the words for each.
+Asleep, LittleBot wakes up for it: someone asked.
 
 How the window is made
 ----------------------
@@ -96,6 +97,7 @@ from littlebot.core.arbiter import Lease, Priority, Resource
 from littlebot.core.events import Event, Subscription, Topics
 from littlebot.core.service import Service, ServiceStatus
 from littlebot.core.state import RobotState
+from littlebot.mirror.service import make_room
 
 log = logging.getLogger("littlebot.browser")
 
@@ -172,7 +174,7 @@ ERRORS = {
     "offline": "LittleBot is in offline mode, so it can't go on the internet.",
     "cloud_off": "Cloud communication is off (Privacy page), so LittleBot can't go on the internet.",
     "child": "Only a grown-up can open the browser.",
-    "asleep": "LittleBot is asleep.",
+    "not_ready": "LittleBot has an error right now.",
     "blocked": "LittleBot won't search for that.",
     "bad_url": "LittleBot won't open that page.",
     "busy": "LittleBot's screen is busy with something more important right now.",
@@ -359,8 +361,8 @@ class BrowserView(Service):
             return "offline"
         if not self.ctx.privacy.cloud_enabled:
             return "cloud_off"
-        if self.ctx.state.state in (RobotState.SLEEPING, RobotState.ERROR):
-            return "asleep"
+        if self.ctx.state.state == RobotState.ERROR:
+            return "not_ready"
         if source in ("voice", "tool") and self._child_spoke():
             return "child"
         return None
@@ -517,31 +519,10 @@ class BrowserView(Service):
         return bool(is_raspberry_pi())
 
     async def _make_room(self) -> None:
-        """A video and the browser never run at once: a playing video stops (its Chromium exits first).
-        A video paused for a chat has no window: it stays paused ("keep watching" then closes the browser).
-        An activity (it drives the face, which the browser covers) stops, as it would for a video."""
-        media = getattr(self.ctx, "media", None)
-        try:
-            st = media.status() if media is not None else None
-        except Exception:  # noqa: BLE001
-            st = None
-        if isinstance(st, dict) and not st.get("held") and (
-                st.get("state") not in (None, "idle") or (st.get("player") or {}).get("running")):
-            log.info("browser: stopping the video first")
-            try:
-                await media.stop("stopped")
-            except Exception:  # noqa: BLE001
-                log.exception("browser: stopping the video failed")
-        acts = getattr(self.ctx, "activities", None)
-        try:
-            running = acts is not None and bool(acts.status().get("running"))
-        except Exception:  # noqa: BLE001
-            running = False
-        if running:
-            try:
-                await acts.stop("the browser opened")
-            except Exception:  # noqa: BLE001
-                log.exception("browser: stopping the activity failed")
+        """LittleBot wakes up if it was asleep, a playing video stops (a video and the browser never run at once: its
+        Chromium exits first) and so does an activity (it drives the face, which the browser covers). A video paused
+        for a chat has no window: it stays paused ("keep watching" then closes the browser)."""
+        await make_room(self.ctx, "browser", "the browser opened")
 
     async def _devtools_address(self, s: _Session) -> tuple[int, str]:
         """The port and path Chromium wrote into DevToolsActivePort (it picked a free port)."""

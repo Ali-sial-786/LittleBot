@@ -31,7 +31,7 @@ REFUSED = {
                   "mirroring, Pair (on the phone: Developer options, Wireless debugging, Pair device with pairing code).",
     "disabled": "say phone mirroring is switched off on the dashboard.",
     "unavailable": "say LittleBot can't show a phone's screen.",
-    "asleep": "say LittleBot is asleep.",
+    "not_ready": "say LittleBot has a problem right now, so the phone can't be shown.",
     "bad_kind": "ask whether it's an iPhone or an Android phone.",
 }
 

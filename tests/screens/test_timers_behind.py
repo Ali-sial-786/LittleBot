@@ -68,6 +68,18 @@ async def test_a_timer_behind_rings_and_takes_the_screen_back(svc, sctx, clock):
     assert svc.status()["last"]["reason"] == "replaced"  # the weather card made way for it
 
 
+async def test_a_timer_set_while_it_sleeps_stays_and_rings(svc, sctx, clock):
+    """Asked for from the dashboard while LittleBot sleeps: it counts down over the sleeping face, and rings."""
+    sctx.state.transition(RobotState.SLEEPING, "idle timeout")
+    news = events(sctx, S.SCREEN_NEWS)
+    assert (await svc.show({"card": "timer", "seconds": 60, "label": "tea"}, source="tool"))["ok"]
+    timer = svc.current
+    run(svc, clock, 45)  # (any other card would be gone by now)
+    assert svc.current is timer and not news
+    run(svc, clock, 16)
+    assert timer.ringing and svc.current is timer and news[0].data["text"].startswith("The tea timer (1 minute) has")
+
+
 async def test_a_timer_put_away_comes_back_only_when_it_rings(svc, sctx, clock):
     assert (await svc.show({"card": "timer", "seconds": 60}))["ok"]
     timer = svc.current

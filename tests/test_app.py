@@ -147,6 +147,21 @@ async def test_idle_watch_gets_sleepy(monkeypatch):
         await b.stop()
 
 
+async def test_a_talk_through_the_dashboard_keeps_it_awake():
+    """Typed answers change no state: without this the quiet minutes ran on through a whole chat."""
+    from littlebot.assistant.events import ASKED
+
+    ctx = make_test_context()
+    b = Behaviours(ctx)
+    await b.start()
+    try:
+        b._last_activity -= 599.0
+        ctx.bus.publish(ASKED, {"source": "dashboard"})
+        assert time.monotonic() - b._last_activity < 1.0
+    finally:
+        await b.stop()
+
+
 async def test_greeting_a_dozing_face_wakes_it_gently():
     ctx = make_test_context()
     b = Behaviours(ctx)

@@ -292,7 +292,16 @@ async def test_sleep_closes_it(env: Env) -> None:
     await env.showing()
     env.ctx.state.transition(RobotState.SLEEPING, "bedtime", force=True)
     assert not env.svc.active and env.topics(STOPPED)[-1]["reason"] == "LittleBot went to sleep"
-    assert (await env.svc.show())["error"] == "asleep"
+
+
+async def test_asked_for_while_it_sleeps_it_wakes_up_for_it(env: Env) -> None:
+    env.ctx.state.transition(RobotState.SLEEPING, "bedtime", force=True)
+    assert (await env.svc.show("no such camera"))["error"] == "no_such_camera"
+    assert env.ctx.state.state == RobotState.SLEEPING  # nothing to show: it sleeps on
+    await env.showing()
+    assert env.ctx.state.state == RobotState.IDLE and env.svc.status()["state"] == "showing"
+    env.ctx.state.transition(RobotState.ERROR, "test")
+    assert not env.svc.active and (await env.svc.show())["error"] == "not_ready"
 
 
 async def test_a_video_taking_the_screen_closes_it(env: Env) -> None:

@@ -59,6 +59,27 @@ async def test_intercom_and_note(authed, dctx) -> None:
     assert r.status_code in (200, 409, 503)
 
 
+async def test_a_note_and_a_glance_that_find_the_screen_busy_say_with_what(authed, dctx) -> None:
+    """(A glance used to say "Shown on LittleBot." even when it wasn't.)"""
+    from littlebot.core.arbiter import Priority, Resource
+    from littlebot.screens.service import ScreenService
+
+    _install(dctx)
+    for path in ("note", "glance"):
+        r = await authed.post(f"/api/assistant/{path}", json={"text": "Back in 5"})
+        assert r.status_code == 503 and "unavailable" in r.json()["detail"], path
+    dctx.screens = ScreenService(dctx)
+    video = dctx.arbiter.acquire("media", [Resource.SCREEN], Priority.MEDIA)
+    for path in ("note", "glance"):
+        r = await authed.post(f"/api/assistant/{path}", json={"text": "Back in 5"})
+        assert r.status_code == 409 and r.json()["detail"] == "LittleBot's screen is busy: a video is playing.", path
+    video.release()
+    for path, kind in (("note", "note"), ("glance", "glance")):
+        r = await authed.post(f"/api/assistant/{path}", json={"text": "Back in 5"})
+        assert r.status_code == 200 and r.json()["ok"] is True and dctx.screens.current.kind == kind
+    dctx.screens.detach()
+
+
 async def test_session_start_and_stop(authed, dctx) -> None:
     _install(dctx)
     dctx.privacy.set(cloud_enabled=True)

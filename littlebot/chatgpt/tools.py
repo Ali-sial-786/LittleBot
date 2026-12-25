@@ -1414,8 +1414,9 @@ class RobotToolbox:
             self.done.append(f"the screen shows {showing}")
             return _ok(f"on the screen now: {showing}. Don't read it all out; say the gist.")
         error = result.get("error")
-        if error == "busy":
-            return _err("the screen is busy (a game or a video); just say the answer")
+        if error == "busy":  # (quick.py's timer reads the words in the brackets)
+            why = str(result.get("detail") or "a game or a video")[:60]
+            return _err(f"the screen is busy ({why}); just say the answer")
         if error == "invalid":
             return _err(f"that card couldn't be made ({str(result.get('detail') or 'unusable')[:120]})")
         if error == "no_card":

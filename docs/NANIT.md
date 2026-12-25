@@ -51,7 +51,8 @@ It also closes by itself:
 * if no picture comes within about 20 seconds; LittleBot then says why (the bridge isn't running, or the camera
   isn't sending).
 
-LittleBot's voice keeps working while the camera shows, so you can talk to it and say "stop".
+LittleBot's voice keeps working while the camera shows, so you can talk to it and say "stop". Asked for while
+LittleBot sleeps (from the dashboard, say), the camera wakes it.
 
 **Sound** is on by default (it's a baby monitor). The **Baby camera sound** switch on the card turns it off from the
 next time the camera opens. The baby's sounds play from LittleBot's speaker beside its voice.

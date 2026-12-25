@@ -65,18 +65,50 @@ async def test_config_switch_turns_it_off(svc, sctx):
     assert (await svc.show(spec()))["error"] == "disabled"
 
 
-@pytest.mark.parametrize("why", ["game", "video", "activity", "asleep"])
-async def test_busy_while_something_else_has_the_screen(svc, sctx, why):
+@pytest.mark.parametrize(("why", "words"), [
+    ("game", "a game is on"), ("activity", "an activity is on"), ("media", "a video is playing"),
+    ("browser", "the browser is open"), ("calls", "WhatsApp is open"), ("nanit", "the baby camera is on it"),
+    ("somebody_new", "something else is on it"), ("error", "LittleBot has a problem"),
+])
+async def test_busy_while_something_else_has_the_screen_and_what_it_is(svc, sctx, why, words):
     if why == "game":
         sctx.games = Games()
-    elif why == "video":
-        sctx.arbiter.acquire("media", [Resource.SCREEN, Resource.FACE, Resource.AUDIO_OUT], Priority.MEDIA)
     elif why == "activity":
         sctx.activities = Activities()
-    else:
-        sctx.state.transition(RobotState.SLEEPING, "test")
+    elif why == "error":
+        sctx.state.transition(RobotState.ERROR, "test")
+    else:  # whoever holds the screen
+        sctx.arbiter.acquire(why, [Resource.SCREEN], Priority.MEDIA)
     r = await svc.show(spec())
-    assert r["ok"] is False and r["error"] == "busy" and not svc.active
+    assert r == {"ok": False, "showing": None, "error": "busy", "detail": words} and not svc.active
+
+
+async def test_every_view_that_takes_the_screen_has_its_words():
+    """The names on the screen's lease, as each view writes them (a renamed one would be "something else")."""
+    from littlebot.android.service import OWNER as ANDROID
+    from littlebot.browser.service import OWNER as BROWSER
+    from littlebot.calls.service import OWNER as CALLS
+    from littlebot.homecams.service import HomeCamService
+    from littlebot.mirror.service import OWNER as MIRROR
+    from littlebot.nanit.service import NanitService
+
+    assert {ANDROID, BROWSER, CALLS, MIRROR, NanitService.TAG, HomeCamService.TAG} <= set(S._IN_THE_WAY)
+
+
+async def test_a_card_asked_for_while_it_sleeps_shows_and_it_sleeps_on(svc, sctx, clock):
+    """From a real evening (2026-12-25): LittleBot had fallen asleep, the owner asked for cards from the dashboard, and
+    each time it answered that the screen was busy."""
+    sctx.state.transition(RobotState.SLEEPING, "idle timeout")
+    states = events(sctx, Topics.STATE_CHANGED)
+    r = await svc.show(spec(), source="tool")
+    assert r == {"ok": True, "showing": "Hello (page 1)", "error": None} and svc.active
+    clock.advance(29)
+    svc.tick()
+    assert svc.active and svc.status()["closes_in"] == 1.0  # no chat is on: as long as any card from the dashboard
+    clock.advance(1.5)
+    svc.tick()
+    assert not svc.active and sctx.arbiter.holder(Resource.SCREEN) is None  # the sleeping face is back
+    assert sctx.state.state == RobotState.SLEEPING and states == []  # it never woke up for it
 
 
 async def test_a_new_card_replaces_the_old_one(svc, sctx):
