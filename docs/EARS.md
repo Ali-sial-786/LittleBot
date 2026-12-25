@@ -82,8 +82,8 @@ at the same time (`littlebot/audio/ears/follow.py`).
   somebody else 10 % of the time after half a second of talking, 6 % after a second, 4 to 5 % after two. In a conversation its mistakes
   are put right by the voiceprints and by everything else that was said ([VOICES.md](VOICES.md#2-with-several-people-in-the-room)).
 * **"Hey LittleBot" in the middle of a conversation:** is it somebody else, who has the conversation from then on? The ears compare
-  how both sounded, and with voice recognition on their voiceprints are compared too. Each of the two is wrong up to
-  one time in ten, both together about one time in thirty.
+  how both sounded, and with voice recognition on their voiceprints are compared too. For 880 pairs of phrases, by people they
+  had never heard, each of the two was wrong up to one time in ten, both together about one time in thirty.
 * **A television that never pauses** still gets past all this now and then. With somebody reading aloud without a break, half as
   loud as the person at the microphone, 7 out of 10 answers of eight seconds were said to their end (114 of 160, simulated).
   Turning it down helps most. Or let only "stop" and "wait" interrupt LittleBot (`assistant.interrupt: stop_word`).

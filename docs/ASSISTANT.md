@@ -105,7 +105,7 @@ that is, until the conversation is over (`assistant.listen_to: starter`, `little
   something first; until then everybody is heard.
 * When it isn't sure whose words those were, it takes them, and the brain is told that they may not have been meant for it: it
   then answers only what is clearly said to LittleBot. Only between two sentences of an answer it is still saying they have to be
-  clearly yours: a television talks in every one of those pauses, and hardly any longer answer was said to its end.
+  clearly yours: a television talks in every one of those pauses, and would end many a longer answer.
 
 Everybody's words again: Who's who → **Who LittleBot listens to in a conversation** → "Everybody who talks"
 (`assistant.listen_to: anyone`), or "Only the people on this list" (`family`): then nobody else gets an answer at all.

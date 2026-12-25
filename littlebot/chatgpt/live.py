@@ -2618,7 +2618,8 @@ class LiveCall:
                     return  # off (or not set up): nothing is listened to at all
                 self._voices = CallVoices(voices, tell=self._tell_faces, spawn=self._spawn, now=self.svc._now,
                                           publish=lambda data: self._publish(Topics.VOICE_SPEAKER, data),
-                                          hide=hidden_child_name(self.ctx), one=self.one, meeting=self._meeting())
+                                          hide=hidden_child_name(self.ctx), one=self.one, meeting=self._meeting(),
+                                          playing=self._voice_game_on)
                 self._voices.start_from_wake(self.carry)
                 self._spawn(self._voices.run())
             elif not on and self._voices is not None:

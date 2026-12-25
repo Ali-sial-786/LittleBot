@@ -879,8 +879,7 @@ class VoiceSession:
     def _talks_on(self) -> bool:
         """Its voice goes on after what was just heard, and has more to say: that was said in a pause between two of its
         sentences, by somebody who didn't stop it. The one it is talking with does, by talking on. A television talks in
-        every pause: its words, let through because it wasn't clear whose they were, ended one long answer after the
-        other."""
+        every pause: its words, let through because it wasn't clear whose they were, ended many a long answer."""
         voice, audio = self._voice, self.audio
         return (self.one is not None and self.one.hears_one and self._answering() and voice is not None
                 and voice.more_to_say and bool(getattr(audio, "speaking", False))
@@ -1212,7 +1211,7 @@ class VoiceSession:
                 self._spawn(self._card_after(text, result.text, box, card_before))
             if asked_before and self.meeting is not None and said_by != "meeting" and \
                     self.meeting.questions == asked_before:  # (not when it has asked "are you the Ali I know?" since)
-                self.meeting.went_on(words if result is None else result.text)
+                self.meeting.went_on("" if result is None else result.text)  # (a quiz asks for names, too, but not theirs)
             after, asks = await self._ask_a_stranger(said_by, words if result is None else result.text, box)
             for s in _sentences(after):
                 say(s)
@@ -1411,7 +1410,7 @@ class VoiceSession:
     async def _told_name(self, text: str) -> str | None:
         """LittleBot has asked for their name: what it says to a turn that answers just that; None: the brain answers."""
         meeting = self.meeting
-        if meeting is None or self.one is None or not meeting.waiting:
+        if meeting is None or self.one is None or not meeting.waiting or self._game_waiting():
             return None
         what, name = meeting.answer(text, people.rows(self.ctx)) or ("", "")
         if what == "no":
@@ -1532,9 +1531,10 @@ class VoiceSession:
         if voices is None or not self._heard_audio:
             self._said_who(text)  # no voice to check it against: "I'm Sam" still says who is talking
             return
-        claim = _claim(self.ctx, voices, text) if text else None
+        playing = self._game_waiting()  # "It's Paris!" is an answer to the quiz then
+        claim = _claim(self.ctx, voices, text, playing) if text else None
         meeting = self.meeting
-        if meeting is not None and text and not self._game_waiting():  # ("It's Paris!" is an answer to the quiz)
+        if meeting is not None and text and not playing:
             meeting.heard(text, claim)
         if meeting is not None and meeting.waiting:
             claim = None  # (_told_name or the brain keeps it; if that forgets, _ask_a_stranger does)
@@ -1614,7 +1614,7 @@ class VoiceSession:
             claim = claimed(text, people.rows(self.ctx), robot_name=self.ctx.config.robot_name, child=_child_name(self.ctx))
         except Exception:  # noqa: BLE001
             return
-        if claim is not None and claim.person is not None:
+        if claim is not None and claim.person is not None and (claim.themselves or not self._game_waiting()):
             p = claim.person
             who = self._tracker().said(int(p["id"]), str(p["name"]), str(p.get("role") or ""), how="what they said")
             if who is not None:
@@ -2611,14 +2611,16 @@ def _child_name(ctx: Any) -> str | None:
         return None
 
 
-def _claim(ctx: Any, voices: Any, text: str) -> Any:
-    """They said who they are ("I'm Ali", "it's her dad"): the ``voices.naming.Claim``, else None."""
+def _claim(ctx: Any, voices: Any, text: str, playing: bool = False) -> Any:
+    """They said who they are ("I'm Ali", "it's her dad"): the ``voices.naming.Claim``, else None. ``playing`` a game they
+    have to say it clearly: "I'm Ali"."""
     try:
         from littlebot.voices.naming import claimed  # noqa: PLC0415
 
-        return claimed(text, voices.store.people.people(), robot_name=ctx.config.robot_name, child=_child_name(ctx))
+        claim = claimed(text, voices.store.people.people(), robot_name=ctx.config.robot_name, child=_child_name(ctx))
     except Exception:  # noqa: BLE001
         return None
+    return None if playing and claim is not None and not claim.themselves else claim
 
 
 async def _run_quiet(items: list[Any]) -> None:

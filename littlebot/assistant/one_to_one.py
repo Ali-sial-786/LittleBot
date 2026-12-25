@@ -319,7 +319,7 @@ class OneToOne:
         whether somebody talks there (None: how loud it is has to tell). -> what speech-to-text gets now (nothing as long as
         it isn't clear whose words they are, and then all of them at once), and whether they say something in it."""
         if self._everybody or not getattr(self.audio, "follows", False) and self._voices() is None:
-            return y, talking  # (there is nothing to tell anybody apart by)
+            return self._all_of_it(y, talking)  # (there is nothing to tell anybody apart by)
         piece = getattr(self.audio, "piece", None)
         if piece is None:  # the old call audio
             self._steps(np.concatenate([self._rest, y]), talking)
@@ -330,6 +330,13 @@ class OneToOne:
             self._step(room, them, others, y if piece.sent else None)
             self._expect()
         return self.partner.take()
+
+    def _all_of_it(self, y: np.ndarray, talking: bool | None) -> tuple[np.ndarray, bool | None]:
+        """Everybody is heard, and what was still kept back when that began comes first: it was said just before."""
+        self.partner.believe()
+        kept, theirs = self.partner.take()
+        rest, self._rest = self._rest, self._rest[:0]
+        return (np.concatenate([kept, rest, y]), theirs or talking) if len(kept) + len(rest) else (y, talking)
 
     def _steps(self, x: np.ndarray, talking: bool | None) -> None:
         n = len(x) // STEP * STEP

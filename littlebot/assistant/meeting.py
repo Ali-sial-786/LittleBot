@@ -107,8 +107,10 @@ _AGREES = r"(?:yes|yeah|yep|sure|ok(?:ay)?|please(?: do)?|go ahead|you (?:can|ma
           r"that(?:'d| would) be (?:nice|great|lovely|good|cool)|cool|great)"
 _DO = re.compile(rf"(?:(?:oh|well|um+|uh+)[ ,.!]+)*{_AGREES}(?:[ ,.!]+(?:{_AGREES}|then|with me|by me|thanks?|thank you))*"
                  r"[ ,.!]*", re.IGNORECASE)
-# LittleBot's own words, when they ask who somebody is
-_ASKS = re.compile(r"\b(?:names?|call you|who (?:am i|i am|i'm|are you|is this|do i)|(?:talking|speaking|chatting) (?:with|to)|"
+# LittleBot's own words, when they ask who somebody is. ("What's the name of Santa's red-nosed reindeer?" and "I wear a red
+# cape. Who am I?" don't: it was pleased to meet Rudolph.)
+_ASKS = re.compile(r"\b(?:your (?:\w+ ){0,2}names?|(?:what|which|an?|the|that) names?(?! (?:of|for|given)\b)|call you|"
+                   r"who (?:are you|you are|is this|do i)|(?:talking|speaking|chatting) (?:with|to)|"
                    r"(?:i|me|me to|i can|to) remember (?:you|it)|your voice)\b[^.!?]{0,80}\?", re.IGNORECASE)
 
 

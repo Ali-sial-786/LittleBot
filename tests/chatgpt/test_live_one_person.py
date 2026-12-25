@@ -299,6 +299,31 @@ async def test_no_is_only_an_answer_to_what_the_voice_has_asked(call) -> None:
     assert {v.name for v in voices.store.known()} == {"Sam"}
 
 
+async def test_the_answer_to_a_quiz_is_no_name(call) -> None:
+    svc, server, audio, voices = call
+    voices.store.people.add_person("Paris", "aunt")
+    games = SimpleNamespace(active=None, status=dict, hear=lambda text: False)
+    svc.ctx.skills = SimpleNamespace(get=lambda name: games if name == "voice_games" else None)
+    await connect(svc, server, called_by(KIM))
+    here = svc._call._voices  # noqa: SLF001
+    await _talk(audio, KIM, 2.0)
+    hear(server, "What's a big cat with stripes?")
+    await wait_for(lambda: any("ask for their name" in n for n in notes(server)))
+    _says(server, "That's a tiger! By the way, what's your name?")
+    await wait_for(lambda: here.meeting.waiting)
+    games.active = object()  # "let's play a quiz"
+    for turn, answer in enumerate(("It's Rudolph!", "It's Paris!"), 2):
+        await _talk(audio, KIM, 1.0)
+        hear(server, answer)
+        await wait_for(lambda n=turn: here.turns == n)
+        await asyncio.sleep(0.3)
+        _says(server, "Well done! And what's your name, said the wolf?")
+        await asyncio.sleep(0.1)
+        assert not here.meeting.waiting
+    assert not any("told you their name" in n or "Rudolph" in n for n in notes(server))
+    assert {v.name for v in voices.store.known()} == {"Sam"}
+
+
 @pytest.mark.parametrize(("answer", "sams"), [("Yes, that's me.", 2), ("No.", 1)])
 async def test_a_name_on_the_list_in_another_voice_is_checked(call, answer: str, sams: int) -> None:
     svc, server, audio, voices = call

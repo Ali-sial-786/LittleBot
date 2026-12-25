@@ -16,6 +16,7 @@ from littlebot.assistant.meeting import (
     AGAIN, AM_I, ANOTHER_TIME, ARE_YOU, BETTER, FINE, FULL, GOT_IT, JUST_NICE, KNOWN, MAY_I, NICE, QUESTIONS, RENAMED,
     SEVERAL, TAKEN, WHO_ELSE, Meeting, Strangers, wording,
 )
+from littlebot.games.voice.base import Reply
 from littlebot.games.voice.skill import VoiceGames
 from littlebot.skills.hub import SkillHub
 from littlebot.voices.likeness import Sketch
@@ -282,7 +283,13 @@ async def test_a_move_in_a_game_is_no_name() -> None:
     games = VoiceGames(svc.ctx)
     games.ask_players = False
     moves, handle = [], games.handle_utterance
-    games.handle_utterance = lambda text: (moves.append(text), handle(text))[1]
+
+    async def handled(text: str) -> Any:  # the quiz asks for a name (it was pleased to meet Rudolph)
+        moves.append(text)
+        reply = await handle(text)
+        return Reply("What is the name of the city with the Eiffel Tower?") if text == "let's play trivia" else reply
+
+    games.handle_utterance = handled
     svc.ctx.skills = SkillHub(svc.ctx, [games])
     await svc.ctx.skills.start()
     await svc.start()
@@ -292,6 +299,18 @@ async def test_a_move_in_a_game_is_no_name() -> None:
     await _conversation(svc, room, TOM)
     assert _asked(tts) == 1 and moves[1:] == ["let's play trivia", "it's Paris"] and games.active is not None
     assert _on_the_list(svc) == {"Paris": 0} and len(brain.questions) == 1
+
+
+@pytest.mark.parametrize("riddle", ["What's the name of the toy cowboy in Toy Story?", "I wear a hat and a star. Who am I?"])
+async def test_the_answer_to_a_riddle_is_no_name(riddle: str) -> None:
+    room, brain = Room(), Scripted(["It is sunny."], [riddle], ["Yes, well done!"])
+    svc, tts = room.robot(brain, ask_names=True)
+    await svc.start()
+    room.says(TOM, "what is the weather today", then=1.5)
+    room.says(TOM, "ask me a riddle please", then=1.5)
+    room.says(TOM, "it's Woody", then=1.0)
+    await _conversation(svc, room, TOM)
+    assert _asked(tts) == 1 and brain.questions[1:] == ["ask me a riddle please", "it's Woody"] and _on_the_list(svc) == {}
 
 
 async def test_no_to_something_else_doesnt_mean_id_rather_not_say() -> None:
@@ -573,8 +592,11 @@ def test_a_name_that_is_on_the_list_is_gone_into_at_once() -> None:
 
 @pytest.mark.parametrize(("said", "asks"), [
     ("So, what's your name?", True), ("And what should I call you?", True), ("Who am I talking with?", True),
-    ("Shall I remember your voice, then?", True), ("It is sunny.", False), ("What is the name.", False),
-    ("Would you like a story?", False),
+    ("Shall I remember your voice, then?", True), ("Sorry, what was the name again?", True), ("May I ask who you are?", True),
+    ("Could you tell me your first name?", True), ("What name shall I write down?", True), ("It is sunny.", False),
+    ("What is the name.", False), ("Would you like a story?", False), ("Can you name a red fruit?", False),
+    ("What's the name of Santa's reindeer with the red nose?", False), ("What are the names of the dwarfs?", False),
+    ("I'm yellow and live under the sea. Who am I?", False), ("Which of the reindeer's names comes last?", False),
 ])
 def test_its_own_words_ask_for_a_name(said: str, asks: bool) -> None:
     m = _asked_meeting()

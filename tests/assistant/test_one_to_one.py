@@ -4,8 +4,10 @@ and partner.py). ``talkers.Room`` says who talks."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 from talkers import HearingSTT, Room, begin, until_over  # tests/assistant is on the path, as for test_lipsync
 from test_session import Scripted, SlowTTS, _wait
@@ -131,7 +133,7 @@ async def test_when_nobody_can_tell_whose_words_those_were_the_brain_is_told_so(
     ("them", True, False, True),  # clearly them
 ])
 async def test_a_television_does_not_end_a_long_answer(ears: str, speaking: bool, stopped: bool, counts: bool) -> None:
-    """In doubt they are heard, and a television talks in every pause of a long answer: hardly one was said to its end."""
+    """In doubt they are heard, and a television talks in every pause of a long answer: many weren't said to their end."""
     room, brain = Room(), Scripted(["Once upon a time. ", "There was a dragon. ", "It was green."], ["What?"])
     svc, _tts = room.robot(brain, voices=False)
     svc._tts = SlowTTS()
@@ -336,6 +338,44 @@ async def test_a_voice_game_is_for_everybody(monkeypatch: Any) -> None:
     playing[0] = False
     await _wait(lambda: room.audio.whom == SAM)  # only the one who started it again
     await svc.stop_session("test")
+
+
+@pytest.mark.parametrize("ears", [True, False])
+async def test_what_is_kept_back_when_a_game_begins_isnt_lost(ears: bool) -> None:
+    """LittleBot is still finding out whose words those are, and from then on that doesn't matter any more. They were
+    never handed over: an answer to the quiz, said quickly."""
+    from littlebot.assistant.one_to_one import OneToOne
+    from littlebot.testing import speaker_tone
+
+    known = asyncio.Event()
+
+    class SlowVoices:
+        def saved(self) -> list[Any]:
+            return []
+
+        async def voiceprint(self, *_: Any) -> tuple[None, float]:
+            await known.wait()
+            return None, 0.0
+
+    one = OneToOne(voices=SlowVoices, spawn=asyncio.ensure_future)
+    one.begin(speaker_tone(SAM, 0.8), company=1.0)
+    audio = Room().audio
+    audio.follows = ears
+    one.attach(audio)
+    said = speaker_tone(KIM, 0.8)
+    out = []
+    for i in range(0, len(said), 320):
+        if i == 320 * 25:
+            assert sum(len(x) for x in out) < 320 * 3 and one.undecided_s > 0.4  # it isn't clear yet whether it is Sam
+            one.everybody(True)
+        block = said[i:i + 320]
+        audio.piece = SimpleNamespace(room=(block * 32767).astype(np.int16), them=0.4, others=0.6, talking=True, sent=True,
+                                      left_out=False) if ears else None
+        x, talking = one.hear(block, True)
+        out.append(x)
+        assert talking or not len(x)
+    assert np.allclose(np.concatenate(out), said, atol=1e-3)
+    known.set()
 
 
 async def test_somebody_else_talking_on_doesnt_keep_the_conversation_open() -> None:

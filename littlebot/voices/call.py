@@ -114,11 +114,12 @@ class CallVoices:
 
     def __init__(self, voices: Any, *, tell: Callable[[str], bool], publish: Callable[[dict[str, Any]], None],
                  spawn: Callable[[Any], Any], hide: str | None = None, now: Callable[[], float] = time.monotonic,
-                 one: Any = None, meeting: Any = None) -> None:
+                 one: Any = None, meeting: Any = None, playing: Callable[[], bool] = lambda: False) -> None:
         """``one``: whose conversation it is (littlebot/assistant/one_to_one.py); ``meeting``: somebody new is asked for
-        their name (littlebot/assistant/meeting.py). None: everybody is heard; nobody is asked."""
+        their name (littlebot/assistant/meeting.py). None: everybody is heard; nobody is asked. ``playing``: a voice game is
+        waiting for an answer ("It's Paris!")."""
         self.voices = voices
-        self.one, self.meeting = one, meeting
+        self.one, self.meeting, self.playing = one, meeting, playing
         self.tell = tell
         self.publish = publish
         self.spawn = spawn
@@ -260,6 +261,8 @@ class CallVoices:
         del frames
         people = self.voices.store.people.people()
         claim = naming.claimed(text, people, child=self.voices._child())  # noqa: SLF001 - (the little one's nickname)
+        if claim is not None and not claim.themselves and self.playing():
+            claim = None
         heard = await self.voices.analyse(pcm, CALL_RATE, min_speech_s=SHORT_MIN_SPEECH_S, take="last")
         if heard.reason not in ("ok", "unsure", "too_short", "nobody"):
             return  # switched off or no model meanwhile: nothing looked at
@@ -302,6 +305,9 @@ class CallVoices:
             meeting.not_now()
             self._asking = False
             return False
+        if self.playing():  # they'd rather play than say their name
+            meeting.waiting = self._asking = False
+            return False
         heard, voice = await one.whose(WHOSE_WAIT_S), one.partner.voice
         meeting.heard(text, claim)
         if meeting.waiting:
@@ -334,7 +340,8 @@ class CallVoices:
 
     def said(self, text: str) -> None:
         """What the voice is saying (its turn so far): once it has asked for their name, what they say next is the answer."""
-        if self._asking and self.meeting is not None and self.one is not None and self.meeting.asks(text):
+        if self._asking and self.meeting is not None and self.one is not None and self.meeting.asks(text) \
+                and not self.playing():
             self._asking = False
             self.meeting.was_asked(self.one.partner.voice)
 

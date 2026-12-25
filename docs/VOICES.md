@@ -89,7 +89,7 @@ The conversation belongs to whoever said "Hey LittleBot", known or not, until it
   speech recognition service gets silence in its place.
 * Somebody else says "Hey LittleBot": from then on it is their conversation. "Sam wants to talk to you" works too.
 * "Stop", "wait", "hold on" and "be quiet" work for everybody.
-* In a voice game everybody may answer.
+* In a voice game everybody may answer, and "It's Paris!" is an answer, not somebody's name.
 * A conversation that a button started, or that was handed over, belongs to whoever says something first. Until then
   everybody is heard.
 
