@@ -14,7 +14,6 @@ import contextlib
 import faulthandler
 import logging
 import os
-import signal
 import sys
 import tempfile
 import threading
@@ -140,6 +139,7 @@ def main(argv: Sequence[str] | None = None, *, overrides: dict[str, Any] | None 
     log.info("LittleBot %s starting (mode=%s, python=%s)", __version__, cfg.mode.value, sys.version.split()[0])
 
     from littlebot.app.robot import LittleBot
+    from littlebot.app.signals import EndSignals
 
     try:
         robot = LittleBot.create(cfg)
@@ -147,14 +147,7 @@ def main(argv: Sequence[str] | None = None, *, overrides: dict[str, Any] | None 
         log.exception("could not build LittleBot")
         return 2
 
-    def _signal(signum: int, _frame: Any) -> None:
-        robot.request_shutdown(f"signal {signum}")
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            signal.signal(sig, _signal)
-        except (ValueError, OSError):  # not on main thread / unsupported
-            pass
+    ends = EndSignals(robot.request_shutdown)
 
     if args.run_for:
         threading.Timer(args.run_for, robot.request_shutdown, args=("--run-for elapsed",)).start()
@@ -198,6 +191,7 @@ def main(argv: Sequence[str] | None = None, *, overrides: dict[str, Any] | None 
     finally:
         robot.shutdown("exit")
         ended.set()
+        ends.close()  # from here on a SIGTERM may end the process at once: everything has stopped
     if broken:
         print(f"LittleBot: {PARTS}{', '.join(broken)}", file=sys.stderr, flush=True)
         return NOT_ALL_PARTS

@@ -1,6 +1,6 @@
 # LittleBot – project status
 
-_Last updated: 2026-12-24._
+_Last updated: 2026-12-25._
 
 **Summary:** LittleBot runs on its Raspberry Pi 5 (4 GB) with the real screen, camera, microphone and speaker, talks with
 the family (through the assistant, `docs/ASSISTANT.md`, or GPT-Live), and shows cards, videos and games. **All of its more
@@ -19,6 +19,7 @@ valid; where it says that something awaits the hardware, the newer pages under `
 | **Somebody new** gets their answer, is then asked for their name, and is known the next time | whole conversations with made-up voices, unit tests | a visitor, with "Recognise family voices" on |
 | **Cards while it sleeps**: what you ask for from the dashboard comes up also when LittleBot has fallen asleep (it said "the screen is busy"), it wakes up for you, and says what is on the screen when it really is busy (`docs/SCREENS.md`) | the whole robot with a phone-sized browser, unit tests | leave it alone for ten minutes, then ask for a recipe from the phone |
 | **The dashboard in dark mode**: the chat can be read, the box to type in has room on a phone | every page in a browser, dark and light: no text under 3:1 | the Assistant page on your phone |
+| **It ends when it is told to**, whatever it is doing: a stop that came at the wrong moment was lost, and systemd had to kill LittleBot after 20 seconds (`littlebot/app/signals.py`) | the whole program ended right after its start, again and again | nothing to do |
 | **"Stop" without a conversation**: ends a song, story or timer; "stop the video" | unit tests, simulated rooms | say it during a song |
 | **Smooth voice on bad Wi-Fi**: lost packets are filled in instead of stopping the voice for 0.3 s | simulated networks from good to bad | a conversation far away from the router |
 | **Songs, stories and typed answers without crackling** while LittleBot is busy with something else: 0.3 s of sound in reserve instead of 35 ms | a real PipeWire, with the program kept very busy: 57 gaps before, none now | a song while a card is on the screen |
