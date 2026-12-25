@@ -52,7 +52,8 @@ class RoomAudio(FakeLiveAudio):
     def setup_barge_in(self, *, on_change: Any = None, same_voice: Any = None, **_: Any) -> None:
         self.changed, self.same_voice = on_change, same_voice
 
-    def follow(self, moment: Any, voiceprint: Any = None, *, more: bool = False) -> None:
+    def follow(self, moment: Any, voiceprint: Any = None, *, more: bool = False,
+               likely: float | None = None) -> None:
         if moment is None:
             self.whom = None
         elif not more:

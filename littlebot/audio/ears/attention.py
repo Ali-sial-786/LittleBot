@@ -9,7 +9,11 @@ at once, or not at all. It is over in a fraction of a second, long before the en
 for it.
 
 Losing what they said is worse than hearing a word too many (LittleBot would seem deaf), so whoever stays unclear is let
-through.
+through. Interrupting LittleBot by talking takes more: it has to be them clearly (:attr:`Attention.clearly`), or a
+television would end one long answer after the other.
+
+Who is expected to talk next counts, but only as a head start. It wears off while they talk on: a television that never
+pauses would have it for minutes.
 
 Pure logic: no sound, no clock of its own.
 """
@@ -40,6 +44,8 @@ class AttentionSettings:
     likely: float = 2.0  # before a word is heard it is them rather than somebody else (expect())
     first: float = 2.0  # whoever talks first when it has begun is even more likely them: worth so much more, if it is ...
     first_s: float = 2.5  # ... this soon
+    fades_s: float = 3.0  # what speaks for them before a word is heard is down to a third after so much talking
+    clear_s: float = 0.10  # a sure lead for so long, and it is them clearly
     lead_in_s: float = 0.16  # what is handed over begins this long before the first sign of somebody
 
 
@@ -64,6 +70,7 @@ class Attention:
         self._doubted = 0  # steps in a row that somebody else has led
         self._lowest = (0.0, 0)  # the lead when it was least like them, and how many steps ago
         self._told = 0.0
+        self._clear = 0  # steps in a row with a sure lead
 
     @property
     def somebody(self) -> bool:
@@ -73,6 +80,11 @@ class Attention:
     @property
     def since_s(self) -> float:
         return self._steps * STEP_S + self.s.lead_in_s if self.somebody else 0.0
+
+    @property
+    def clearly(self) -> bool:
+        """It is them who is talking, and that is no guess any more: they may interrupt LittleBot."""
+        return self._clear * STEP_S >= self.s.clear_s - 1e-9
 
     def expect(self, likely: float) -> None:
         """How likely it is, from the next one who talks on, that it is them (the logarithm of the odds): nearly certain
@@ -103,12 +115,15 @@ class Attention:
         self._quiet = 0 if talking else self._quiet + 1
         self._steps += 1
         if not self.somebody:
-            self.state = OPEN
+            self.state, self._clear = OPEN, 0
             return self.state
         if talking:
             now = max(-s.most, min(s.most, _odds(them) - _odds(others) + (self._told or self._before)))
             self.lead += min(1.0, STEP_S / s.smooth_s) * (now - self.lead)
+            if self._before > 0.0:
+                self._before *= math.exp(-STEP_S / s.fades_s)
         {WAITING: self._waiting, OPEN: self._open, SHUT: self._shut}[self.state]()
+        self._clear = self._clear + 1 if self.state == OPEN and self.lead >= s.sure else 0
         return self.state
 
     def _waiting(self) -> None:

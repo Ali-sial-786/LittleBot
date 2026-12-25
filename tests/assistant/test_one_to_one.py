@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from talkers import HearingSTT, Room, begin, until_over  # tests/assistant is on the path, as for test_lipsync
-from test_session import Scripted, _wait
+from test_session import Scripted, SlowTTS, _wait
 
 from littlebot.assistant.speech import STTEvent
 
@@ -33,6 +33,23 @@ async def test_only_the_one_who_started_it_is_answered() -> None:
     assert brain.questions == ["what is the weather today", "and what about tomorrow"]
     assert room.heard == brain.questions  # speech-to-text never got a word of the cat
     assert room.audio.followed[0] == (SAM, False) and room.audio.leave_out is False
+
+
+async def test_the_ears_know_from_the_start_whether_somebody_else_may_talk() -> None:
+    """Whoever talks right after "Hey LittleBot", even before a piece of the microphone was read, was taken for them."""
+    first = {}
+    for company in (0.0, 1.0):
+        room = Room()
+        svc, _tts = room.robot(Scripted(["Sunny."]))
+        heard: list[int] = []
+        follow = room.audio.follow
+        room.audio.follow = lambda *a, room=room, heard=heard, follow=follow, **kw: (
+            follow(*a, **kw), heard.append(len(room.audio.expected)))
+        room.says(SAM, "what is the weather today", then=1.0)
+        await _talk(svc, room, company=company)
+        assert heard[0] == 1  # told with the voice itself
+        first[company] = room.audio.expected[0]
+    assert first[1.0] < first[0.0]
 
 
 async def test_their_turn_ends_when_they_stop_though_somebody_talks_on() -> None:
@@ -105,6 +122,32 @@ async def test_when_nobody_can_tell_whose_words_those_were_the_brain_is_told_so(
     doubt = ["didn't quite sound like the one you are talking with" in asked for asked in brain.asked]
     assert doubt == [False, True, False]
     assert "silent" not in " ".join(tts.said)
+
+
+@pytest.mark.parametrize(("ears", "speaking", "stopped", "counts"), [
+    ("others?", True, False, False),  # the television, in a pause between two sentences
+    ("others?", False, False, True),  # LittleBot is looking something up and says nothing: that may have been them
+    ("others?", True, True, True),  # whoever it was, they stopped the voice
+    ("them", True, False, True),  # clearly them
+])
+async def test_a_television_does_not_end_a_long_answer(ears: str, speaking: bool, stopped: bool, counts: bool) -> None:
+    """In doubt they are heard, and a television talks in every pause of a long answer: hardly one was said to its end."""
+    room, brain = Room(), Scripted(["Once upon a time. ", "There was a dragon. ", "It was green."], ["What?"])
+    svc, _tts = room.robot(brain, voices=False)
+    svc._tts = SlowTTS()
+    room.says(SAM, "tell me a story", then=1.0)
+    await svc.start()
+    await begin(svc, room, SAM, company=1.0)
+    session = svc._session
+    await _wait(lambda: session._voice is not None and bool(session._voice.heard))
+    voice = session._voice
+    room.audio.speaking, room.audio.interrupted = speaking, stopped
+    room.says(TV, "and now the news from around the world", ears=ears, then=1.0)
+    await _wait(lambda: len(room.heard) == 2)
+    await asyncio.sleep(0.1)
+    assert voice.more_to_say is not counts and (session._voice is voice) is not counts
+    assert brain.questions == ["tell me a story", *["and now the news from around the world"] * counts]
+    await svc.stop_session("test")
 
 
 async def test_listening_to_anyone_is_a_setting() -> None:

@@ -891,7 +891,8 @@ class LiveAudio:
         why = "live_barge_in: off" if self.barge.mode == "off" else "needs echo cancelling"
         return f"{ec}: one at a time (half-duplex; barge-in off, {why})"
 
-    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False) -> None:
+    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False,
+               likely: float | None = None) -> None:
         """Listen to the voice heard in ``moment`` only, if this one can (:attr:`follows`)."""
 
     def told(self, theirs: bool) -> None:

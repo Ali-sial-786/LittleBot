@@ -141,13 +141,16 @@ class EarsAudio(FakeCallAudio):
         self.expected: list[float] = []
         self.session: Any = None
 
-    def follow(self, moment: Any, voiceprint: Any = None, *, more: bool = False) -> None:
+    def follow(self, moment: Any, voiceprint: Any = None, *, more: bool = False,
+               likely: float | None = None) -> None:
         who = None
         if moment is not None:
             who = max(tones(np.asarray(moment)[:STEP]).items(), key=lambda t: t[1], default=(None, 0.0))[0]
         self.followed.append((who, more))
         if not more:
             self.whom = who
+        if likely is not None:
+            self.expect(likely)
 
     def told(self, theirs: bool) -> None:
         self.told_ears.append(theirs)

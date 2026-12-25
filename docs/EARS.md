@@ -76,11 +76,17 @@ at the same time (`littlebot/audio/ears/follow.py`).
 
 * It gets to know the voice better while the conversation goes on, and a voiceprint, if **Recognise family voices** is on,
   helps it from the first syllable.
-* While LittleBot talks, only the voice it follows turns LittleBot's down and stops it. Somebody else at the table, or the
-  television, doesn't.
+* While LittleBot talks, somebody who may be the one it is talking with turns its voice down, and stops it as soon as that is
+  clear. Somebody else at the table doesn't stop it.
 * It knows a voice after a fraction of a second, but not always: with people it had never heard before it took somebody for
   somebody else 10 % of the time after half a second of talking, 6 % after a second, 4 to 5 % after two. In a conversation its mistakes
   are put right by the voiceprints and by everything else that was said ([VOICES.md](VOICES.md#2-with-several-people-in-the-room)).
+* **"Hey LittleBot" in the middle of a conversation:** is it somebody else, who has the conversation from then on? The ears compare
+  how both sounded, and with voice recognition on their voiceprints are compared too. Each of the two is wrong up to
+  one time in ten, both together about one time in thirty.
+* **A television that never pauses** still gets past all this now and then. With somebody reading aloud without a break, half as
+  loud as the person at the microphone, 7 out of 10 answers of eight seconds were said to their end (114 of 160, simulated).
+  Turning it down helps most. Or let only "stop" and "wait" interrupt LittleBot (`assistant.interrupt: stop_word`).
 * The moment of the voice stays in memory for as long as the conversation lasts, and is never compared with anything saved.
 
 ## What it gets used to by itself
@@ -108,9 +114,9 @@ at the same time (`littlebot/audio/ears/follow.py`).
 * A cough, a clatter or a baby's babbling turns the voice down for a moment, no more.
 * If you didn't mean to interrupt, say "sorry, go on", and it carries on with what it was saying. The same helps when it
   stopped although nobody said anything.
-* With several people in the room only the one it is talking with can talk over it (`assistant.interrupt_voices`). "Stop",
-  "wait", "hold on" and "be quiet" work for everybody, and so does "Hey LittleBot": whoever says it has the conversation from
-  then on.
+* With several people in the room only the one it is talking with can talk over it (`assistant.interrupt_voices`). When its ears
+  can't tell yet whose voice that is, LittleBot's gets softer and talks on until they can. "Stop", "wait", "hold on" and "be quiet"
+  work for everybody at once, and so does "Hey LittleBot": whoever says it has the conversation from then on.
 
 **Between conversations**, also while it sings, tells a story, or shows a video:
 

@@ -176,6 +176,45 @@ def test_whoever_goes_on_right_after_hey_littlebot_is_them() -> None:
     assert goes(a, unlike, 0.7)[-1] == OPEN and goes(b, unlike, 0.7)[-1] == SHUT
 
 
+def test_the_head_start_wears_off_while_they_talk_on() -> None:
+    """A television that never pauses, right after "Hey LittleBot"."""
+    a, unlike = Attention(), (0.2, 0.85)
+    states = goes(a, unlike, 6.0)
+    assert states[round(0.7 / STEP_S)] == OPEN and states[-1] == SHUT
+    assert 1.0 < states.index(SHUT) * STEP_S < 4.0 and OPEN not in states[states.index(SHUT):]
+    a = Attention()
+    states = goes(a, SOME, 20.0)  # they themselves need no head start to be heard for as long as they like
+    assert SHUT not in states and a.clearly
+    a = later(-2.0)  # nor does it get any better for somebody who isn't expected: clear is clear, the rest stays out
+    assert goes(a, tuple(reversed(SOME)), 20.0)[-1] == SHUT
+
+
+def test_to_interrupt_littlebot_it_has_to_be_them_clearly() -> None:
+    a = later(0.0)
+    assert not a.clearly
+    states = goes(a, UNCLEAR, 2.0)
+    assert states[-1] == OPEN and not a.clearly  # what they say is handed over, but that is all
+    goes(a, CLEAR, 0.3)
+    assert a.clearly
+    goes(a, (0.05, 0.97), 0.1)
+    assert a.state == OPEN and not a.clearly  # somebody else takes over: it is over with that at once
+    a = later()
+    for step in range(1, 20):
+        a.step(*CLEAR)
+        if a.clearly:
+            break
+    assert 0.1 <= step * STEP_S <= 0.25  # no quicker, and hardly any later, than they are handed over
+    goes(a, (0.0, 0.0), 0.5)
+    assert not a.clearly
+    a = later()
+    goes(a, (0.05, 0.97), 1.0)
+    a.told(True)  # a voiceprint knows better
+    assert goes(a, SOME, 0.12)[-1] == OPEN and a.clearly
+    a.told(False)
+    a.step(*SOME)
+    assert not a.clearly
+
+
 def test_a_voiceprint_puts_the_ears_right() -> None:
     a = later()
     a.told(True)
@@ -259,6 +298,13 @@ def test_everything_is_handed_over_to_who_knows_better(people) -> None:
     room.run(5.0)
     assert share(said(room, *a), "sent") == 1.0
     assert np.mean([p.others for p in said(room, a[0] + 0.5, a[1])]) > 0.6
+
+
+def test_whom_to_expect_is_known_from_the_first_moment_on(people) -> None:
+    room = Room(np.zeros(EARS, dtype=np.float32) + 1e-4)
+    assert room.engine.follow(people["moment"], likely=-1.0)
+    assert room.engine._one.attention._likely == -1.0
+    assert room.engine.follow(people["other_moment"]) and room.engine._one.attention._likely == -1.0  # (as told last)
 
 
 @pytest.mark.parametrize(("who", "anybody", "stops"), [("more", False, True), ("other", False, False), ("other", True, True)])
@@ -470,8 +516,11 @@ class Engine:
         self.told_: list[tuple[str, Any]] = []
         self.is_open = False
 
-    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False) -> None:
+    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False,
+               likely: float | None = None) -> None:
         self.told_.append(("follow", (moment, voiceprint, more, self.is_open)))
+        if likely is not None:
+            self.expect(likely)
 
     def told(self, theirs: bool) -> None:
         self.told_.append(("told", theirs))
@@ -506,10 +555,11 @@ def test_the_process_is_told_whom_the_conversation_is_with_before_it_begins() ->
         for m in messages:
             host.handle(m)
 
-    say(*_whom(moment, voiceprint, False), b"J" + json.dumps(order).encode())
+    say(*_whom(moment, voiceprint, False, -0.98765), b"J" + json.dumps(order).encode())
     engine = host._duplex
-    (what, (m, v, more, was_open)), = engine.told_
-    assert what == "follow" and not more and not was_open  # from its first moment on
+    (what, (m, v, more, was_open)), expected = engine.told_
+    assert what == "follow" and not more and not was_open and expected == ("expect", -0.988)  # from its first moment on
+    del engine.told_[1:]
     assert np.allclose(m, moment, atol=1e-4) and np.allclose(v, voiceprint, atol=1e-4)
     say(*_whom(moment[:8000], None, True), b'J{"do": "told", "theirs": false}', b'J{"do": "expect", "likely": -1.5}',
         *_whom(None, None, False))

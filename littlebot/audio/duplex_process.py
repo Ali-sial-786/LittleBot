@@ -129,13 +129,15 @@ def _order(do: str, **args: Any) -> bytes:
     return b"J" + json.dumps({"do": do, **args}).encode()
 
 
-def _whom(moment: np.ndarray | None, voiceprint: np.ndarray | None, more: bool) -> list[bytes]:
+def _whom(moment: np.ndarray | None, voiceprint: np.ndarray | None, more: bool,
+          likely: float | None = None) -> list[bytes]:
     """The messages for :meth:`Duplex.follow`: the moment in parts, then the order itself."""
+    likely = None if likely is None else round(float(likely), 3)
     if moment is None:
-        return [_order("follow", voiceprint=None, more=False)]
+        return [_order("follow", voiceprint=None, more=False, likely=likely)]
     numbers = None if voiceprint is None else [round(float(x), 5) for x in voiceprint]
     return [*(b"M" + _pcm(moment[i:i + _AT_ONCE]) for i in range(0, len(moment), _AT_ONCE)),
-            _order("follow", voiceprint=numbers, more=more)]
+            _order("follow", voiceprint=numbers, more=more, likely=likely)]
 
 
 def _pcm(pcm: np.ndarray) -> bytes:
@@ -217,9 +219,9 @@ class Host:
             getattr(d, do)(**msg)
         return True
 
-    def _follow(self, voiceprint: list[float] | None, more: bool) -> None:
+    def _follow(self, voiceprint: list[float] | None, more: bool, likely: float | None = None) -> None:
         moment, self._moment = np.concatenate(self._moment) if self._moment else None, []
-        whom = {"moment": moment, "more": more,
+        whom = {"moment": moment, "more": more, "likely": likely,
                 "voiceprint": None if voiceprint is None else np.array(voiceprint, dtype=np.float32)}
         if self._duplex is not None:
             self._duplex.follow(**whom)
@@ -727,9 +729,10 @@ class DuplexProcess:
     def understood(self, level: float | None = None) -> None:
         self._say("understood", level=level)
 
-    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False) -> None:
+    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False,
+               likely: float | None = None) -> None:
         """:meth:`Duplex.follow`; right before :meth:`open`: for the conversation it opens."""
-        whom = _whom(moment, voiceprint, more)
+        whom = _whom(moment, voiceprint, more, likely)
         with self._out_lock:
             if not self._call.is_open:
                 self._whom = [] if more else whom  # (more of whom? of nobody the next conversation knows)

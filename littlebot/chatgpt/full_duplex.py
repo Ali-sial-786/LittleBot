@@ -139,7 +139,7 @@ class FullDuplexAudio(la.LiveAudio):
             tries += 1
             whom = self._whom
             if whom is not None:
-                e.follow(*whom)  # (every time: whoever can't be opened forgets it)
+                e.follow(*whom, likely=self._likely)  # (every time: whoever can't be opened forgets it)
             try:
                 e.open(self.mic_spec, self.speaker_spec, self)
                 break
@@ -151,8 +151,8 @@ class FullDuplexAudio(la.LiveAudio):
                 time.sleep(la.OPEN_RETRY_STEP_S)
         self._listens = True
         if self._whom is not whom:  # more is known of the voice than when it began to open (follow(), meanwhile)
-            e.follow(*(self._whom or (None,)))
-        if self._likely is not None:
+            e.follow(*(self._whom or (None,)), likely=self._likely)
+        elif self._likely is not None:
             e.expect(self._likely)
         if self._muted:
             e.mute()
@@ -188,11 +188,15 @@ class FullDuplexAudio(la.LiveAudio):
         """Only one voice is handed over now."""
         return self._whom is not None and not self._deaf
 
-    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False) -> None:
+    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False,
+               likely: float | None = None) -> None:
         """The conversation is with the voice heard in ``moment`` (16 kHz float32, they alone): only what it says is
         handed over from now on, and only it interrupts the voice (a stop word works for everybody all the same).
-        ``voiceprint``: theirs, if known; ``more``: another moment of the voice it follows already; None: everybody
-        again. Also before :meth:`open`, and kept when the devices are opened again."""
+        ``voiceprint``: theirs, if known; ``more``: another moment of the voice it follows already; ``likely``: as in
+        :meth:`expect`, from the first moment on; None: everybody again. Also before :meth:`open`, and kept when the
+        devices are opened again."""
+        if likely is not None:
+            self._likely = likely
         if moment is None:
             self._whom = None
         elif more and self._whom is not None:
@@ -201,7 +205,7 @@ class FullDuplexAudio(la.LiveAudio):
         else:
             self._whom = np.array(moment, dtype=np.float32), voiceprint
         if self._listens:  # (else _open_streams tells them: ears that aren't open keep it for whoever opens them next)
-            self.engine.follow(moment, voiceprint, more=more)
+            self.engine.follow(moment, voiceprint, more=more, likely=likely)
 
     def told(self, theirs: bool) -> None:
         """Whoever is talking now is the one it follows, or isn't (their voiceprint says so): the ears were wrong."""

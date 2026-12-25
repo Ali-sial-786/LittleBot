@@ -424,13 +424,16 @@ class Duplex:
                     self._chimes.appendleft(head[k:])
         return out
 
-    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False) -> bool:
+    def follow(self, moment: np.ndarray | None, voiceprint: np.ndarray | None = None, *, more: bool = False,
+               likely: float | None = None) -> bool:
         """The conversation is with the voice heard in ``moment`` (16 kHz float32, they alone, as :attr:`Piece.room` or
         the wake word had it): from now on only what it says is handed over, and only it interrupts LittleBot's voice (a
         stop word still works for everybody). ``voiceprint``: theirs, if known (littlebot/voices/). ``more``: another
-        moment of the voice it follows already, to know it better. None: everybody again. May be told before
-        :meth:`open`; forgotten with :meth:`close`. False: the moment is too short to go by, or the network that does it
-        can't be used: everybody is heard then."""
+        moment of the voice it follows already, to know it better. ``likely``: as in :meth:`expect`, from the first
+        moment on. None: everybody again. May be told before :meth:`open`; forgotten with :meth:`close`. False: the
+        moment is too short to go by, or the network that does it can't be used: everybody is heard then."""
+        if likely is not None:
+            self.expect(likely)
         one = self._one
         if moment is None:
             if one is not None:
@@ -700,7 +703,8 @@ class Duplex:
         before = over.state
         what = over.step(likely, level, at, voice_on=voice_on and self.settings.can_stop,
                          turned_down=self._is_low(at), pitch=pitch, theirs=True if whose is None else whose.talking,
-                         since_s=0.0 if whose is None else whose.attention.since_s)
+                         since_s=0.0 if whose is None else whose.attention.since_s,
+                         clearly=whose is None or whose.attention.clearly)
         talk = over.talk
         speech = talk is not None and at - talk.last < 0.1
         self._talking |= speech and (one is None or one.state != SHUT)

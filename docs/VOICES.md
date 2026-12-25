@@ -108,9 +108,11 @@ voiceprints are made, nobody is recognised, nothing is saved and nobody is asked
 and also while two people talk at once ([EARS.md](EARS.md#one-voice-among-several)). And every second of talking gets a
 voiceprint, by two models. Each of them takes somebody for somebody else in about one second out of twenty, so neither
 decides alone: LittleBot weighs all that was said in the conversation, by whom it may have been, and gets to know the
-others' voices as well as the one it is talking with (`who_said.py`). What is clear goes to speech recognition while it is
-being said. What isn't is kept for the moment it takes to be clear, then handed over all at once or left out. In doubt it is
-handed over, because an assistant that doesn't hear you is worse than one that hears a word too many, and the brain is told
+others' voices as well as the one it is talking with (`who_said.py`). When somebody begins to talk, their first second waits
+for its voiceprint. If it is the one LittleBot is talking with, speech recognition gets it at once and whole, and everything
+they go on to say while they say it. (It takes sound faster than it is said, so nobody has to wait for an answer because of
+this.) If it is somebody else, it gets silence. What isn't clear is kept back until it is, for a few seconds at most. In doubt it
+is handed over, because an assistant that doesn't hear you is worse than one that hears a word too many, and the brain is told
 that it may not have been meant for it.
 
 **How well that works.** Measured on a computer, **not on the robot yet**: 160 conversations made of recordings of 40 people
@@ -250,6 +252,7 @@ and the Pi's timing and memory.
 | It names the wrong person | Delete that person's voice (**Forget voice**) and record again. `voices.sure` (0.9) in `config/local.yaml` is how sure it has to be: 0.95 makes it more careful |
 | It picks up other people's words | Is **Recognise family voices** on, with both models there (Who's who says so)? Then begin with "Hey LittleBot" in your normal voice: that is what it goes by. People whose voice is on Who's who are told apart best |
 | It doesn't answer somebody it should | Only the voice that said "Hey LittleBot" is heard: say it yourself, also in the middle of somebody else's conversation. With **Only the people on this list** nobody new gets an answer |
+| The television stops its answers | Turn it down, that helps most. Or let only "stop", "wait", "hold on" and "be quiet" interrupt it: `.venv/bin/python scripts/set_config.py assistant.interrupt stop_word`, then `systemctl --user restart littlebot` |
 | It lost me in the middle of the conversation | Say "Hey LittleBot" again. Please tell us, with the line `the one it talked with: ...` from the log (below): it says how much was yours and how much was left out |
 | It asked somebody for their name whom it should know | It wasn't sure enough yet: say the name again. It is them (their voice is compared), and now it knows them better |
 | It doesn't ask somebody new for their name | It only does with **Recognise family voices** and **Ask new people for their name** on and LittleBot listening to "Whoever started the conversation"; once in a conversation, after about 2 s of their voice; and not again when they'd rather not say (until LittleBot is restarted) |

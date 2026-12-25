@@ -468,7 +468,7 @@ async def test_the_voice_it_follows_is_kept_when_the_devices_are_opened_again(ma
     t = make()
     t.hooks()
     a, got = t.audio, []
-    monkeypatch.setattr(a.engine, "follow", lambda moment, voiceprint=None, *, more=False: got.append(
+    monkeypatch.setattr(a.engine, "follow", lambda moment, voiceprint=None, *, more=False, likely=None: got.append(
         (None if moment is None else len(moment), voiceprint is not None, more)))
     moment, voiceprint = np.full(12000, 0.1, dtype=np.float32), np.ones(512, dtype=np.float32) / np.sqrt(512)
     assert a.follows and not a.following
@@ -508,7 +508,7 @@ async def test_what_is_learned_of_the_voice_while_the_devices_open_reaches_the_e
             told.append("open")
 
         audio.engine.open = slow
-        audio.engine.follow = lambda moment, voiceprint=None, *, more=False: told.append(
+        audio.engine.follow = lambda moment, voiceprint=None, *, more=False, likely=None: told.append(
             (len(moment), voiceprint is not None, more))
         audio.follow(moment)
 
@@ -534,7 +534,7 @@ async def test_somebody_who_says_its_name_is_the_one_it_follows_then(make, caplo
     assert t.what == ["named"] and t.events[0][1]["them"] is False and t.events[0][1]["samples"] is said
     assert "somebody else said LittleBot's name" in caplog.text
     got = []
-    a.engine.follow = lambda moment, voiceprint=None, *, more=False: got.append((moment, voiceprint, more))
+    a.engine.follow = lambda moment, voiceprint=None, *, more=False, likely=None: got.append((moment, voiceprint, more))
     a.reopen()
     assert len(got) == 1 and np.allclose(got[0][0], said) and got[0][1] is None  # (not the other one's voiceprint)
     a.close()
@@ -548,7 +548,7 @@ async def test_their_own_hey_littlebot_is_another_moment_of_their_voice(make, mo
     a._event("named", {"samples": np.full(9600, 0.2, dtype=np.float32), "them": True, "alike": 4.5})  # noqa: SLF001
     await t.tick()
     assert t.events[-1][0] == "named" and t.events[-1][1]["them"] is True and t.events[-1][1]["alike"] == 4.5
-    monkeypatch.setattr(a.engine, "follow", lambda moment, voiceprint=None, *, more=False: got.append(
+    monkeypatch.setattr(a.engine, "follow", lambda moment, voiceprint=None, *, more=False, likely=None: got.append(
         (moment, voiceprint, more)))
     a.reopen()
     (moment, kept, more), = got
@@ -558,7 +558,8 @@ async def test_their_own_hey_littlebot_is_another_moment_of_their_voice(make, mo
 
 
 async def test_who_is_expected_to_talk_is_kept_when_the_devices_are_opened_again(make, monkeypatch):
-    expected: list[tuple[str, float]] = []
+    """... and is known from the first moment on: whoever begins to talk right then would be taken for them."""
+    expected: list[tuple[str, float | None]] = []
 
     def prepare(audio: FullDuplexAudio) -> None:
         opens = audio.engine.open
@@ -569,15 +570,19 @@ async def test_who_is_expected_to_talk_is_kept_when_the_devices_are_opened_again
 
         audio.engine.open = opening
         audio.engine.expect = lambda likely: expected.append(("expect", likely))
-        audio.follow(np.full(12000, 0.1, dtype=np.float32))
+        audio.engine.follow = lambda *_a, likely=None, **_kw: expected.append(("follow", likely))
+        audio.follow(np.full(12000, 0.1, dtype=np.float32), likely=0.5)
         audio.expect(-1.5)
         assert expected == []  # (the ears aren't open: they would forget it)
 
     t = make(prepare=prepare)
-    assert expected == [("open", 0.0), ("expect", -1.5)]
+    assert expected == [("follow", -1.5), ("open", 0.0), ("expect", -1.5)]
     t.audio.expect(2.0)
     t.audio.reopen()
-    assert expected[2:] == [("expect", 2.0), ("open", 0.0), ("expect", 2.0)]
+    assert expected[3:] == [("expect", 2.0), ("follow", 2.0), ("open", 0.0), ("expect", 2.0)]
+    t.audio.follow(np.full(12000, 0.2, dtype=np.float32), likely=1.0)  # somebody else has it now
+    t.audio.reopen()
+    assert expected[7:] == [("follow", 1.0), ("follow", 1.0), ("open", 0.0), ("expect", 1.0)]
     t.audio.close()
 
 

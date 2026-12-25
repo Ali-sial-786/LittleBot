@@ -299,6 +299,21 @@ def test_somebody_clear_is_noticed_at_once_and_stops_the_voice_a_moment_later():
     assert duck <= 0.05 and 0.2 <= hold <= 0.3 and d.over.state == HELD
 
 
+def test_somebody_who_may_be_the_one_it_talks_with_turns_it_down_and_stops_it_only_when_that_is_clear():
+    """A television is somebody clear, too, and now and then sounds like them for a moment."""
+    over = TalkOver()
+
+    def talks(seconds: float, at: float, clearly: bool) -> list[str]:
+        steps = (over.step(0.97, 0.05, at + 0.01 * i, voice_on=True, turned_down=over.softer >= 1.0, pitch=120.0,
+                           clearly=clearly) for i in range(round(100 * seconds)))
+        return [what for what in steps if what]
+
+    assert talks(3.0, 0.0, False) == ["duck"] and over.state != HELD
+    assert talks(0.02, 3.0, True) == ["hold"] and over.state == HELD
+    over = TalkOver()
+    assert talks(0.5, 0.0, False) == ["duck"] and over.stop_now(0.5) is not None and over.state == HELD  # a stop word would
+
+
 def test_the_voice_gets_softer_with_the_evidence():
     d = Driver()
     seen = []

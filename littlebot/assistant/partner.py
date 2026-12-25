@@ -444,9 +444,10 @@ class Partner:
         return turn
 
 
-def was_theirs(turn: Sequence[Part]) -> bool:
-    """That turn was (partly) theirs: always, unless all of it was somebody else."""
-    return any(p.odds >= IN_DOUBT for p in turn) or not turn
+def was_theirs(turn: Sequence[Part], least: float = IN_DOUBT) -> bool:
+    """That turn was (partly) theirs: always, unless all of it was somebody else. ``least``: the odds from which on a part
+    of it counts as theirs."""
+    return any(p.odds >= least for p in turn) or not turn
 
 
 _SILENCE = np.zeros(STEP, dtype=np.float32)

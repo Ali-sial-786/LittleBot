@@ -146,7 +146,6 @@ class TalkOver:
     WEARY = 1.5  # after a false first sign the next one needs this much more ...
     WEARIEST = 6.0  # ... at most this
     WEARY_S = 45.0  # and it wears off in about this time
-    WHO_S = 0.6  # after this much speech it stops for somebody it still can't tell from the one it is talking with
     BEGINS_S = 0.35  # silent for longer than this, the voice begins anew; shorter: a pause in what it says
     HARDER = 2.0  # stopped by mistake: the next one needs this many times more (speech and evidence) ...
     MISTAKES = 3  # ... and again after the next mistake, at most this often
@@ -176,11 +175,12 @@ class TalkOver:
 
     # ---------------------------------------------------------------- every 10 ms
     def step(self, likely: float | None, level: float, at: float, *, voice_on: bool, turned_down: bool,
-             pitch: float = 0.0, theirs: bool | None = True, since_s: float = 0.0) -> str | None:
+             pitch: float = 0.0, theirs: bool | None = True, since_s: float = 0.0, clearly: bool = True) -> str | None:
         """``likely``: 0..1, a person is talking (None: can't tell at the moment); ``level``: how loud (RMS); ``at``:
         when (seconds); ``voice_on``: LittleBot's voice can be heard; ``turned_down``: and what is heard of it is the
         turned-down voice already; ``pitch``: of what is left without LittleBot's voice, in Hz (0: none). ``theirs``: it is
-        the one LittleBot talks with, and has been for ``since_s`` (False: somebody else; None: can't tell yet)."""
+        the one LittleBot talks with, and has been for ``since_s`` (False: somebody else; None: can't tell yet); only when
+        that is ``clearly`` so does the voice stop for their talking."""
         self._at = at
         if voice_on and self._silent * HOP_S > self.BEGINS_S:
             self._afresh()  # whoever was talking until now didn't talk over it
@@ -213,7 +213,7 @@ class TalkOver:
         if self.stopped_by is not None:  # (`through`) the owner is waiting for their words
             self.state, self.softer = DUCKED, 1.0
             return None
-        if talk is not None and self._is_sure(talk):
+        if talk is not None and clearly and self._is_sure(talk):
             self.state, self.stopped_by = DUCKED if self.s.through else HELD, talk
             self.softer = 1.0
             self.holds += self.state == HELD
@@ -304,8 +304,6 @@ class TalkOver:
 
     def _is_sure(self, talk: Talk) -> bool:
         if talk.sounds_young or talk.in_vain or self.is_far(talk):
-            return False
-        if talk.theirs is None and talk.speech_s < self.WHO_S:
             return False
         harder = self.HARDER ** math.ceil(self._mistakes)
         need = self.s.speech_s * (0.7 if talk.grown_up else 1.0) * harder

@@ -29,7 +29,7 @@ from typing import Any
 
 import numpy as np
 
-from littlebot.assistant.partner import STEP, Part, Partner, was_theirs
+from littlebot.assistant.partner import IN_DOUBT, STEP, Part, Partner, was_theirs
 from littlebot.audio import dsp
 from littlebot.voices.likeness import Sketch, first
 
@@ -44,7 +44,7 @@ FOLLOW_KNOWN_S = 10.0  # the ears get to know their voice better until so much o
 SAME_PERSON, NOT_THEM = 1.0, -3.0  # odds (littlebot/voices/likeness.py): it is them after all; it surely isn't
 # Two "Hey LittleBot" by one person? What the voiceprints' odds and the ears' are worth, and from what sum on it was.
 PRINT_WORTH, EARS_WORTH, ONE_PERSON = 0.6, 0.75, 1.0
-DOUBT = 1.0  # ... below this for every part of a turn, the brain is told that it may have been somebody else
+DOUBT = 1.0  # ... below this for every part of a turn, it may well have been somebody else: the brain is told so
 LOUD = 0.01  # somebody talks there (RMS), when nobody can say it better
 MOMENT_S = 6.0  # of their voice, kept for when the ears have to begin again
 TELL_EARS = 2.0  # odds from which on the ears are told that they are wrong about who is talking
@@ -131,12 +131,15 @@ class OneToOne:
         audio = self.audio
         if audio is None or not getattr(audio, "follows", False):
             return
+        likely = None if more else self.partner.likely  # (they expect them far too much until they are told)
         try:
-            audio.follow(self._moment if sound is None else sound, first(self.partner.voice.voiceprint), more=more)
+            audio.follow(self._moment if sound is None else sound, first(self.partner.voice.voiceprint), more=more,
+                         likely=likely)
         except Exception:  # noqa: BLE001 - everybody is heard then, as before
             log.warning("assistant: following one voice failed", exc_info=True)
+            likely = None
         if not more:
-            self._expected = None
+            self._expected = likely
 
     async def _know(self, partner: Partner, moment: np.ndarray) -> None:
         """The voiceprint of the wake phrase."""
@@ -420,9 +423,9 @@ class OneToOne:
         if words and not self.begun and not self._everybody:
             self._check(self._adopt(turn))
 
-    async def was_theirs(self, words: bool = True, wait_s: float = WAIT_S) -> bool:
-        """A turn has just ended (``words``: with something said in it): True unless somebody else said it. Waits
-        ``wait_s`` at most for the voiceprints."""
+    async def was_theirs(self, words: bool = True, wait_s: float = WAIT_S, *, clearly: bool = False) -> bool:
+        """A turn has just ended (``words``: with something said in it): True unless somebody else said it (``clearly``:
+        or may well have). Waits ``wait_s`` at most for the voiceprints."""
         partner = self.partner
         turn = self._turn = partner.turn_ended()
         if self._everybody:
@@ -436,7 +439,7 @@ class OneToOne:
             if words:
                 await self._adopt(turn)
             return True
-        if was_theirs(turn):
+        if was_theirs(turn, DOUBT if clearly else IN_DOUBT):
             return True
         self.turned_away += 1
         return False

@@ -796,7 +796,8 @@ class VoiceSession:
                             self._set_phase("listening")
                         return
                     family_check = None  # theirs: nothing more to wait for
-            if self.one is not None and not await self.one.was_theirs(bool(text)) and text and not self._says_stop(text):
+            if self.one is not None and not await self.one.was_theirs(bool(text), clearly=self._talks_on()) \
+                    and text and not self._says_stop(text):
                 self._from_somebody_else(text)
                 return
             by_floor = self.one is None or not self.one.hears_one
@@ -874,6 +875,16 @@ class VoiceSession:
         self._learned_first = ""
         self._hands += 1
         self._deadline = max(self._deadline, self._now() + self.cfg.first_words_seconds)
+
+    def _talks_on(self) -> bool:
+        """Its voice goes on after what was just heard, and has more to say: that was said in a pause between two of its
+        sentences, by somebody who didn't stop it. The one it is talking with does, by talking on. A television talks in
+        every pause: its words, let through because it wasn't clear whose they were, ended one long answer after the
+        other."""
+        voice, audio = self._voice, self.audio
+        return (self.one is not None and self.one.hears_one and self._answering() and voice is not None
+                and voice.more_to_say and bool(getattr(audio, "speaking", False))
+                and not getattr(audio, "interrupted", False))
 
     def _from_somebody_else(self, text: str) -> None:
         """A turn by somebody else than the one it is talking with: no answer, and whatever it is saying goes on."""

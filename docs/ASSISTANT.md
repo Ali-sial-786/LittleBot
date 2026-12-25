@@ -95,8 +95,8 @@ that is, until the conversation is over (`assistant.listen_to: starter`, `little
   how often it is wrong).
 * What others say isn't sent to speech-to-text at all: silence takes its place. So it doesn't end up in your question, your turn
   ends when *you* stop talking however much they go on, and nobody else gets an answer.
-* Only you can talk over its voice (`assistant.interrupt_voices: starter`). "Stop", "wait", "hold on" and "be quiet" still work
-  for everybody.
+* Only you can talk over its voice (`assistant.interrupt_voices: starter`): it stops as soon as it is clear that it is you. "Stop",
+  "wait", "hold on" and "be quiet" work for everybody.
 * Others talking don't keep the conversation open: 8 seconds without a word from you, and it goes back to waiting for "Hey
   LittleBot".
 * **Somebody else's turn:** they say "Hey LittleBot", also in the middle of the conversation, and it is theirs. "Sam wants
@@ -104,7 +104,8 @@ that is, until the conversation is over (`assistant.listen_to: starter`, `little
 * In a voice game everybody may answer. A conversation that a button started, or that was handed over, belongs to whoever says
   something first; until then everybody is heard.
 * When it isn't sure whose words those were, it takes them, and the brain is told that they may not have been meant for it: it
-  then answers only what is clearly said to LittleBot.
+  then answers only what is clearly said to LittleBot. Only between two sentences of an answer it is still saying they have to be
+  clearly yours: a television talks in every one of those pauses, and hardly any longer answer was said to its end.
 
 Everybody's words again: Who's who → **Who LittleBot listens to in a conversation** → "Everybody who talks"
 (`assistant.listen_to: anyone`), or "Only the people on this list" (`family`): then nobody else gets an answer at all.
