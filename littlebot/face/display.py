@@ -40,14 +40,14 @@ from typing import Any, Callable, Coroutine
 from littlebot.core.watchdog import under_systemd
 from littlebot.face import edge_controls as EC
 from littlebot.face.battery_badge import BatteryBadge, draw_badge
+from littlebot.face.touch import FOLLOW_HOLD, Reaction, Touch
 
 log = logging.getLogger("littlebot.face.display")
 
-# Cause-and-effect for a baby: tapping the face (on the robot's touch screen,
-# i.e. when not in simulator mode) makes LittleBot giggle and bounce.
+# Cause-and-effect for a baby: touching the face (on the robot's touch screen, i.e. when not in simulator mode) makes
+# LittleBot giggle and bounce; its eyes follow a finger, and it likes being stroked (littlebot/face/touch.py).
 TAP_REACTION_ENABLED = True
 TAP_REACTION_SOUND = "giggle"
-TAP_COOLDOWN_SECONDS = 1.5
 # Holding a finger still anywhere on the screen this long opens LittleBot's settings (littlebot/screens/cards/
 # settings.py: volume, brightness, the cameras, the games...), over the face, a card or a game. A plain tap still
 # giggles: babies tap the face all the time and rest a hand on it; a finger kept still this long is a grown-up's.
@@ -56,7 +56,8 @@ TAP_COOLDOWN_SECONDS = 1.5
 SETTINGS_HOLD_SECONDS = 3.0
 HOLD_RING_FROM = 1.0
 HOLD_RING_R = 64  # px on the 1024x600 screen (scaled with the face)
-DOUBLE_TAP_SECONDS = 0.45  # two taps on the idle face this close together: today at a glance
+DOUBLE_TAP_SECONDS = 0.45  # two taps on the idle face this close together: today at a glance ...
+THIRD_TAP_SECONDS = 0.3  # ... unless a third comes right after them: that is a child drumming on the face
 LONG_PRESS_SLOP = 0.04  # of the face width: a finger that wanders further is not holding still
 # A resistive touch screen (the old 3.5" one) often flickers as a finger lands: down, up, down again within a few
 # ms. A lift is held back this long; a press again near it (TOUCH_BOUNCE_PX) means the finger never left. The 7"
@@ -436,7 +437,9 @@ class DisplayLoop:
         self._status_t = 0.0
         self._motion: dict[str, Any] | None = None
         self._motion_t = 0.0
-        self._last_tap = 0.0
+        self.touch = Touch()
+        self._last_tap_up = float("-inf")
+        self._taps_in_a_row = 0
         self._fonts: dict[int, Any] = {}
         self._errors = 0
         self._lost = False  # the screen went away under the window
@@ -682,6 +685,7 @@ class DisplayLoop:
                 if not self._handle_events():
                     return "lost" if self._lost else "quit"
                 self.check_long_press(now)
+                self.check_double_tap(now)
                 self.check_edges(now)
                 t0 = time.perf_counter()
                 self._run_timers(now)
@@ -1215,6 +1219,8 @@ class DisplayLoop:
             self._card_pointer("drag", pos)
         r = self.face_rect
         nx, ny = (pos[0] - r.x) / max(1, r.w), (pos[1] - r.y) / max(1, r.h)
+        if buttons and buttons[0]:
+            self._finger_slides(nx, ny)
         for name in ("_press", "_hold"):  # a finger that wanders is neither a tap nor a hold
             held = getattr(self, name)
             if held is not None and (abs(nx - held[0]) > LONG_PRESS_SLOP or abs(ny - held[1]) > LONG_PRESS_SLOP * 1.5):
@@ -1511,6 +1517,7 @@ class DisplayLoop:
         if self._press is not None:  # a still tap on the face (not a swipe or a hold)
             self._tap_lifted(lift[1])
         self._press = self._hold = None
+        self.touch.lift()
         self._edge_release(lift[0])
         self._card_pointer("release", lift[0])
 
@@ -1624,6 +1631,8 @@ class DisplayLoop:
             return
         if button == 1:
             self._press = (nx, ny, time.monotonic())  # a still tap on the face (a giggle; two: today at a glance)
+            if self._taps_in_a_row >= 2:
+                self._taps_in_a_row += 1  # a third: not a double tap
         if mod is None:
             mod = pg.key.get_mods()
         shift = bool(mod & pg.KMOD_SHIFT)
@@ -1663,10 +1672,17 @@ class DisplayLoop:
         self.tap_reaction(nx, ny)
 
     def _tap_lifted(self, at: float) -> None:
-        """A tap on the face ended (the finger lifted where it pressed). Two in a row: today at a glance."""
-        last, self._last_tap_up = getattr(self, "_last_tap_up", float("-inf")), at
-        if at - last <= DOUBLE_TAP_SECONDS and not self.sim_mode and self.show_glance():
-            self._last_tap_up = float("-inf")
+        """A tap on the face ended (the finger lifted where it pressed)."""
+        self._taps_in_a_row = self._taps_in_a_row + 1 if at - self._last_tap_up <= DOUBLE_TAP_SECONDS else 1
+        self._last_tap_up = at
+
+    def check_double_tap(self, now: float) -> bool:
+        """Two taps in a row and then no third: today at a glance. (A baby drumming on the face got that card over it
+        all the time, and never a tickled LittleBot.) True when it opened the card."""
+        if self._taps_in_a_row != 2 or now - self._last_tap_up < THIRD_TAP_SECONDS:
+            return False
+        self._taps_in_a_row = 0
+        return not self.sim_mode and self.show_glance()
 
     def show_glance(self) -> bool:
         """A double tap on the idle face: the day at a glance (littlebot/screens/cards/glance.py)."""
@@ -1677,21 +1693,35 @@ class DisplayLoop:
         self._submit(lambda: screens.show({"card": "glance"}, source="touch"), "glance card")
         return True
 
+    def _touch_counts(self) -> bool:
+        return TAP_REACTION_ENABLED and bool(getattr(self.ctx.config.display, "tap_reaction", True))
+
     def tap_reaction(self, nx: float, ny: float) -> bool:
-        """Gentle giggle + bounce when the child taps the face. Returns True if it reacted."""
-        if not TAP_REACTION_ENABLED or not getattr(self.ctx.config.display, "tap_reaction", True):
+        """Somebody touched the face: a giggle and a bounce (a wink, if it was an eye; more, if it is being tickled).
+        Returns True if it did more than look there."""
+        if not self._touch_counts():
             return False
-        now = time.monotonic()
-        if now - self._last_tap < TAP_COOLDOWN_SECONDS:
-            return False
-        self._last_tap = now
+        self.touch.press(nx, ny)
+        return self._react(self.touch.tap(nx, ny, time.monotonic()), nx, ny, hold=1.5)
+
+    def _finger_slides(self, nx: float, ny: float) -> None:
+        """A finger that touched the face slides over it: the eyes go with it, and being stroked it likes."""
+        if not self.touch.sliding or self.sim_mode or not self._touch_counts() or not self.edges_allowed():
+            return
+        self._react(self.touch.move(nx, ny, time.monotonic()), nx, ny, hold=FOLLOW_HOLD)
+
+    def _react(self, reaction: Reaction | None, nx: float, ny: float, *, hold: float) -> bool:
         face = self.face
-        face.look_at(nx, ny, hold=1.5)
-        face.set_expression("happy", hold=1.6)
-        face.play_animation("bounce")
-        audio = self.ctx.audio
-        if audio is not None:
-            self._submit(lambda: audio.play_sound(TAP_REACTION_SOUND, wait=False), "tap giggle")
+        face.look_at(nx, ny, hold=hold)
+        if reaction is None:
+            return False
+        if reaction.expression is not None:
+            face.set_expression(reaction.expression, hold=reaction.hold)
+        if reaction.animation is not None:
+            face.play_animation(reaction.animation)
+        audio, sound = self.ctx.audio, reaction.sound
+        if audio is not None and sound is not None:
+            self._submit(lambda: audio.play_sound(sound, wait=False, volume=reaction.volume), "touch sound")
         return True
 
     def emergency_stop(self, source: str) -> None:

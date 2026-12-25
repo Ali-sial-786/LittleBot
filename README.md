@@ -60,7 +60,7 @@ remove them.
 
 | Area | Highlights |
 |---|---|
-| **Face** | 14 expressions, natural blinking, gaze tracking, breathing, speaking/listening/thinking animations, hearts/sparkles/confetti, sleeping; ~1 ms per frame on a desktop. |
+| **Face** | 14 expressions, natural blinking, gaze tracking, breathing, speaking/listening/thinking animations, hearts/sparkles/confetti, sleeping; likes being touched: it giggles, winks, follows a finger with its eyes and enjoys being stroked; ~1 ms per frame on a desktop. |
 | **Activities** | 43 short, caregiver-assisted activities for 6 months – 5 years: peekaboo, clapping, waving, animal sounds, first words, musical turn-taking, imitation, hide-the-toy, 10 public-domain songs, colours, shapes, counting, letters, body parts, matching, memory, movement and dancing, stories, feelings, problem-solving, pretend play. No scoring, no "diagnosis". Write your own in YAML (`docs/ACTIVITY_GUIDE.md`). |
 | **Parent dashboard** | Phone-first web app: status, big STOP, activities with caregiver prompts, approved videos and limits, face controls, child profile, the Assistant (type to it, its voices, what the AI may know, ChatGPT and live voice), privacy switches, motion simulator, devices, simulator. Setup-code first run, hashed password, CSRF protection, localhost-only unless you opt in. |
 | **Videos** | Parent allowlist of YouTube videos/playlists played through YouTube's official embedded player, with session/daily limits, no autoplay into unapproved content, off by default under 18 months. |

@@ -624,7 +624,10 @@ def test_double_tap_shows_today_at_a_glance(runtime):
             loop._handle_events()
             loop._flush_lift(force=True)
             time.sleep(0.12)  # longer than a touch-screen bounce
+        assert not loop.check_double_tap(time.monotonic()) and not shown  # a third tap may still come
+        assert loop.check_double_tap(time.monotonic() + D.THIRD_TAP_SECONDS)
         assert _wait_until(lambda: shown == [{"card": "glance"}])
+        assert not loop.check_double_tap(time.monotonic() + 5)  # once
     finally:
         loop.close()
         _close(robot)

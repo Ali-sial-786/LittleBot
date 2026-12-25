@@ -298,7 +298,7 @@ note, today at a glance). If it answers with facts but forgets the card, a short
 from what it said, while it is still talking (`card_backup`). A card the brain sends in an odd shape is still
 shown: if it can't be made as sent, its text is shown as a facts card (only the safety rules, or a card with no
 text at all, keep one off the screen). Double-tap the face for **today at a glance**
-(time, weather, what's coming up). The dashboard's Assistant page can send a note to the screen or have LittleBot say something (intercom).
+(time, weather, what's coming up); a third tap right after it is a child drumming on the face, and opens nothing. The dashboard's Assistant page can send a note to the screen or have LittleBot say something (intercom).
 
 ## Measuring
 
