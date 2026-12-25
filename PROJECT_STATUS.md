@@ -5,14 +5,23 @@ _Last updated: 2026-12-25._
 **Summary:** LittleBot runs on its Raspberry Pi 5 (4 GB) with the real screen, camera, microphone and speaker, talks with
 the family (through the assistant, `docs/ASSISTANT.md`, or GPT-Live), and shows cards, videos and games. **All of its more
 than 8,300 automated tests pass**, those that click through the dashboard and the video page in a browser among them. The table
-"[What was changed last](#what-was-changed-last-2026-12-24)" says what is new and what still has to be tried on the
+"[What was changed last](#what-was-changed-last-2026-12-25)" says what is new and what still has to be tried on the
 robot. Everything below it is the state of the first software build (2026-10-20), kept because its evidence is still
 valid; where it says that something awaits the hardware, the newer pages under `docs/` are right.
 
-## What was changed last (2026-12-24)
+## What was changed last (2026-12-25)
 
 | What | Tested how | Try on the robot |
 |---|---|---|
+| **Reminders on the day that was said**: "Christmas Day at 9" was nine tonight, "Monday to Friday at 6:30" once, "today at 7" refused; what it can't read it says instead of guessing (`docs/ASSISTANT.md`) | unit tests with some 130 phrases | "Remind me on New Year's Eve at 11:45 to ..." |
+| **What it is told stays told**: a second allergy no longer replaces the first; a sleep nobody ended no longer counts for days; cookies go on the shopping list | unit tests | "What do you remember about Zayn?" after two such facts |
+| **Without the internet** it still sets timers, tells the time, changes its volume and does sums | whole conversations with a brain that is out of reach | switch the router off and set a timer |
+| **"What can you do?"**: six things to ask on the screen, only what works on this robot; tap one and it is asked | whole conversations, pictures of the card | ask it twice |
+| **"Good night"** runs the family's own routine (it only said goodbye) | whole conversations with the real routines | "When I say good night, ..." and then "Good night" |
+| **The screen goes dark again** after a phone was mirrored, the baby camera or a recording (it stayed lit for good, on the battery too) | the real mirror service with a made-up clock | mirror a phone, stop, wait three minutes |
+| **It looks alive in between**: eyes that follow a finger, a wink when its eye is poked, tickling, a glance for a second person, looking after somebody who goes, small things of its own; none of it puts off the dark screen | the real face with a made-up clock and made-up people | stand in front of it with somebody, touch its face |
+| **Games end when nobody plays them**; a wrong guess no longer wins; no wine or beer in what it suggests to a child | 640 game tests | start a riddle, walk away, ask for a song |
+| **Dark mode on its own screen** can be read from across the room | every card measured and looked at, dark and light | "Dark mode", then a list |
 | **LittleBot's own ears**: it hears people while it talks (with the assistant's voice and GPT-Live's), sings or shows a video, instead of choosing between "hears itself" and "doesn't hear you" (`docs/EARS.md`) | simulated rooms, recordings of real loudspeakers in rooms, a real PipeWire with virtual devices, a real WebRTC call to a local stand-in | the hearing test on the dashboard (**Audio & devices**), then a conversation |
 | **Its own word spotter** for "Hey LittleBot", "stop", "wait", "be quiet" | the same | "Hey LittleBot" during a song and a video; "stop" in the middle of an answer |
 | **One person at a time**: with several people talking it only picks up the one who said "Hey LittleBot", by a network that follows that voice and, with "Recognise family voices" on, by voiceprints (`docs/ASSISTANT.md`, `docs/VOICES.md`) | 220 made-up conversations of 40 people it had never heard, in simulated rooms, through the whole chain; 160 longer answers with a television on | two people at the table: one asks, the other talks in between and at the same time; then the other one says "Hey LittleBot"; and a story with the television on |

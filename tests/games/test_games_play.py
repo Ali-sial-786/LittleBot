@@ -456,6 +456,20 @@ def test_reaction_too_soon_does_not_count(host, clock):
     assert game.phase == "wait"  # tries again by itself
 
 
+def test_reaction_a_child_who_never_stops_tapping_sees_green_too(host, clock):
+    """Three taps a second for a minute: "Too soon!" thirty times, and never green."""
+    from littlebot.games.reaction import ReactionRace, rating
+
+    game = ReactionRace(host, seed=2)
+    game.begin()
+    green = 0
+    for _ in range(180):
+        green += game.press() == "result"
+        run(game, 1 / 3, clock=clock)
+    assert green >= 8
+    assert game.best_ms is None and "Lucky" in rating(33)  # tapping all the time sets no record for the others
+
+
 def test_reaction_too_slow_and_full_round(host, clock):
     from littlebot.games.reaction import TOO_SLOW, TRIES, ReactionRace
 

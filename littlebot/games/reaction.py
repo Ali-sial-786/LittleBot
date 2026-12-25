@@ -1,6 +1,7 @@
 """Reaction Race: LittleBot's round face turns red ("Wait..."), then green - tap as fast as you can!
 Shows your time in milliseconds. Five tries make a round (best and average are shown); tapping
-before green says "Too soon!" and doesn't count.
+before green says "Too soon!" and doesn't count. A small child who taps without a break got "Too soon!" thirty times
+a minute and never saw green: after two in a row, taps are let go until green comes (and it comes soon).
 
 Timing: the green moment is stamped when green is first *drawn* (``host.now()``), and the tap
 when it reaches the game, so a result includes the screen's and the touch panel's latency
@@ -19,6 +20,8 @@ from littlebot.games.base import Game
 TRIES = 5
 WAIT_RANGE = (1.3, 3.6)
 TOO_SLOW = 3.0
+PATIENT_AFTER = 2  # "Too soon!" this often in a row: the next taps before green are let go ...
+PATIENT_WAIT = 1.6  # ... and green comes after this many seconds at the latest
 LIGHT_R = 150  # px on a 480 px tall canvas; a game scales it (188 on the 1024x600 screen)
 SIDE_MIN_W = 150  # narrower room beside the light than this: the compact HUD (a pill and dots) instead
 GREEN: art.Color = (72, 204, 120)
@@ -29,7 +32,12 @@ COLORS: dict[str, art.Color] = {
 }
 
 
+LUCKY_MS = 120  # nobody is that quick (150 ms and more): the tap was on its way already, so it is no record
+
+
 def rating(ms: float) -> str:
+    if ms < LUCKY_MS:
+        return "Lucky tap!"
     if ms < 250:
         return "Lightning fast!"
     if ms < 330:
@@ -78,6 +86,7 @@ class ReactionRace(Game):
         self.best_ms: int | None = None
         self.last_ms: int | None = None
         self.too_soon = 0
+        self.soon_in_a_row = 0
         self.rounds = 0
         self.new_best = False
         k = self.k = self.h / 480  # px scale (1.25 on the 1024x600 screen)
@@ -97,6 +106,8 @@ class ReactionRace(Game):
         self.phase, self.phase_t = phase, 0.0
         if phase == "wait":
             self.delay = self.rng.uniform(*WAIT_RANGE)
+            if self.soon_in_a_row >= PATIENT_AFTER:
+                self.delay = min(self.delay, PATIENT_WAIT)
             self.go_at, self.go_drawn = None, False
 
     def step(self, dt: float) -> None:
@@ -134,8 +145,11 @@ class ReactionRace(Game):
             self.set_phase("wait")
             self.host.sound("blip")
             return "start"
+        if p == "wait" and self.soon_in_a_row >= PATIENT_AFTER:
+            return "ignored"
         if p == "wait":
             self.too_soon += 1
+            self.soon_in_a_row += 1
             self.set_phase("too_soon")
             self.host.sound("uhoh")
             self.eyes.feel("sad", 1.4)
@@ -145,7 +159,8 @@ class ReactionRace(Game):
             ms = int(round(max(0.0, now - (self.go_at if self.go_at is not None else now)) * 1000))
             self.last_ms = ms
             self.times.append(ms)
-            self.new_best = self.best_ms is None or ms < self.best_ms
+            self.soon_in_a_row = 0
+            self.new_best = ms >= LUCKY_MS and (self.best_ms is None or ms < self.best_ms)
             self.best_ms = ms if self.new_best else self.best_ms
             self.score = len(self.times) + 5 * self.rounds
             self.set_phase("result")
