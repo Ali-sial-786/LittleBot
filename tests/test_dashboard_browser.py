@@ -86,10 +86,11 @@ def robot(browser, tmp_path_factory):
 class Parent:
     """One browser (phone or desktop) logged in to the dashboard; collects JS errors."""
 
-    def __init__(self, browser: Any, robot: Any, viewport: dict[str, int]) -> None:
+    def __init__(self, browser: Any, robot: Any, viewport: dict[str, int], scheme: str = "light") -> None:
         self.bot, self.base, state = robot
         mobile = viewport == PHONE
-        self.context = browser.new_context(viewport=viewport, storage_state=state, is_mobile=mobile, has_touch=mobile)
+        self.context = browser.new_context(viewport=viewport, storage_state=state, is_mobile=mobile, has_touch=mobile,
+                                           color_scheme=scheme)
         self.context.route(re.compile(r"^(?!http://127\.0\.0\.1[:/])"), lambda route: route.abort())
         self.page = self.context.new_page()
         self.errors: list[str] = []
@@ -802,3 +803,118 @@ def test_the_home_cameras_card_says_how_to_set_one_up(desktop):
     card = page.locator("section.card", has=page.locator("h2", has_text="Home cameras"))
     expect(card).to_be_visible()
     expect(card).to_contain_text("setup_camera.py")
+
+
+# ---------------------------------------------------------------- talking to it from away, in the dark
+# Every text whose contrast to what is really painted behind it is under ``least`` (the WCAG's formula, 1 to 21).
+HARD_TO_READ = r"""(least) => {
+  const rgba = (c) => { const [r, g, b, a = 1] = c.replace(/^color\(srgb/, '').match(/[\d.]+/g).map(Number);
+    return c.startsWith('color(') ? [r * 255, g * 255, b * 255, a] : [r, g, b, a]; };
+  const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])).concat(1);
+  const part = (v) => v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+  const light = ([r, g, b]) => .2126 * part(r / 255) + .7152 * part(g / 255) + .0722 * part(b / 255);
+  const bad = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const text = walk.currentNode.textContent.trim(), el = walk.currentNode.parentElement;
+    if (!text || el.closest('script, style, option, [disabled]') || el.getBoundingClientRect().width <= 1
+        || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+    const layers = []; let seen = 1, picture = false;
+    for (let e = el; e; e = e.parentElement) {
+      const s = getComputedStyle(e), c = rgba(s.backgroundColor);
+      seen *= Number(s.opacity);
+      if (layers.some((l) => l[3] >= 1)) continue;  // (what is behind a solid colour doesn't show)
+      picture = picture || s.backgroundImage !== 'none';
+      layers.push(c);
+    }
+    if (picture) continue;
+    const back = layers.reduceRight((under, c) => over(c, under), [255, 255, 255, 1]);
+    const [r, g, b, a] = rgba(getComputedStyle(el).color), front = over([r, g, b, a * seen], back);
+    const [hi, lo] = [light(front), light(back)].sort((x, y) => y - x), contrast = (hi + .05) / (lo + .05);
+    if (contrast < least) bad.push(`${contrast.toFixed(1)}: ${text.slice(0, 40)}`);
+  }
+  return bad; }"""
+ALL_PAGES = ("home", "assistant", "activities", "media", "photos", "face", "camera", "games", "profile", "privacy",
+             "devices", "simulator", "keys", "settings", "more")
+
+
+class PutsACardUp:
+    """A text model that calls the real tool and answers with what the tool said."""
+
+    name = model = "stand-in"
+
+    async def reply(self, messages: Any, *, run_tool: Any = None, on_delta: Any = None, **kw: Any) -> Any:
+        from littlebot.brain.providers.base import ProviderReply
+
+        said = await run_tool("show_on_screen", {"card": "facts", "fields": {
+            "title": "Butterflies", "facts": ["They taste with their feet", "A butterfly has four wings"]}})
+        on_delta(said)
+        return ProviderReply(text=said)
+
+
+@pytest.fixture
+def dark_phone(browser, robot, monkeypatch):
+    """A phone in dark mode, and a LittleBot that fell asleep after its quiet minutes."""
+    from littlebot.assistant.agent import Brain
+    from littlebot.core.state import RobotState
+
+    bot = robot[0]
+    ctx = bot.ctx
+
+    async def state(asleep: bool) -> None:
+        if asleep:
+            ctx.state.transition(RobotState.SLEEPING, "idle timeout")
+        else:
+            ctx.screens.close("test over")
+            ctx.state.to_idle("test over")
+
+    monkeypatch.setattr(ctx.assistant, "brain", Brain(ctx, provider=PutsACardUp()))
+    ctx.privacy.set(cloud_enabled=True)
+    bot.runtime.run(state(asleep=True))
+    p = Parent(browser, robot, PHONE, scheme="dark")
+    yield p
+    ctx.privacy.set(cloud_enabled=False)
+    bot.runtime.run(state(asleep=False))
+    assert p.errors == []
+    p.close()
+
+
+def test_a_card_asked_for_from_a_phone_while_it_sleeps_in_dark_mode(dark_phone):
+    """Two things the owner saw at once, away from home (2026-12-25): "the screen is busy" for every card (LittleBot
+    had only fallen asleep), and light bubbles with almost white words in them."""
+    from littlebot.core.state import RobotState
+
+    ctx, page = dark_phone.bot.ctx, dark_phone.open("assistant")
+    page.get_by_role("button", name="Show LittleBot’s screen").click()
+    expect(page.locator(".brand-state")).to_contain_text("Sleeping")
+    question = page.get_by_placeholder("Ask LittleBot anything")
+    question.fill("Show me something about butterflies on your screen")
+    question.press("Enter")
+    answer = page.locator(".chat-msg.robot").last
+    expect(answer).to_contain_text("ok: on the screen now")
+    expect(page.locator(".brand-state")).not_to_contain_text("Sleeping")
+    assert ctx.state.state == RobotState.IDLE and ctx.screens.current.title == "Butterflies"
+    # what was asked and answered can be read
+    assert page.locator(".chat-msg").count() == 2
+    assert [t for t in page.evaluate(HARD_TO_READ, 7) if "butterfl" in t.lower() or "on the screen" in t] == []
+    # the box to type in has the row to itself on a phone, Talk and Send the one below
+    box, row = question.bounding_box(), page.locator(".ask-row").bounding_box()
+    talk, send = (page.locator(".ask-row").get_by_role("button", name=n).bounding_box() for n in ("Talk", "Send"))
+    assert box["width"] > row["width"] - 2
+    assert talk["y"] >= box["y"] + box["height"] and abs(talk["y"] - send["y"]) < 2
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+def test_every_page_can_be_read_on_a_phone(browser, robot, scheme):
+    """No text under 3:1 (large bold words like STOP are the lowest), and nothing wider than the screen."""
+    p = Parent(browser, robot, PHONE, scheme=scheme)
+    found = {}
+    for name in ALL_PAGES:
+        page = p.open(name)
+        page.wait_for_function("() => document.querySelector('#view').innerText.length > 60")
+        page.evaluate("() => document.querySelectorAll('details').forEach((d) => { d.open = true; })")
+        page.wait_for_timeout(300)
+        too_wide = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+        if (bad := page.evaluate(HARD_TO_READ, 3)) or too_wide > 0:
+            found[name] = bad, too_wide
+    assert found == {} and p.errors == []
+    p.close()

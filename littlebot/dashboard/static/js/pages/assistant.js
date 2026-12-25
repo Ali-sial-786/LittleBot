@@ -554,7 +554,7 @@ export default {
         screen.el,
         h('section', { class: 'card' },
           h('div', { class: 'card-head' }, h('h2', {}, icon('sparkles'), 'Ask LittleBot')),
-          log, h('div', { class: 'row gap' }, input, micBtn, sendBtn), fileIn, micHelp, speakRow,
+          log, h('div', { class: 'row gap ask-row' }, input, micBtn, sendBtn), fileIn, micHelp, speakRow,
           h('div', { class: 'btn-row mt-2' }, button('Forget this conversation', { kind: 'soft small', onClick: async () => {
             if (await app.act(() => post('/assistant/history/clear'), 'Forgotten.')) clear(log);
           } }))),
