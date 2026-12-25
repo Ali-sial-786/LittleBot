@@ -74,6 +74,21 @@ The Pi 5 uses the KMS driver (`dtoverlay=vc4-kms-v3d`): the old firmware setting
 **Turn screen blanking off** (raspi-config -> Display Options -> Screen Blanking -> No), otherwise the face
 disappears after 10 minutes. LittleBot has its own sleep face.
 
+**What the face does on its own** (`littlebot/face/`, `littlebot/app/behaviours.py`; with `vision.follow_faces` off
+the eyes don't follow anybody, and the first three rows are left out):
+
+| When | What it does |
+| --- | --- |
+| Somebody is there, nobody speaks | The eyes follow them. Every 6-12 s one small thing: a look aside and back, a small smile, a slow double blink. After a minute it only watches. One last smile, then it dozes |
+| Somebody else joins them | A glance at the new face and a smile, then the eyes go back |
+| Somebody goes | The eyes stay on the side where they went for a moment |
+| Nothing happens for 30 s / 180 s | It dozes / rests in the dark (`face.doze_after_seconds`, `face.screen_off_after_seconds`). The small things above don't put this off |
+| It is called while it dozes | The eyes open at once. When somebody just walks in, it wakes slowly, with a little stretch |
+| Asleep by itself after 10 quiet minutes | It wakes when somebody comes in, or (not at night time) when somebody who was there all along moves |
+| Told to go to sleep | Somebody moving about doesn't wake it, and the screen stays dark. Somebody who comes in does |
+
+None of the small things happen during a conversation, a card, a game, a video, a mirrored phone or sleep.
+
 ## 3. Touch
 
 The touch is a USB HID multi-touch device: Raspberry Pi OS needs no driver and no overlay. Check it:

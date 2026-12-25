@@ -25,10 +25,15 @@ Presence hysteresis
   for ``present_after`` seconds - a single false detection never "arrives";
 * left after no face for ``left_after`` seconds - a turned head or a missed
   detection never "leaves".
+
+Two people: the face detector misses a face in a picture now and then. With somebody else there too, the eyes stay
+on the one they look at for up to ``gap_tolerance`` seconds without a new picture of them, instead of jumping to the
+other one and back.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Sequence
 
@@ -96,6 +101,8 @@ class FaceTracker:
         self._last_seen: float | None = None
         self._gaze: tuple[float, float] | None = None
         self._primary: Detection | None = None
+        self._primary_at = 0.0  # when the primary face was last really seen
+        self._company = False  # ... and somebody else was there with them
 
     # ---------------------------------------------------------------- state
     @property
@@ -127,10 +134,30 @@ class FaceTracker:
             return best
         return largest
 
+    def _missed_for_a_moment(self, dets: list[Detection], now: float) -> bool:
+        """Only the other one of two people is in this picture, and the one the eyes are on was there a moment ago.
+        (Somebody who was alone and turns up elsewhere is the same person: the eyes follow at once.)"""
+        prev = self._primary
+        if prev is None or not self._company or now - self._primary_at > self.gap_tolerance:
+            return False
+        return not any(math.hypot(d.cx - prev.cx, d.cy - prev.cy) <= max(prev.w, d.w) for d in dets)
+
+    def _still_there(self, dets: list[Detection], now: float) -> TrackerUpdate:
+        """The primary face where it was last seen, with the others that are in the picture."""
+        self._last_seen = now
+        prev, gaze = self._primary, self._gaze
+        assert prev is not None and gaze is not None  # (_missed_for_a_moment)
+        faces = [TrackedFace(prev, gaze[0], gaze[1], True)]
+        faces += [TrackedFace(d, *self.mapper.map(d), False) for d in dets[: max(1, self.max_faces - 1)]]
+        return TrackerUpdate(faces=faces, gaze=gaze, present=self._present)
+
     def update(self, detections: Sequence[Detection], now: float) -> TrackerUpdate:
         dets = sorted((d for d in detections if d.area > 0), key=lambda d: d.area, reverse=True)[: self.max_faces]
         upd = TrackerUpdate()
         if dets:
+            if self._missed_for_a_moment(dets, now):
+                return self._still_there(dets, now)
+            self._primary_at, self._company = now, len(dets) > 1
             primary = self._pick_primary(dets)
             raw = self.mapper.map(primary)
             reacquired = self._gaze is None or (self._last_seen is not None and now - self._last_seen > self.gap_tolerance)

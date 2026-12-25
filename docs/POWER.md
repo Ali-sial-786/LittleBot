@@ -318,7 +318,9 @@ of the config (`littlebot/core/config.py`, `PowerConfig`).
 180; 0 = never; dashboard: Face page, "Dozing and sleep"), in IDLE and while asleep. The face
 switches to its dark colours and closes its eyes; **the screen itself stays on** and the wake
 word keeps listening. "Hey LittleBot", a chat, a card, a video, a game, someone walking in or
-moving in front of the camera, or a touch lights it again at once, in the theme it had. The log
+moving in front of the camera, or a touch lights it again at once, in the theme it had. (Asleep, somebody moving
+only wakes it if it fell asleep by itself, and not at night time.) A mirrored phone, the baby camera or a recording
+keeps it lit while it shows; 90 s after the last sign of it the face rests as usual. The log
 says `face: resting in the dark (...)` / `face: lit again (...)`.
 
 LittleBot does not switch the screen's signal off by itself: the 7" panel answers a missing

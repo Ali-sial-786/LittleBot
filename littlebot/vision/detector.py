@@ -89,6 +89,12 @@ class Detection:
         return cls(cx - w / 2.0, cy - h / 2.0, w, h, score)
 
 
+# Somebody at the edge of the size limit (about 1.3 m away) is a little above it in one picture and a little below in
+# the next: LittleBot saw them arrive and leave over and over. Once a face is followed, a smaller one still counts.
+FOLLOWED_FACTOR = 0.75  # of min_face_fraction
+FOLLOWED_PICTURES = 10  # ... until there was no face in this many pictures running (1-2 s)
+
+
 class DetectorUnavailable(RuntimeError):
     """The detector cannot run here (missing OpenCV feature or model file)."""
 
@@ -100,6 +106,16 @@ class FaceDetector(abc.ABC):
         self.detail = ""
         self.last_ms: float | None = None  # wall time of the last detect() call
         self.calls = 0
+        self._following = 0  # pictures left in which the smaller size limit counts
+
+    def _smallest(self, fraction: float) -> float:
+        """The smallest face that counts now (share of the picture's width): less for one already followed."""
+        return fraction * (FOLLOWED_FACTOR if self._following > 0 else 1.0)
+
+    def _found(self, faces: list[Detection]) -> list[Detection]:
+        """Notes whether somebody is being followed; returns ``faces``."""
+        self._following = FOLLOWED_PICTURES if faces else max(0, self._following - 1)
+        return faces
 
     @abc.abstractmethod
     def _detect(self, frame: np.ndarray) -> list[Detection]: ...
@@ -228,12 +244,13 @@ class HaarFaceDetector(FaceDetector):
         if self.equalize:
             gray = cv2.equalizeHist(gray)  # helps in dim / uneven nursery lighting
         H, W = gray.shape[:2]
-        min_px = max(24, int(round(self.min_face_fraction * W)))  # 24 px = cascade window size
+        min_px = max(24, int(round(self._smallest(self.min_face_fraction) * W)))  # 24 px = cascade window size
         if min_px > min(W, H):
             return []
         boxes = self._clf.detectMultiScale(gray, scaleFactor=self.scale_factor, minNeighbors=self.min_neighbors,
                                            minSize=(min_px, min_px))
-        return [Detection(float(x) / W, float(y) / H, float(w) / W, float(h) / H, 1.0) for (x, y, w, h) in boxes]
+        return self._found([Detection(float(x) / W, float(y) / H, float(w) / W, float(h) / H, 1.0)
+                            for (x, y, w, h) in boxes])
 
 
 def resolve_model_path(path: str | Path) -> Path:
@@ -276,15 +293,16 @@ class YuNetFaceDetector(FaceDetector):
             self._size = (W, H)
         _, faces = self._det.detect(img)
         if faces is None:
-            return []
+            return self._found([])
+        smallest = self._smallest(self.min_face_fraction)
         out = []
         for row in np.asarray(faces):
             x, y, w, h, score = (float(v) for v in (row[0], row[1], row[2], row[3], row[-1]))
             # row[4:14] are eye/nose/mouth landmarks: intentionally discarded.
-            if w / W < self.min_face_fraction:
+            if w / W < smallest:
                 continue
             out.append(Detection(x / W, y / H, w / W, h / H, score))
-        return out
+        return self._found(out)
 
 
 def _self_test(det: FaceDetector) -> None:

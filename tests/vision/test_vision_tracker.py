@@ -137,3 +137,31 @@ def test_faces_are_capped_and_empty_boxes_ignored():
     u = t.update(dets, 0.0)
     assert len(u.faces) == 3
     assert t.update([Detection(0.5, 0.5, 0.0, 0.1)], 1.0).faces == []
+
+
+# ------------------------------------------------------------------ two people
+def test_two_people_and_one_missed_picture_the_eyes_stay():
+    """The detector misses a face now and then: the eyes jumped to the other person and back."""
+    t = FaceTracker(smoothing=0.0, present_after=0.0, mirror=False)
+    a, b = face(0.3, w=0.22), face(0.7, w=0.2)
+    for i in range(5):
+        t.update([a, b], i * 0.1)
+    for i, dets in enumerate([[b], [b], [a, b], [b], [a, b]]):
+        u = t.update(dets, 0.5 + i * 0.1)
+        assert u.gaze[0] == pytest.approx(0.3) and len(u.faces) == 2
+        assert u.primary.gaze_x == pytest.approx(0.3) and u.faces[1].gaze_x == pytest.approx(0.7)
+
+
+def test_two_people_and_one_really_goes_the_eyes_move_on():
+    t = FaceTracker(smoothing=0.0, present_after=0.0, mirror=False)
+    a, b = face(0.3, w=0.22), face(0.7, w=0.2)
+    t.update([a, b], 0.0)
+    gazes = [t.update([b], 0.1 * i).gaze[0] for i in range(1, 12)]
+    assert gazes[3] == pytest.approx(0.3) and gazes[-1] == pytest.approx(0.7)
+    assert t.present
+
+
+def test_somebody_alone_who_turns_up_elsewhere_is_followed_at_once():
+    t = FaceTracker(smoothing=0.0, present_after=0.0, mirror=False)
+    t.update([face(0.2)], 0.0)
+    assert t.update([face(0.8)], 0.1).gaze[0] == pytest.approx(0.8)

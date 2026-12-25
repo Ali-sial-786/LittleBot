@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import collections
 import math
+import random
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -61,10 +62,10 @@ from littlebot.face.doze import (
 )
 from littlebot.face.expressions import EXPRESSION_PARAMS
 from littlebot.face.frame import FaceFrame, face_size
+from littlebot.face.idle_life import IdleLife
 from littlebot.face.mouth import VISEMES
 
 if TYPE_CHECKING:  # pragma: no cover
-    import random
     from collections.abc import Callable
 
     import pygame
@@ -95,9 +96,18 @@ QUIET_EXPRESSIONS = frozenset({"neutral", "sleepy"})  # a calm reset (STOP ALL) 
 MOVE_THRESHOLD = 0.15  # the tracked face moved this far (0..1 of the view): someone moved
 NEW_FACE_GAP = 10.0  # s: one more face than any time in this long counts as someone new
 MAX_FACES_COUNTED = 8
+COMPANY_GAP_S = 3.0  # a face seen this recently: somebody is there (as vision.person_left, which waits 3 s)
 SHORT_HOLD_S = 600.0  # safety limit if a "finished" event never comes (speech, sounds, listening)
 LONG_HOLD_S = 7200.0  # ... (a chat, a game, an activity)
 SLEEP_REASON = "LittleBot went to sleep"
+# {kind}: something is still on the screen. Sent every 30 s by the mirror, the cameras and recordings (the browser: when
+# it is touched) and every 60 s for a running timer, so the face stays awake this long after the last one. Nobody says
+# "it is over" for all of them: a hold without an end kept the face awake and the screen lit for good.
+KEEP_AWAKE = "screen.keep_awake"
+SHOWING_HOLD_S = 90.0
+_SHOWING_ENDS = {"mirror.stopped": "mirror", "nanit.stopped": "nanit", "homecams.stopped": "homecams",
+                 "browser.closed": "browser"}  # topic -> the kind that is over: no need to wait for it to run out
+RECORDING = "capture.recording"  # {active}: littlebot/capture/service.py (its kind is "recording")
 
 # topic -> (hold key, why it keeps the face awake, safety limit in seconds or None)
 _DOZE_HOLDS: dict[str, tuple[str, str, float | None]] = {
@@ -110,7 +120,6 @@ _DOZE_HOLDS: dict[str, tuple[str, str, float | None]] = {
     Topics.MEDIA_STARTED: ("media", "a video", None),
     Topics.MEDIA_RESUMED: ("media", "a video", None),
     "screen.card_shown": ("card", "a card on the screen", None),  # littlebot/screens/service.py
-    "screen.keep_awake": ("card", "a card on the screen", None),  # a running timer card, every minute
 }
 _DOZE_ENDS: dict[str, str] = {
     "live.call_ended": "chat",
@@ -142,7 +151,8 @@ _BUSY_STATES = {
     "PLAYING_MEDIA": "a video", "SLEEPING": SLEEP_REASON, "ERROR": "an error",
 }
 _DOZE_TOPICS = tuple(dict.fromkeys((
-    *_DOZE_HOLDS, *_DOZE_ENDS, *_DOZE_POKES, Topics.STATE_CHANGED, Topics.STOP_ALL, Topics.SETTINGS_CHANGED,
+    *_DOZE_HOLDS, *_DOZE_ENDS, *_DOZE_POKES, KEEP_AWAKE, *_SHOWING_ENDS, RECORDING,
+    Topics.STATE_CHANGED, Topics.STOP_ALL, Topics.SETTINGS_CHANGED,
     Topics.VISION_PERSON_PRESENT, Topics.VISION_FACES, Topics.VISION_GESTURE,
 )))
 
@@ -209,6 +219,8 @@ class FaceController(Service):
         self._face_anchor: tuple[float, float] | None = None  # where the tracked face was (movement)
         self._faces_seen = 0
         self._faces_seen_at: dict[int, float] = {}  # number of faces -> when last seen (someone new)
+        self._faces_at = -1e9  # when the camera last saw a face
+        self._life = IdleLife(rng if rng is not None else random.Random(seed))  # small signs of life
         self._asleep = False  # the robot is SLEEPING: its state's hold doesn't keep the screen on
         self._rest_mode = "dark"  # face.screen_rest
         self._load_doze_settings(first=True)
@@ -532,6 +544,10 @@ class FaceController(Service):
             now = self._clock()
             change = self.doze.update(now)
             screen = self.doze.update_screen(now, asleep=self._asleep)
+            act = self._life.update(now, free=(now - self._faces_at <= COMPANY_GAP_S and self._at_ease(now)),
+                                    quiet=self.doze.quiet_for(now), doze_in=self.doze.doze_in(now))
+        if act is not None:
+            self._sign_of_life(act)
         if screen is not None:
             what, why = screen
             self._publish([(Topics.FACE_SCREEN, {"on": what == "on", "reason": why})])
@@ -552,6 +568,25 @@ class FaceController(Service):
             self.log.info("face: no longer dozing (%s)", why)
         else:
             self.log.info("face: awake (%s)", why)
+
+    def _at_ease(self, now: float) -> bool:
+        return not (self.doze.dozing or self._asleep or self.doze.holding(now))
+
+    @property
+    def at_ease(self) -> bool:
+        """True while nothing is going on (no conversation, sound, card, game, video, nothing else on the screen) and
+        the face is awake: the time for small things of its own."""
+        with self._doze_lock:
+            return self._at_ease(self._clock())
+
+    def _sign_of_life(self, act: str) -> None:
+        """One small thing of LittleBot's own (littlebot/face/idle_life.py), quietly: straight to the animator and
+        without ``_glance``, so it still dozes, and the screen still goes dark, at the usual time."""
+        settings = getattr(self.ctx, "settings", None)
+        if settings is not None and not settings.get("vision.follow_faces", True):
+            return  # the eyes aren't to react to people
+        with self._lock:
+            self.animator.sign_of_life(act)
 
     def _glance(self, hold: float | None) -> None:
         """Someone asked the face to show something: awake at least while it plays."""
@@ -638,6 +673,14 @@ class FaceController(Service):
                 d.begin(key, now, why, limit)
             elif topic in _DOZE_ENDS:
                 d.end(_DOZE_ENDS[topic], now)
+            elif topic == KEEP_AWAKE:
+                d.showing(f"showing {event.get('kind') or 'something'}", now, "something is on the screen",
+                          SHOWING_HOLD_S)
+            elif topic in _SHOWING_ENDS:
+                d.end(f"showing {_SHOWING_ENDS[topic]}", now)
+            elif topic == RECORDING:
+                if not event.get("active"):
+                    d.end("showing recording", now)
             elif topic in _DOZE_POKES:
                 d.activity(now, _DOZE_POKES[topic])
             elif topic == Topics.STATE_CHANGED:
@@ -647,16 +690,18 @@ class FaceController(Service):
                 d.activity(now, "everything was stopped")
             elif topic == Topics.VISION_PERSON_PRESENT:
                 d.arrival(now, "someone walked in")
-            elif topic == Topics.VISION_GESTURE:
+            elif topic == Topics.VISION_GESTURE and not self._asleep:
                 d.arrival(now, "someone waved" if event.get("gesture") == "wave" else "someone moved")
 
     def _doze_faces(self, faces: list[Any]) -> None:
-        """Camera faces: a new face (one more than lately) or the tracked face moving wakes the face up."""
-        if not faces:
+        """Camera faces: a new face (one more than lately) or the tracked face moving wakes the face up. Not while
+        LittleBot sleeps: that only lit the screen on a pair of closed eyes. Whether somebody moving wakes LittleBot
+        itself is app/behaviours.py's to say."""
+        if not faces or self._asleep:
             self._face_anchor = None
             self._faces_seen = 0
             return
-        now = self._clock()
+        now = self._faces_at = self._clock()
         n = min(len(faces), MAX_FACES_COUNTED)
         confirmed = min(n, self._faces_seen)  # seen in two detections running: not a one-frame false face
         self._faces_seen = n

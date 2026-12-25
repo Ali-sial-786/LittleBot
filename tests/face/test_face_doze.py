@@ -446,3 +446,102 @@ def test_going_to_sleep_from_a_doze_keeps_the_eyes_closed():
     for _ in range(30):
         step(a, 1 / 30)
         assert a.lid_closure() > 0.75
+
+
+# ------------------------------------------------------------------ something on the screen, for as long as it says so
+@pytest.mark.parametrize("kind, every", [("mirror", 30), ("nanit", 30), ("recording", 30), ("timer", 60)])
+def test_what_is_still_showing_keeps_it_awake_and_then_the_screen_goes_dark(dozer, clock, face_ctx, kind, every):
+    """These signs held the face awake without an end: after a phone had been mirrored once, it never dozed and the
+    screen never went dark again, which emptied the battery."""
+    face_ctx.settings.set("face.screen_off_after_seconds", 180)
+    for _ in range(6):
+        face_ctx.bus.publish(C.KEEP_AWAKE, {"kind": kind})
+        for _ in range(every):
+            advance(dozer, clock, 1.0)
+            assert not dozer.dozing and not dozer.resting
+    advance(dozer, clock, C.SHOWING_HOLD_S)  # no more signs: it is over
+    assert dozer.dozing and not dozer.resting
+    advance(dozer, clock, 180 - C.SHOWING_HOLD_S)
+    assert dozer.resting
+
+
+@pytest.mark.parametrize("kind, topic, data", [
+    ("mirror", "mirror.stopped", {"kind": "iphone", "reason": "stopped"}), ("nanit", "nanit.stopped", {}),
+    ("homecams", "homecams.stopped", {}), ("browser", "browser.closed", {"reason": "closed"}),
+    ("recording", "capture.recording", {"active": False})])
+def test_it_dozes_at_the_usual_time_once_something_is_said_to_be_over(dozer, clock, face_ctx, kind, topic, data):
+    face_ctx.bus.publish(C.KEEP_AWAKE, {"kind": kind})
+    advance(dozer, clock, 5.0)
+    face_ctx.bus.publish(topic, data)
+    advance(dozer, clock, 29.0)
+    assert not dozer.dozing
+    advance(dozer, clock, 2.0)
+    assert dozer.dozing
+
+
+def test_one_thing_ending_leaves_the_other_one_showing(dozer, clock, face_ctx):
+    face_ctx.bus.publish(C.KEEP_AWAKE, {"kind": "timer"})
+    face_ctx.bus.publish(C.KEEP_AWAKE, {"kind": "recording"})
+    face_ctx.bus.publish("capture.recording", {"active": True})
+    face_ctx.bus.publish("capture.recording", {"active": False})
+    advance(dozer, clock, 59.0)
+    assert not dozer.dozing  # the timer runs on
+
+
+def test_a_timer_that_goes_behind_the_screen_keeps_it_awake_all_along(dozer, clock, face_ctx):
+    face_ctx.bus.publish("screen.card_shown", {"kind": "timer"})
+    advance(dozer, clock, 60.0)
+    face_ctx.bus.publish(C.KEEP_AWAKE, {"kind": "timer"})
+    advance(dozer, clock, 1.0)
+    face_ctx.bus.publish("screen.card_closed", {"kind": "timer", "reason": "covered"})
+    for _ in range(59):
+        advance(dozer, clock, 1.0)
+        assert not dozer.dozing
+
+
+# ------------------------------------------------------------------ asleep, and called
+def faces(*xs: float) -> dict:
+    return {"faces": [{"gaze_x": x, "gaze_y": 0.5, "w": 0.2, "h": 0.2, "primary": i == 0} for i, x in enumerate(xs)]}
+
+
+def test_moving_in_front_of_a_sleeping_littlebot_does_not_light_closed_eyes(dozer, clock, face_ctx):
+    face_ctx.bus.publish(Topics.STATE_CHANGED, {"new": "SLEEPING", "old": "IDLE"})
+    advance(dozer, clock, 200.0)
+    assert dozer.resting
+    for x in (0.2, 0.5, 0.8, 0.2):
+        face_ctx.bus.publish(Topics.VISION_FACES, faces(x))
+        face_ctx.bus.publish(Topics.VISION_GESTURE, {"gesture": "wave"})
+        advance(dozer, clock, 1.0)
+        assert dozer.resting
+
+
+def test_called_while_dozing_the_eyes_open_at_once():
+    """Nobody wants to be yawned at: the slow stretch is for waking up because somebody walked in."""
+    a = make_animator(seed=3)
+    a.set_doze(True)
+    step(a, 12.0)
+    assert a.doze_lid == 1.0
+    blinks = a.blink_count
+    a.set_doze(False)
+    a.set_state("listening")
+    step(a, 0.2)
+    assert a.lid_closure() == 0.0 and not a.waking
+    step(a, 1.5)
+    assert a.blink_count - blinks <= 1  # and no double double blink
+    b = make_animator(seed=3)
+    b.set_doze(True)
+    step(b, 12.0)
+    b.set_doze(False)
+    step(b, 0.2)
+    assert b.lid_closure() > 0.5 and b.waking  # (somebody walked in: gently)
+
+
+def test_the_soft_blink_after_a_doze_is_the_only_one_for_a_while():
+    for seed in range(12):
+        a = make_animator(seed=seed)
+        a.set_doze(True)
+        step(a, 12.0)
+        blinks = a.blink_count
+        a.set_doze(False)
+        step(a, 2.4)
+        assert a.blink_count - blinks == 1, seed

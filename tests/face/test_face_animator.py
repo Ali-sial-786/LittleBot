@@ -239,6 +239,8 @@ def test_tracking_times_out_and_clear_gaze():
     step(a, 0.5)
     assert a.gaze_source == "track"
     step(a, A.TRACK_TIMEOUT + 0.1)
+    assert a.gaze_source == "after"  # they went: the eyes stay on that side for a moment
+    step(a, A.LOOK_AFTER_SECONDS)
     assert a.gaze_source == "idle"
     a.look_at(0.0, 0.0, hold=30)
     a.track_gaze(1.0, 1.0)
@@ -741,3 +743,102 @@ def test_a_wide_face_is_centred_and_its_extras_spread_across_it():
     zzz_n = effects.extras_sprites({"zzz": 1.0}, 0.5, fn.eyes, (90, 210, 255))
     zzz_w = effects.extras_sprites({"zzz": 1.0}, 0.5, fw.eyes, (90, 210, 255), width=546)
     assert [round(b.x - a.x) for a, b in zip(zzz_n, zzz_w)] == [round(shift)] * len(zzz_n)  # moves with the face
+
+
+# ------------------------------------------------------------------ talking: silence, and talking while asleep
+def test_the_mouth_rests_while_the_voice_is_silent():
+    """A voice that tells its loudness went quiet (between two sentences): the mouth used to chatter on."""
+    a = calm()
+    a.speech_started(20.0)
+    for _ in range(20):
+        a.speech_level(0.8)
+        step(a, 0.05)
+    assert a.level > 0.5
+    a.speech_level(0.0)  # told once, then nothing more until the next sentence
+    step(a, 0.5)
+    loudest = 0.0
+    for _ in range(120):
+        step(a, 1 / 60)
+        loudest = max(loudest, a.level)
+    assert a.talking and loudest < 0.02
+    a.speech_level(0.7)  # and it talks on at once
+    step(a, 0.2)
+    assert a.level > 0.4
+
+
+def test_a_voice_that_never_tells_its_loudness_still_moves_the_mouth():
+    a = calm()
+    a.speech_started(20.0)
+    for _ in range(10):  # the voice before told its loudness ...
+        a.speech_level(0.8)
+        step(a, 0.05)
+    a.speech_finished()
+    step(a, 1.0)
+    a.speech_started(20.0)  # ... this one doesn't
+    loudest = 0.0
+    for _ in range(120):
+        step(a, 1 / 60)
+        loudest = max(loudest, a.level)
+    assert loudest > 0.3
+
+
+def test_talking_while_asleep_is_with_open_eyes():
+    """"Say" on the dashboard while it sleeps: it used to talk with its eyes shut."""
+    a = calm()
+    a.set_state("sleeping")
+    step(a, 1.0)
+    assert a.lid_closure() == 1.0
+    a.speech_started(2.0)
+    step(a, 0.5)
+    assert a.lid_closure() == 0.0 and a.talking
+    a.speech_finished()
+    step(a, 1.0)
+    assert a.lid_closure() == 1.0  # and it sleeps on
+
+
+# ------------------------------------------------------------------ somebody goes
+@pytest.mark.parametrize("xs, side", [((0.5, 0.42, 0.34, 0.26, 0.2), -1), ((0.85,) * 5, 1), ((0.5,) * 5, 0)])
+def test_the_eyes_look_after_somebody_who_goes(xs, side):
+    """Walking out to the left, gone from the right edge, and gone from the middle (a turned head: just wait)."""
+    a = calm()
+    for x in xs:
+        a.track_gaze(x, 0.5)
+        step(a, 0.2)
+    last = a.gx
+    step(a, A.TRACK_TIMEOUT - 0.3)
+    assert abs(a.gx - last) < 0.12  # a missed picture or two: nothing happens
+    step(a, 1.5)
+    if side:
+        assert (a.gx - last) * side > 0.2
+    else:
+        assert abs(a.gx - last) < 0.1
+    a.track_gaze(0.5, 0.5)  # they are back: the eyes are on them at once
+    step(a, 0.6)
+    assert a.gaze_source == "track" and abs(a.gx) < 0.1
+
+
+def test_nobody_is_looked_after_in_a_conversation_or_while_dozing():
+    for state, doze in (("listening", False), ("idle", True)):
+        a = calm()
+        a.track_gaze(0.2, 0.5)
+        step(a, 0.3)
+        a.set_state(state)
+        a.set_doze(doze)
+        step(a, A.TRACK_TIMEOUT + 0.5)
+        assert a.gaze_source != "after"
+
+
+def test_small_signs_of_life_never_go_over_something_asked_for():
+    a = calm()
+    a.set_expression("happy", hold=5.0)
+    assert not a.sign_of_life("smile") and not a.sign_of_life("aside")
+    a = calm()
+    a.set_state("thinking")
+    assert not a.sign_of_life("blink")
+    a = calm()
+    assert a.sign_of_life("aside")
+    step(a, 0.3)
+    away = abs(a.gx)
+    assert away > 0.2
+    step(a, A.ASIDE_SECONDS)
+    assert a.gaze_source != "explicit"  # and back again

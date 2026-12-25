@@ -10,6 +10,9 @@ The face is awake while something is happening and dozes once it has all been qu
   a card, a game, an activity or a video on the screen, a busy robot state). The face never dozes while
   one is on; when it ends the quiet wait starts again. A hold can have a safety limit in case its end
   never arrives.
+* ``showing(key, seconds)``: a sign, repeated now and then, that something is still on the screen (a phone being
+  mirrored, the baby camera, a recording). It holds until the signs stop coming: nothing has to say that it is over,
+  and the quiet wait counts from the last sign.
 * ``activity()``: something just happened (the wake word, something said, a touch): awake now, and it
   dozes again ``doze_after`` seconds later unless more happens.
 * ``arrival()``: someone new walked in (or someone moved): awake for at least ``awake_on_arrival``
@@ -46,6 +49,7 @@ ASLEEP_HOLD = "state"  # the robot state's hold: in SLEEPING it keeps the face f
 class _Hold:
     reason: str
     until: float | None  # safety limit (None: until end())
+    waits_after: bool = True  # when the limit runs out, the quiet wait starts then (False: it ran all along)
 
 
 def _seconds(value: object, default: float, lo: float) -> float:
@@ -121,6 +125,13 @@ class DozeTimer:
         if poke:
             self.activity(now, reason)
 
+    def showing(self, key: str, now: float, reason: str, seconds: float) -> None:
+        """Something is (still) on the screen: never dozes for ``seconds``, or until ``end(key)``. Each sign counts
+        as something happening, and the quiet wait runs from the last one: a hold that nobody ends would keep the
+        screen lit for good, which emptied the battery."""
+        self._holds[key] = _Hold(reason, now + max(0.0, seconds), waits_after=False)
+        self.activity(now, reason)
+
     def end(self, key: str, now: float) -> None:
         hold = self._holds.pop(key, None)
         if hold is not None:
@@ -138,13 +149,20 @@ class DozeTimer:
         for key, hold in list(self._holds.items()):
             if hold.until is not None and now >= hold.until:
                 del self._holds[key]
-                self._last_activity = max(self._last_activity, hold.until)
+                if hold.waits_after:
+                    self._last_activity = max(self._last_activity, hold.until)
         return list(self._holds)
 
     def should_doze(self, now: float) -> bool:
         if not self.enabled or self.holding(now):
             return False
         return now >= max(self._last_activity + self.doze_after, self._awake_until)
+
+    def doze_in(self, now: float) -> float:
+        """Seconds until it dozes if nothing more happens (infinite while something is on, or switched off)."""
+        if not self.enabled or self.holding(now):
+            return math.inf
+        return max(self._last_activity + self.doze_after, self._awake_until) - now
 
     def quiet_for(self, now: float) -> float:
         return max(0.0, now - self._last_activity)

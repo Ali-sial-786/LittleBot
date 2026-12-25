@@ -74,7 +74,18 @@ WAKE_STRETCH_SECONDS = 1.5  # ... with a little stretch and yawn, then a soft do
 WAKE_BLINK_AT = 1.05
 
 # Spring stiffness (rad/s) for each gaze source: higher = snappier.
-OMEGA = {"explicit": 18.0, "track": 9.0, "idle": 24.0, "rest": 5.0}
+OMEGA = {"explicit": 18.0, "track": 14.0, "after": 6.0, "idle": 24.0, "rest": 5.0}
+
+# Somebody goes out of the picture: the eyes stay on the side where they went for a moment
+LOOK_AFTER_SECONDS = 3.3
+LOOK_AFTER_FURTHER = 0.35  # ... this much further out (of -1..1) than they were last seen
+LOOK_AFTER_SPEED = 0.25  # 1/s: they were walking (slower: which side they stood on decides)
+
+# Small signs of life (littlebot/face/idle_life.py)
+ASIDE_SECONDS = 0.7
+SMILE_SECONDS = 1.2
+LAST_SMILE_SECONDS = 2.2  # before it dozes
+SLOW_BLINK = 1.7  # times as long as a blink
 
 # Extras that move quickly enough to need the full frame rate.
 FAST_EXTRAS = ("dots", "sparkles", "confetti", "hearts")
@@ -187,6 +198,8 @@ class FaceAnimator:
         self._vx = self._vy = 0.0
         self._explicit: tuple[float, float, float] | None = None  # x, y, until
         self._track: tuple[float, float, float] | None = None  # x, y, last update time
+        self._track_v = 0.0  # how fast it moves sideways (1/s)
+        self._after: tuple[float, float, float] | None = None  # x, y, until: looking after somebody who went
         self._wander = (0.0, 0.0)
         self._next_wander = self.t + self.rng.uniform(0.8, 2.0)
         self._micro = [0.0, 0.0]
@@ -201,6 +214,7 @@ class FaceAnimator:
         self.level = 0.0
         self._level_target = 0.0
         self._last_level_t = -1e9
+        self._levels_heard = False  # this voice tells its loudness: no news means silence, not "make it up"
         self._next_syllable = 0.0
         # mouth: always shown; the spoken pose takes over from the expression's resting mouth while talking
         self.talk_mix = 0.0
@@ -269,12 +283,19 @@ class FaceAnimator:
     def track_gaze(self, x: float, y: float) -> bool:
         if not (math.isfinite(x) and math.isfinite(y)):
             return False
-        self._track = (_clamp((x - 0.5) * 2), _clamp((y - 0.5) * 2), self.t)
+        tx = _clamp((x - 0.5) * 2)
+        if self._track is None:
+            self._track_v = 0.0
+        elif self.t > self._track[2]:
+            self._track_v += 0.4 * ((tx - self._track[0]) / (self.t - self._track[2]) - self._track_v)
+        self._track = (tx, _clamp((y - 0.5) * 2), self.t)
+        self._after = None
         return True
 
     def clear_gaze(self) -> None:
         self._explicit = None
         self._track = None
+        self._after = None
         self._next_wander = self.t + self.rng.uniform(0.6, 1.5)
         self._wander = (0.0, 0.0)
 
@@ -282,6 +303,26 @@ class FaceAnimator:
         if self._can_blink():
             self._start_blink(bool(double))
         self.next_blink = self.t + self._blink_interval()
+
+    def sign_of_life(self, act: str) -> bool:
+        """One small thing of its own: a look "aside" and back, a small "smile", a slow double "blink", or the
+        "last_look" with a smile before it dozes. Never over something the face was asked to show."""
+        if (self.state != "idle" or self.dozing or self.eyes_closed or self.animations or self._explicit is not None
+                or self.hold_until is not None or self.expression != "neutral"):
+            return False
+        if act == "aside":
+            side = -1.0 if self.gx > 0.25 else 1.0 if self.gx < -0.25 else self.rng.choice((-1.0, 1.0))
+            self._explicit = (_clamp(self.gx + side * self.rng.uniform(0.35, 0.6)),
+                              _clamp(self.gy + self.rng.uniform(-0.25, 0.15)), self.t + ASIDE_SECONDS)
+        elif act == "blink":
+            if self.blinking or not self._can_blink():
+                return False
+            self._start_blink(True)
+            self._blink_speed *= SLOW_BLINK
+            self.next_blink = self.t + self._blink_interval()
+        else:
+            self.set_expression("happy", hold=LAST_SMILE_SECONDS if act == "last_look" else SMILE_SECONDS)
+        return True
 
     def close_eyes(self) -> None:
         self.eyes_closed = True
@@ -310,6 +351,7 @@ class FaceAnimator:
             return
         if self.doze_amount > 0.3 and self.state not in ("sleeping", "hidden"):
             self._wake_start, self._wake_blinked = self.t, False
+            self.next_blink = self.t + WAKE_STRETCH_SECONDS + self._blink_interval()  # the soft one is enough
         if self.expression == "sleepy" and self.hold_until is None:
             self._go(self._default_expression(), WAKE_OPEN_SECONDS)
 
@@ -345,6 +387,7 @@ class FaceAnimator:
             return
         self._level_target = clamp01(level)
         self._last_level_t = self.t
+        self._levels_heard = True
         if shape in VISEMES:
             self._shape, self._shape_t = shape, self.t
         else:
@@ -480,7 +523,8 @@ class FaceAnimator:
     def _closed_target(self) -> bool:
         if any(a.name == "peek" for a in self.animations):
             return False
-        return self.eyes_closed or self.state == "sleeping"
+        # (talking while it sleeps, "Say" on the dashboard: with open eyes, and they close again afterwards)
+        return self.eyes_closed or (self.state == "sleeping" and not self.speech_active)
 
     def _update_lids(self, dt: float) -> None:
         target = 1.0 if self._closed_target() else 0.0
@@ -500,17 +544,23 @@ class FaceAnimator:
 
     def _update_doze(self, dt: float) -> None:
         active = self.dozing and self.state == "idle"
-        rate = 1 / DOZE_FADE_SECONDS if active else 1 / WAKE_OPEN_SECONDS
+        # somebody called it, or it talks: the eyes open at once, without the stretch and the yawn (at the caller!)
+        called = self.state in ("listening", "thinking", "speaking") or self.listening_active or self.speech_active
+        if called:
+            self._wake_start = None
+        opening = 1 / OPEN_SECONDS if called else 1 / WAKE_OPEN_SECONDS
+        rate = 1 / DOZE_FADE_SECONDS if active else opening
         self.doze_amount = _approach(self.doze_amount, 1.0 if active else 0.0, rate, dt)
         if active:  # the curve is gentle: easing towards it only shows when dozing off again mid-wake
             self.doze_lid = _approach(self.doze_lid, self._doze_curve(), 2.0, dt)
         else:
-            self.doze_lid = _approach(self.doze_lid, 0.0, 1 / WAKE_OPEN_SECONDS, dt)
+            self.doze_lid = _approach(self.doze_lid, 0.0, opening, dt)
         if self._wake_start is not None:
             u = self.t - self._wake_start
             if not self._wake_blinked and u >= WAKE_BLINK_AT and self._blink_start is None and self._can_blink():
                 self._wake_blinked = True
                 self._start_blink(True)
+                self.next_blink = self.t + self._blink_interval()  # not another one right after it
             if u >= WAKE_STRETCH_SECONDS:
                 self._wake_start = None
 
@@ -584,7 +634,13 @@ class FaceAnimator:
             if t - self._track[2] <= TRACK_TIMEOUT:
                 tx, ty, source = self._track[0], self._track[1], "track"
             else:
+                self._after = self._where_they_went()
                 self._track = None
+        if source == "idle" and self._after is not None:
+            if t < self._after[2] and self.state == "idle" and not self.dozing:
+                tx, ty, source = self._after[0], self._after[1], "after"
+            else:
+                self._after = None
         if source == "idle":
             if self.state in ("sleeping", "hidden") or self.lid_closure() > 0.5:
                 source = "rest"
@@ -611,6 +667,19 @@ class FaceAnimator:
         self._micro[0] = _ease_exp(self._micro[0], self._micro_target[0], 14.0, dt)
         self._micro[1] = _ease_exp(self._micro[1], self._micro_target[1], 14.0, dt)
 
+    def _where_they_went(self) -> tuple[float, float, float] | None:
+        """The face the eyes followed is gone: the side where it went, a little further out than it was last seen (or
+        just there, if it was in the middle), and until when to look there. Only while nothing else is going on."""
+        if self._track is None or self.state != "idle" or self.dozing:
+            return None
+        x, y, _seen = self._track
+        side = 0.0
+        if abs(self._track_v) > LOOK_AFTER_SPEED:
+            side = math.copysign(1.0, self._track_v)
+        elif abs(x) > 0.4:
+            side = math.copysign(1.0, x)
+        return _clamp(x + side * LOOK_AFTER_FURTHER), y, self.t + LOOK_AFTER_SECONDS
+
     def _pick_wander(self) -> None:
         r = self.rng
         if r.random() < 0.42:
@@ -618,7 +687,7 @@ class FaceAnimator:
         else:
             nx, ny = r.uniform(-0.8, 0.8), r.uniform(-0.6, 0.5)
         if math.hypot(nx - self._wander[0], ny - self._wander[1]) > 0.7 and self._blink_start is None \
-                and self._can_blink() and r.random() < 0.25:
+                and self._wake_start is None and self._can_blink() and r.random() < 0.25:
             self._start_blink(False)  # people often blink with big eye movements
         self._wander = (nx, ny)
         self._next_wander = self.t + r.uniform(0.9, 3.4) / max(0.3, self.params.wander)
@@ -629,13 +698,16 @@ class FaceAnimator:
             log.debug("speech_finished never arrived; stopping talking animation")
             self.speech_active = False
         talking = self.talking
-        if talking:
-            if t - self._last_level_t > LEVEL_TIMEOUT and t >= self._next_syllable:
+        if not talking:
+            self._level_target = 0.0
+            self._levels_heard = False
+        elif t - self._last_level_t > LEVEL_TIMEOUT:
+            if self._levels_heard:  # a voice that tells its loudness went quiet (between two sentences, thinking of
+                self._level_target = 0.0  # the next one): the mouth rests, it used to chatter on without a sound
+            elif t >= self._next_syllable:  # a voice that never does: something that looks like talking
                 r = self.rng
                 self._next_syllable = t + r.uniform(0.09, 0.21)
                 self._level_target = 0.05 if r.random() < 0.18 else r.uniform(0.35, 1.0)
-        else:
-            self._level_target = 0.0
         rate = 30.0 if self._level_target > self.level else 14.0
         self.level = _ease_exp(self.level, self._level_target, rate, dt)
         self.talk_mix = _approach(self.talk_mix, 1.0 if talking else 0.0, 1 / TALK_FADE_SECONDS, dt)

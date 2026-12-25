@@ -174,3 +174,67 @@ def test_yunet_runs_on_synthetic_frames_without_crashing():
         for f in faces:
             assert 0.0 <= f.score <= 1.0
     assert d.detect(np.zeros((480, 640, 3), np.uint8)) == []
+
+
+# ------------------------------------------------------------------ at the edge of the size limit
+class _Net:
+    """OpenCV's YuNet, as far as the detector uses it: one face of a given width (share of the picture), or none."""
+
+    def __init__(self) -> None:
+        self.width: float | None = None
+
+    def setInputSize(self, _size: tuple[int, int]) -> None:
+        pass
+
+    def detect(self, img: np.ndarray):
+        if self.width is None:
+            return 0, None
+        w = self.width * img.shape[1]
+        return 1, np.array([[100.0, 60.0, w, w * 1.2, *([0.0] * 10), 0.9]], np.float32)
+
+
+@pytest.fixture
+def yunet(monkeypatch, tmp_path):
+    cv2 = get_cv2()
+    if cv2 is None:
+        pytest.skip("no OpenCV")
+    net = _Net()
+    monkeypatch.setattr(cv2, "FaceDetectorYN", type("YN", (), {"create": staticmethod(lambda *a: net)}), raising=False)
+    model = tmp_path / "net.onnx"
+    model.write_bytes(b"x")
+    return YuNetFaceDetector(model, min_face_fraction=0.08), net
+
+
+def test_somebody_at_the_edge_of_the_limit_does_not_come_and_go(yunet):
+    det, net = yunet
+    frame = blank_frame(320, 240)
+
+    def seen(width: float | None) -> bool:
+        net.width = width
+        return bool(det.detect(frame))
+
+    assert not seen(0.07)  # too far away to come closer for
+    assert seen(0.084)  # here they are
+    assert all(seen(w) for w in (0.076, 0.082, 0.072, 0.065, 0.079))  # ... and here they stay
+    assert not seen(0.055)  # that is far away
+    assert not seen(None)
+    assert seen(0.07)  # missed for a picture or two: still the same person
+    for _ in range(det_mod.FOLLOWED_PICTURES):
+        assert not seen(None)
+    assert not seen(0.07)  # gone for a while: the full size counts again
+
+
+@pytest.mark.skipif(not _haar_ok(), reason="no Haar cascade here")
+def test_the_haar_detector_has_the_same_margin():
+    det = HaarFaceDetector(min_face_fraction=0.16)
+    sizes: list[int] = []
+
+    class Cascade:
+        def detectMultiScale(self, _gray: np.ndarray, **kw):
+            sizes.append(kw["minSize"][0])
+            return [(9, 9, 60, 60)]
+
+    det._clf = Cascade()
+    det.detect(blank_frame(320, 240))
+    det.detect(blank_frame(320, 240))
+    assert sizes[1] < sizes[0]

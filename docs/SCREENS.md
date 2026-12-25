@@ -166,7 +166,11 @@ button.
   own `linger_seconds`), then the face comes back. A new chat in those 30 s keeps it, and so does a touch
   on the card (the wait starts again).
 * A **running timer** (a `sticky` card) stays until it is done, chat or no chat, and keeps LittleBot
-  from falling asleep meanwhile (it publishes `screen.keep_awake` every minute).
+  from falling asleep meanwhile (it publishes `screen.keep_awake` every minute). Each of these keeps the face
+  awake for 90 s, and so do the ones that the mirror, the cameras, a recording (every 30 s) and a touch on a web
+  page send. When they stop coming, the face dozes and the screen goes dark at the usual times: nothing has to say
+  that it is over (`mirror.stopped`, `nanit.stopped`, `homecams.stopped`, `browser.closed` and the end of a
+  recording end it at once).
 * A running timer is **never lost to another card**. When a new card replaces it, or a video, a game or
   an activity takes the screen, it carries on behind it (`screens.behind`): it still chimes and tells
   the voice at zero, LittleBot stays awake for it, and the timer card comes back by itself once the
