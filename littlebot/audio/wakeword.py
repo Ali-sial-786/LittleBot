@@ -1923,6 +1923,8 @@ class WakeWordService(Service):
             except Exception:  # noqa: BLE001
                 return
             if not st.get("active"):
+                if (st.get("last_call") or {}).get("handing_over"):
+                    continue  # it starts what the voice has promised: perhaps this very video, once the speaker is free
                 break
             if st.get("phase") in (None, "connecting"):
                 continue

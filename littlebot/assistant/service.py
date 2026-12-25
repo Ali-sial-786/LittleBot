@@ -501,7 +501,7 @@ class AssistantService(Service):
         finally:
             if self._session is session:
                 self._session = None
-            self.last_call = session.summary()
+            last = self.last_call = session.summary()
             if self._remake and self._session is None:
                 self._remake_services()
         diary = getattr(session, "diary", None)
@@ -509,9 +509,13 @@ class AssistantService(Service):
             from littlebot.assistant import people  # noqa: PLC0415
 
             self._background(people.keep(self, diary))
-        done = await session.run_handover()
-        if done and self.last_call is not None:
-            self.last_call["handed_over"] = done
+        last["handing_over"] = True  # (as in chatgpt/live.py)
+        try:
+            done = await session.run_handover()
+        finally:
+            del last["handing_over"]
+        if done:
+            last["handed_over"] = done
 
     async def stop_session(self, reason: str = "stopped") -> dict[str, Any]:
         session, task = self._session, self._task

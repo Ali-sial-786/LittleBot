@@ -784,10 +784,14 @@ class LiveVoiceService(Service):
         finally:
             if self._call is call:
                 self._call = None
-            self.last_call = call.summary()
-        done = await call.run_handover()  # the speaker, microphone, lease and state are given back by now
-        if done and self.last_call is not None:
-            self.last_call["handed_over"] = done
+            last = self.last_call = call.summary()
+        last["handing_over"] = True  # (the wake word waits for it: a paused video is carried on once, by one of them)
+        try:
+            done = await call.run_handover()  # the speaker, microphone, lease and state are given back by now
+        finally:
+            del last["handing_over"]
+        if done:
+            last["handed_over"] = done
 
     async def stop_session(self, reason: str = "stopped by parent") -> dict[str, Any]:
         call, task = self._call, self._task

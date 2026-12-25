@@ -9,6 +9,7 @@ call the wake word listens again; awake (IDLE, with a person in front of the cam
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 import time
@@ -214,11 +215,23 @@ def test_wake_word_during_a_video_pauses_it_and_keep_watching_carries_on(bot, ca
     async def keep_watching() -> None:
         rig.server.send({"type": "turn.done", "turn": {"role": "user", "transcript": "keep watching"}})
 
+    # The speaker takes longer than the time between two looks the wake word has at the call: it would carry on with the
+    # video as well, too early, before the speaker is free.
+    back, free = ctx.audio.speaker_back, []
+
+    async def slowly(*args: Any) -> bool:
+        await asyncio.sleep(0.6)
+        free.append(ctx.state.state)
+        return await back(*args)
+
+    monkeypatch.setattr(ctx.audio, "speaker_back", slowly)
     robot.runtime.run(keep_watching())
     wait_until(lambda: not ctx.live.status()["active"], timeout=15, what="the call ended")
     wait_until(lambda: ctx.state.state == RobotState.PLAYING_MEDIA, timeout=10, what="the video carries on")
+    assert free == [RobotState.IDLE], "the video waited for the speaker"
     wait_until(lambda: "handed_over" in ctx.live.status()["last_call"], what="the hand-over is over")  # (noted last)
     assert ctx.media.status()["held"] is None and ctx.live.status()["last_call"]["handed_over"] == ["video resume"]
+    assert "handing_over" not in ctx.live.status()["last_call"]
     assert rig.call_audio.conflicts == []
     wait_until(lambda: _listening(robot), what="listening again, during the video")
     robot.runtime.run(ctx.media.stop())
