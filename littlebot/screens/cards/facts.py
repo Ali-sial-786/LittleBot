@@ -52,7 +52,8 @@ VALUE_SIZES = (168, 148, 132, 116, 100, 84, 68, 56, TITLE_PX)
 LABEL_PX = 44  # number: what the number is
 LIST_PX = 40
 LIST_INDENT = 64  # the text right of a list item's badge
-LIST_GAP = 12
+LIST_GAP = 12  # between two items, at least: a page that isn't full spreads them, up to ...
+LIST_GAP_MOST = 36
 LIST_GUTTER = 40  # between two columns of a list
 TWO_COLUMNS_FROM = 5  # a list of this many short items goes in two columns (when there is no picture)
 CELL_PX = BODY_PX
@@ -275,6 +276,12 @@ def stat_tile(label: str, value: str, w: int, color: art.Color) -> pygame.Surfac
         return out
 
     return art.cached(key, make)
+
+
+def _spread(heights: list[int], room: int) -> int:
+    """The gap between a list's items: as much as the panel has room for, up to LIST_GAP_MOST. (Six names stood
+    crowded in the middle of an empty panel, their numbers touching.)"""
+    return max(LIST_GAP, min(LIST_GAP_MOST, (room - sum(heights)) // max(1, len(heights))))
 
 
 class FactsCard(Card):
@@ -670,19 +677,21 @@ class FactsCard(Card):
             rows = -(-len(page) // 2)
             columns = [page[:rows], page[rows:]]
             col_w = (inner.w - LIST_GUTTER) // 2
-            total = rows * pitch - (pitch - first) + LIST_GAP * (rows - 1)
+            gap = _spread([pitch] * rows, room)
+            total = rows * pitch - (pitch - first) + gap * (rows - 1)
             top = inner.y + max(0, (room - total) // 2)
             for c, col in enumerate(columns):
                 for n, (i, lines) in enumerate(col):
                     self._draw_list_item(surf, i, lines, inner.x + c * (col_w + LIST_GUTTER),
-                                         top + n * (pitch + LIST_GAP), c * rows + n)
+                                         top + n * (pitch + gap), c * rows + n)
         else:
             heights = [pitch * (len(ls) - 1) + first for _, ls in page]
-            total = sum(heights) + LIST_GAP * max(0, len(page) - 1)
+            gap = _spread(heights, room)
+            total = sum(heights) + gap * max(0, len(page) - 1)
             y = inner.y + max(0, (room - total) // 2)
             for n, ((i, lines), h) in enumerate(zip(page, heights)):
                 self._draw_list_item(surf, i, lines, inner.x, y, n)
-                y += h + LIST_GAP
+                y += h + gap
         self._draw_bottom_note(surf, inner.x, self._text_right(pic) - inner.x, self._enter(0.3))
         if pic:
             self.slot.draw(surf, self._pic_rect(), self.t)
@@ -714,7 +723,7 @@ class FactsCard(Card):
         note_h = self._note_h(inner.w)
         avail = inner.h - (DOTS_H if len(self.pages()) > 1 else 0) - note_h
         top = inner.y + max(0, (avail - total) // 2)
-        line_c = art.mix(art.INK_SOFT, art.WHITE, 0.55)
+        line_c = art.line(art.mix(art.INK_SOFT, art.WHITE, 0.55))
         for c, col in enumerate(self.columns):
             color = kit.ACCENTS[c]
             x = x0 + c * (col_w + COL_GAP)

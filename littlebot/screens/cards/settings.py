@@ -1812,7 +1812,7 @@ class SettingsCard(Card):
         fill = art.inkier(col, 0.18) if on else art.WHITE
         if self._flashing(f"tab:{name}"):
             fill = art.inkier(col, 0.3) if on else art.mix(art.WHITE, col, 0.25)
-        border = art.inkier(col, 0.4) if on else _kit.PANEL_BORDER
+        border = art.inkier(col, 0.4) if on else art.line(_kit.PANEL_BORDER)
         surf.blit(art.rounded_rect(r.w, r.h, 28, fill, shadow=5, border=border, border_w=3), r.topleft)
         icon = _icon(name, 46, art.WHITE if on else col)
         label = art.text(TAB_NAMES[name], BODY_PX, art.WHITE if on else art.INK, on=fill)

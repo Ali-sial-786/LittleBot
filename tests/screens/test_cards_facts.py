@@ -276,6 +276,26 @@ async def test_eight_short_items_share_one_page_in_two_columns() -> None:
     preview.surface(card, seconds=1)
 
 
+@pytest.mark.parametrize("spec", [
+    {"layout": "list", "numbered": True, "items": ["Olivia", "Noah", "Amelia", "Muhammad", "Isla", "Oliver"]},
+    {"layout": "list", "numbered": True, "items": [f"The river number {n}, all of 6,650 km long" for n in range(5)]},
+    {"layout": "list", "numbered": True, "items": ["a", "b", "c"]},
+])
+async def test_the_numbers_of_a_list_dont_touch(spec: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Six names stood crowded in the middle of an empty panel, their round numbers touching each other."""
+    card = await make(spec)
+    seen: list[tuple[int, int]] = []
+    monkeypatch.setattr(card, "_draw_list_item", lambda _s, i, _l, x, y, _n: seen.append((int(x), int(y))))
+    preview.surface(card, seconds=2)
+    rows: dict[int, set[int]] = {}
+    for x, y in seen:
+        rows.setdefault(x, set()).add(y)
+    for ys in rows.values():
+        steps = [b - a for a, b in zip(sorted(ys), sorted(ys)[1:])]
+        assert min(steps) >= 2 * 23 + 8, steps  # a number is a disc of 46 px
+        assert min(ys) >= card.inner.y and max(ys) + 40 <= card.inner.bottom
+
+
 async def test_list_pages() -> None:
     card = await make(sample("list", 2))  # twelve names
     pages = card.pages()

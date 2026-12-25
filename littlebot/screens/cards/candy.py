@@ -58,6 +58,7 @@ def header(surf: pygame.Surface, title: str, *, dy: float = 0.0, color: Sequence
 def panel(surf: pygame.Surface, rect: pygame.Rect = PANEL, *, dy: float = 0.0, fill: art.Color = PANEL_FILL,
           edge: art.Color = PANEL_EDGE) -> pygame.Rect:
     """The soft rounded box a card's content sits in (like the games' boards). Returns where it is."""
+    edge = art.line(edge) if edge is PANEL_EDGE else edge
     box = art.rounded_rect(rect.w, rect.h, 30, fill, shadow=6, border=edge, border_w=4)
     r = rect.move(0, int(dy))
     surf.blit(box, r.topleft)

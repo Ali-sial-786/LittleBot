@@ -236,6 +236,7 @@ def background(surf: pygame.Surface, seed: int = 11) -> None:
 
 def panel(surf: pygame.Surface, rect: pygame.Rect = PANEL, color: Sequence[int] = PANEL_COLOR, *,
           radius: int = 26, border: Sequence[int] | None = PANEL_BORDER) -> None:
+    border = art.line(border) if border is PANEL_BORDER else border
     surf.blit(art.rounded_rect(rect.w, rect.h, radius, color, shadow=5, border=border, border_w=3), rect.topleft)
 
 
@@ -399,7 +400,7 @@ class PictureSlot:
         img = _rounded(img, 16)
         out = pygame.Surface((size[0] + 2 * frame, size[1] + 2 * frame + 4), pygame.SRCALPHA)
         out.blit(art.rounded_rect(size[0] + 2 * frame, size[1] + 2 * frame, 20, art.WHITE, shadow=4,
-                                  border=PANEL_BORDER, border_w=2), (0, 0))
+                                  border=art.line(PANEL_BORDER), border_w=2), (0, 0))
         out.blit(img, (frame, frame))
         self._sprite = (box, out)
         return out

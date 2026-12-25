@@ -86,7 +86,7 @@ def dashes(h: int, color: art.Color) -> pygame.Surface:
     def make() -> pygame.Surface:
         out = pygame.Surface((2, h), pygame.SRCALPHA)
         for y in range(0, h, 18):
-            pygame.draw.line(out, color, (0, y), (0, min(h, y + 9)), 2)
+            pygame.draw.line(out, art.line(color), (0, y), (0, min(h, y + 9)), 2)
         return out
 
     return art.cached(key, make)
@@ -311,7 +311,7 @@ class ListCard(Card):
         on = tick_t is not None
         color = kit.ACCENTS[row["id"] % len(kit.ACCENTS)]
         if i % self._rows_down():
-            pygame.draw.line(surf, ROW_COLOR, (rect.x + 4, rect.y), (rect.right - 4, rect.y), 2)
+            pygame.draw.line(surf, art.line(ROW_COLOR), (rect.x + 4, rect.y), (rect.right - 4, rect.y), 2)
         box = _check_box(on, art.MINT if on else color)
         surf.blit(box, box.get_rect(midleft=(rect.x + 2, rect.centery)))
         lines = row["lines"]

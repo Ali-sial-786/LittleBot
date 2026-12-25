@@ -279,7 +279,7 @@ def draw_page(surf: pygame.Surface, page: Sequence[dict[str, Any]], *, paged: bo
             surf.blit(art.rounded_rect(rect.w + 12, rect.h - 4, 18, art.mix(art.CREAM, GLOW_COLOR, 0.25 + 0.2 * glow)),
                       (rect.x - 6, rect.y + 2))
         elif i and page[i - 1]["type"] == "event":
-            pygame.draw.line(surf, ROW_COLOR, (rect.x + 4, rect.y), (rect.right - 4, rect.y), 2)
+            pygame.draw.line(surf, art.line(ROW_COLOR), (rect.x + 4, rect.y), (rect.right - 4, rect.y), 2)
         words_h = _block_h(lay["size"], len(lay["lines"]))
         top = rect.y + (rect.h - words_h - (tier.side_line if lay["below"] else 0)) // 2
         mid = top + art.font(lay["size"]).get_height() // 2  # the first line's middle

@@ -43,7 +43,7 @@ def dashes(h: int, color: art.Color = art.mix(kit.PANEL_BORDER, art.CREAM, 0.6))
     def make() -> pygame.Surface:
         out = pygame.Surface((2, h), pygame.SRCALPHA)
         for y in range(0, h, 18):
-            pygame.draw.line(out, color, (0, y), (0, min(h, y + 9)), 2)
+            pygame.draw.line(out, art.line(color), (0, y), (0, min(h, y + 9)), 2)
         return out
 
     return art.cached(key, make)

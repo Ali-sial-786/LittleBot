@@ -37,6 +37,39 @@ def test_dark_theme_turns_surfaces_dark_and_ink_light(dark):
     assert art.readable(art.INK, art.CREAM) == art.ink(art.INK)  # ...on a panel that turned dark, it turns light
 
 
+def test_text_on_a_dark_panel_can_be_read_from_across_the_room(dark):
+    """The plum ink came out a middling lilac (contrast 6.3; 9.6 on the light panel) and small print at 3.6."""
+    panel = art.surface(art.CREAM)
+    assert art.contrast(art.ink(art.INK), panel) >= 10  # (in the light theme: 9.6)
+    for colour in (art.INK_SOFT, *art.CANDY, *(art.darken(c, 0.4) for c in art.CANDY)):
+        assert art.contrast(art.ink(colour), panel) >= 6, colour
+    for candy in art.CANDY:  # ... and on the row that stands out
+        assert art.contrast(art.ink(art.INK), art.surface(art.mix(candy, art.WHITE, 0.84))) >= 8, candy
+
+
+def test_a_row_that_stands_out_does_so_on_a_dark_panel_too(dark):
+    """A pale tint came out darker and muddier than the panel it was on (lemon: brown, strawberry: plum black)."""
+    panel = art.surface(art.CREAM)
+    for candy in art.CANDY:
+        tint = art.surface(art.mix(candy, art.WHITE, 0.84))
+        assert sum(tint) > sum(panel), candy
+        assert max(abs(a - b) for a, b in zip(tint, panel)) >= 12, candy  # ... with a hint of its hue
+
+
+def test_a_line_is_quiet_in_the_dark_and_untouched_in_the_light(dark):
+    panel = art.surface(art.CREAM)
+    pale = art.lighten(art.GRAPE, 0.6)
+    assert 1.3 < art.contrast(art.line(pale), panel) < 3  # seen, but never the brightest thing on the card
+    art.set_dark(False)
+    assert art.line(pale) == pale
+
+
+def test_contrast_is_the_usual_one():
+    assert round(art.contrast((255, 255, 255), (0, 0, 0)), 1) == 21.0
+    assert art.contrast((90, 90, 90), (90, 90, 90)) == 1.0
+    assert round(art.contrast((118, 118, 118), (255, 255, 255)), 1) == 4.5
+
+
 def test_the_background_and_caches_follow_the_theme(dark):
     night = art.background((64, 48))
     assert sum(night.get_at((32, 40))[:3]) < 150

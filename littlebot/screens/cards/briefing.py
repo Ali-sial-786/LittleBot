@@ -443,7 +443,7 @@ class BriefingCard(Card):
                 self._headline(surf, area.x, y, h, i, k)
             if n:
                 rule_y = y - ROW_GAP // 2
-                pygame.draw.line(surf, candy.PANEL_EDGE, (area.x + self._col, rule_y), (area.right, rule_y), 2)
+                pygame.draw.line(surf, art.line(candy.PANEL_EDGE), (area.x + self._col, rule_y), (area.right, rule_y), 2)
             y += h + ROW_GAP
 
     def _headline(self, surf: pygame.Surface, x: int, y: int, h: int, i: int, k: float) -> None:

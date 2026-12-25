@@ -12,6 +12,7 @@ pixel format only when a window exists.
 
 from __future__ import annotations
 
+import functools
 import math
 import random
 import threading
@@ -52,18 +53,23 @@ SS = 3  # super-sampling factor for cached sprites
 # ---------------------------------------------------------------- theme: light (the default) or dark
 # Dark mode (setting ``display.theme``: asked for by voice, or on the robot's settings screen) is applied where the
 # colours are drawn, so every card and game follows it without knowing: a *surface* (the background, a cream panel,
-# a pale tint) turns dark with a hint of its hue, *ink* (dark text and lines) turns light with its hue kept, and
-# everything in between (candy colours, chips, outlines, pictures, LittleBot's eyes) stays as it is, so white text
-# on a coloured chip still reads. The display loop sets it once a frame (``set_dark``); cached sprites are kept
-# per theme.
+# a pale tint) turns dark with a hint of its hue, *ink* (text) turns light with its hue kept, light enough to be read
+# on a dark panel from across the room, a *line* between two rows or round a panel becomes a quiet one, and
+# everything else (candy colours, chips, pictures, LittleBot's eyes) stays as it is, so white text on a coloured chip
+# still reads. The display loop sets it once a frame (``set_dark``); cached sprites are kept per theme.
 _DARK = False
 DARK_BG_TOP: Color = (34, 26, 52)  # the background's night gradient
 DARK_BG_BOTTOM: Color = (17, 13, 30)
 DARK_BG_SPOT: Color = (60, 48, 84)
 DARK_SURFACE: Color = (50, 42, 68)  # what white and cream become (a tint keeps its hue: pale sky -> dark blue)
+DARK_LINE: Color = (98, 84, 118)  # what divides rows, and goes round a panel
 LIGHT_SURFACE_FROM = 0.72  # HSL lightness above which a pale colour is a surface (white, cream, pastel tints)
 PALE_CHROMA_BELOW = 110  # ... pale: max - min channel under this (a bright candy colour is never a surface)
-DARK_INK_BELOW = 0.5  # ... and below which it is ink (dark text and lines)
+DARK_INK_BELOW = 0.5  # ... and below which it is ink (dark text)
+TINT_LIFT = 14  # a tinted surface (a row that stands out) is this much lighter than the panel it is on
+# How much lighter than a dark panel text is there (the WCAG contrast; in the light theme the ink has 9.6): text,
+# coloured text and what is only small print. It was 6.3, 4 and 3.6, too little from across the room.
+TEXT_CONTRAST, SOFT_CONTRAST = 10.5, 6.5
 
 
 def dark() -> bool:
@@ -85,12 +91,15 @@ def _lightness(c: Sequence[int]) -> float:
 
 
 def surface(c: Sequence[int]) -> Color:
-    """``c`` as a surface in the current theme: in the dark one a light colour becomes a dark one of its hue."""
-    if (not _DARK or _lightness(c) <= LIGHT_SURFACE_FROM
-            or max(c[0], c[1], c[2]) - min(c[0], c[1], c[2]) >= PALE_CHROMA_BELOW):
+    """``c`` as a surface in the current theme: in the dark one white and cream become :data:`DARK_SURFACE`, and a pale
+    tint the same with a hint of its hue, a little lighter, so that it stands out there as it does on white."""
+    chroma = max(c[0], c[1], c[2]) - min(c[0], c[1], c[2])
+    if not _DARK or _lightness(c) <= LIGHT_SURFACE_FROM or chroma >= PALE_CHROMA_BELOW:
         return (int(c[0]), int(c[1]), int(c[2]))
-    return (max(0, min(255, DARK_SURFACE[0] + int(c[0]) - 255)), max(0, min(255, DARK_SURFACE[1] + int(c[1]) - 255)),
-            max(0, min(255, DARK_SURFACE[2] + int(c[2]) - 255)))
+    grey = (c[0] + c[1] + c[2]) / 3
+    lift = TINT_LIFT * max(0.0, min(1.0, (chroma - 9) / 12))  # (cream, the panel itself: none)
+    r, g, b = (int(max(0, min(255, base + 0.8 * (v - grey) + lift))) for base, v in zip(DARK_SURFACE, c))
+    return (r, g, b)
 
 
 def readable(c: Sequence[int], on: Sequence[int]) -> Color:
@@ -102,12 +111,41 @@ def readable(c: Sequence[int], on: Sequence[int]) -> Color:
 
 
 def ink(c: Sequence[int]) -> Color:
-    """``c`` as text or a line in the current theme: in the dark one a dark colour becomes a light one of its hue
-    (its lightness turned over: plum ink -> soft lilac); light and mid colours (white on a chip) stay."""
-    if not _DARK or _lightness(c) >= DARK_INK_BELOW:
-        return (int(c[0]), int(c[1]), int(c[2]))
-    shift = 255 - max(c[0], c[1], c[2]) - min(c[0], c[1], c[2])
-    return (int(c[0]) + shift, int(c[1]) + shift, int(c[2]) + shift)
+    """``c`` as text in the current theme: in the dark one a dark colour becomes a light one of its hue (its lightness
+    turned over: plum ink -> lilac), and goes on towards white until it can be read there (:data:`TEXT_CONTRAST`,
+    or :data:`SOFT_CONTRAST` for colours and small print). Light colours (white on a chip) stay."""
+    r, g, b = int(c[0]), int(c[1]), int(c[2])
+    return _dark_ink(r, g, b) if _DARK else (r, g, b)
+
+
+@functools.lru_cache(maxsize=512)
+def _dark_ink(r: int, g: int, b: int) -> Color:
+    c, want = (r, g, b), SOFT_CONTRAST
+    if _lightness(c) < DARK_INK_BELOW:
+        if max(c) - min(c) < 80:  # the plum ink itself, not a colour
+            want = TEXT_CONTRAST
+        shift = 255 - max(c) - min(c)
+        c = (r + shift, g + shift, b + shift)
+    k = 0.0
+    while k < 1.0 and contrast(mix(c, WHITE, k), DARK_SURFACE) < want:
+        k += 0.05
+    return mix(c, WHITE, k)
+
+
+def line(c: Sequence[int]) -> Color:
+    """``c`` as a line between two rows, or round a panel: as it is, and a quiet one in the dark theme (a pale line
+    that hardly shows on white would be the brightest thing there)."""
+    return DARK_LINE if _DARK else (int(c[0]), int(c[1]), int(c[2]))
+
+
+def contrast(a: Sequence[int], b: Sequence[int]) -> float:
+    """How well one colour can be read on the other: 1 (not at all) .. 21 (black on white), as WCAG has it."""
+    def light(c: Sequence[int]) -> float:
+        r, g, b = ((v / 255 / 12.92) if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in c[:3])
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    x, y = sorted((light(a), light(b)), reverse=True)
+    return (x + 0.05) / (y + 0.05)
 
 
 # ---------------------------------------------------------------- maths

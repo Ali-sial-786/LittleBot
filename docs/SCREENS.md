@@ -78,8 +78,11 @@ the AI (`assistant/intents.py`, `chatgpt/quick.py`); otherwise the AI has the `s
 * The face goes night blue (`face.dark_background_color`), so its eyes glow.
 * Cards, games and the level bars follow it in `littlebot/games/art.py`, where colours are drawn: a pale
   surface (the background, a cream panel, a pastel tint: light and low in colour) turns dark with a hint of its
-  hue (`art.surface`); dark ink (plum text and lines) turns light with its hue kept (`art.ink`); bright candy
-  colours, chips, pictures and LittleBot's eyes stay as they are, so white text on a coloured chip still reads.
+  hue (`art.surface`; a tint a little lighter than the panel, so that the row it marks stands out); text turns light
+  with its hue kept, until it has at least the contrast it has on the light panels (`art.ink`: 10.5 for the plum ink,
+  6.5 for colours and small print); a line between two rows, or round a panel, becomes a quiet one (`art.line`);
+  bright candy colours, chips, pictures and LittleBot's eyes stay as they are, so white text on a coloured chip
+  still reads.
   Text on something that stays light (a lemon chip) stays dark (`art.text(..., on=fill)`, `art.readable`).
   Cached sprites are kept per theme, so switching back and forth costs nothing.
 * A card drawing with pygame directly passes its colours through `art.surface` / `art.ink` (the timer's dial,

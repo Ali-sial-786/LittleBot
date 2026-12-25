@@ -56,7 +56,7 @@ def _line() -> pygame.Surface:
     def make() -> pygame.Surface:
         out = pygame.Surface((2, h), pygame.SRCALPHA)
         for y in range(0, h, 18):
-            pygame.draw.line(out, color, (0, y), (0, min(h, y + 9)), 2)
+            pygame.draw.line(out, art.line(color), (0, y), (0, min(h, y + 9)), 2)
         return out
 
     return art.cached(("traffic_line", h, color), make)
@@ -75,7 +75,7 @@ def _map_sprite(data: bytes) -> pygame.Surface | None:
     mask = pygame.Surface(MAP.size, pygame.SRCALPHA)
     pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=MAP_RADIUS)
     out.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
-    pygame.draw.rect(out, (*kit.PANEL_BORDER[:3], 255), out.get_rect(), 2, border_radius=MAP_RADIUS)
+    pygame.draw.rect(out, (*art.line(kit.PANEL_BORDER), 255), out.get_rect(), 2, border_radius=MAP_RADIUS)
     return out
 
 

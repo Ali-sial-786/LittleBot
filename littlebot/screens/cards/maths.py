@@ -465,7 +465,7 @@ class MathsCard(Card):
                     art.blit_center(surf, block, (left, y + block.get_height() // 2), int(255 * a))
                 y += block.get_height()
             sep = box.left + STEPS_W
-            art.capsule(surf, candy.PANEL_EDGE, (sep, box.top + 40), (sep, box.bottom - 40), 4)
+            art.capsule(surf, art.line(candy.PANEL_EDGE), (sep, box.top + 40), (sep, box.bottom - 40), 4)
             cx, ry, rsize, width, delay = ANSWER_X, box.centery - (36 if self.also else 0), 112, ANSWER_W, \
                 0.35 + 0.3 * n
         else:  # the sum big, the answer under it (and the equivalents under that), centred in the panel

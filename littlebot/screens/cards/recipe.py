@@ -668,7 +668,7 @@ class RecipeCard(Card):
             xx = kit.PANEL.x + kit.PAD + col_w + COL_GAP // 2
             bottom = CONTENT_TOP + max(sum(pitch * len(ls) + ITEM_GAP for _, ls in col) for col in cols) - ITEM_GAP
             for yy in range(CONTENT_TOP + 4, bottom, 16):
-                pygame.draw.line(surf, art.mix(art.INK_SOFT, art.WHITE, 0.55), (xx, yy), (xx, min(bottom, yy + 8)), 2)
+                pygame.draw.line(surf, art.line(art.mix(art.INK_SOFT, art.WHITE, 0.55)), (xx, yy), (xx, min(bottom, yy + 8)), 2)
         if cur["pic"]:
             rect = pygame.Rect(kit.PANEL.right - kit.PAD - ING_PIC_W, CONTENT_TOP - 8, ING_PIC_W, CONTENT_H + 8)
             self.slot.draw(surf, rect, self.t)
@@ -727,7 +727,7 @@ class RecipeCard(Card):
             if k == 0:
                 yy = y + img.get_height() + PAIR_GAP // 2
                 for xx in range(left + BADGE_INSET, kit.PANEL.right - kit.PAD, 18):
-                    pygame.draw.line(surf, art.mix(art.INK_SOFT, art.WHITE, 0.5), (xx, yy), (xx + 9, yy), 2)
+                    pygame.draw.line(surf, art.line(art.mix(art.INK_SOFT, art.WHITE, 0.5)), (xx, yy), (xx + 9, yy), 2)
             y += img.get_height() + PAIR_GAP
 
     def _draw_finished(self, surf: pygame.Surface, enter: float) -> None:
