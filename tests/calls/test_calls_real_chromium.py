@@ -7,6 +7,7 @@ WhatsApp page (that needs scripts/check_whatsapp.py on the robot); no internet i
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import glob
 import http.server
@@ -19,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from littlebot.browser.cdp import CDPError
 from littlebot.calls import page_scripts as scripts
 from littlebot.calls.service import CallsService
 from littlebot.testing import make_test_context
@@ -201,9 +203,10 @@ async def test_the_cover_hides_everything_and_shows_only_the_qr(site: str, tmp_p
         assert await ev(f"{TOP}(700, 250)") == "canvas"
         ctx.settings.set("calls.hide_chats", True)
         assert await _until(lambda: ev(f"{TOP}(700, 250) === '{scripts.COVER_TAG}'"))
-        # the cover's Close button closes WhatsApp
-        await ev(f"[...{cover}.shadowRoot.querySelectorAll('button')].find((b) => b.textContent === 'Close').click()")
-        await _until(lambda: _is(not svc.active))
+        # the cover's Close button closes WhatsApp (and with it, now and then, the connection this click's answer is on)
+        with contextlib.suppress(CDPError):
+            await ev(f"[...{cover}.shadowRoot.querySelectorAll('button')].find((b) => b.textContent === 'Close').click()")
+        assert await _until(lambda: _is(not svc.active))
     finally:
         await svc.stop()
         ctx.db.close()
