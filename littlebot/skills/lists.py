@@ -62,6 +62,10 @@ lasagna pizza frozen fry waffle pancake syrup maple creamer kombucha lemonade sm
 fruit vegetable veggie salad food kiwi kiwis eggplant aubergine courgette asparagus beet radish leek quinoa cumin feta
 mozzarella parmesan ricotta cheerio seltzer brownie gum vitamin tylenol advil ibuprofen floss candle hotdog
 """.split())
+# Not bought, whatever stands before it: "oil change", "water bill", "garbage day"
+_NOT_BOUGHT = {"change", "bill", "appointment", "repair", "day", "meeting", "class", "lesson", "checkup", "check", "recipe",
+               "delivery", "cleaning", "tank", "heater", "leak", "collection", "refund", "return", "party", "test", "plan"}
+_AFTER_IT = re.compile(r",|\(|\b(?:for|from|with|in|at)\b", re.I)  # "milk for Zayn", "bread, whole wheat"
 _QUANTITY = re.compile(r"^\d+(?:\.\d+)?\s*(?:%|x\b)?|\b(?:kg|g|lb|lbs|pounds?|litres?|liters?|l|ml|oz|ounces?|packs?|"
                        r"packets?|bags?|box(?:es)?|bottles?|cans?|tins?|dozen|cartons?|jars?|loa(?:f|ves)|bunch(?:es)?|"
                        r"tubs?|rolls?)\b", re.I)
@@ -130,6 +134,12 @@ def item_norm(text: str) -> str:
     return " ".join(_singular(w) for w in words)
 
 
+def head(item: str) -> str:
+    """What it is, in one word: "egg noodles" -> "noodle", "a bag of rice" -> "rice", "milk for Zayn" -> "milk"."""
+    words = item_norm(_AFTER_IT.split(str(item))[0]).split() or item_norm(item).split()
+    return words[-1] if words else ""
+
+
 def looks_task(item: str) -> bool:
     """ "call the plumber", "water the plants" (a verb, then what to do it to)."""
     words = item_norm(item).split()
@@ -140,7 +150,7 @@ def looks_grocery(item: str) -> bool:
     """ "milk", "2 litres of milk", "buy diapers", "a bag of rice"."""
     item = _SHOP_VERB.sub("", str(item).strip())
     words = item_norm(item).split()
-    if not words or looks_task(item):
+    if not words or looks_task(item) or (len(words) > 1 and head(item) in _NOT_BOUGHT):
         return False
     return bool(_QUANTITY.search(item)) or any(w in _GROCERIES for w in words) or words[-2:] == ["hot", "dog"]
 
@@ -421,12 +431,15 @@ class Lists(Skill):
             found_in = None
             for key in keys:
                 hits = self.find(key, q)
-                if len(hits) == 1:
+                same = [h for h in hits if key != SHOPPING or not _only_part(q, h)]
+                if len(same) == 1:
+                    hits = same
+                if len(hits) == 1 and same:
                     self._remove_ids([int(hits[0]["id"])])
                     removed.append((key, str(hits[0]["item"])))
                     found_in = key
                     break
-                if len(hits) > 1:
+                if hits:
                     unsure.append(f"'{q}' could be {_join([str(h['item']) for h in hits[:4]], 'or')}")
                     found_in = key
                     break
@@ -478,6 +491,12 @@ class Lists(Skill):
         log.info("lists: the %s list cleared (%d items)", key, len(rows))
         await self._show(key, CHANGED_LINGER_S)
         return ok(f"cleared the {title(key)} ({len(rows)} item{'s' if len(rows) != 1 else ''})")
+
+
+def _only_part(query: str, row: dict[str, Any]) -> bool:
+    """ "Eggs" is only a part of "egg noodles" (it took them off the list), but all of "brown eggs"."""
+    said = set(item_norm(clean_item(query)).split())
+    return bool(said) and said < set(str(row["norm"]).split()) and head(str(row["item"])) not in said
 
 
 def _join(words: list[str], last: str = "and") -> str:

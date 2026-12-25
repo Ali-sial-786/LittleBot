@@ -108,6 +108,7 @@ def test_the_crosses_collect_one_press_each(monkeypatch):
     pytest.importorskip("pygame")
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    monkeypatch.setattr("pygame.quit", lambda: None)  # it closed the fonts of every test after this one in the process
     reader: queue.Queue = queue.Queue()
     reader.put((0.0, [(1, 1)] * 6))  # touched before the crosses appeared: ignored
     steady = [(500, 600)] * 6

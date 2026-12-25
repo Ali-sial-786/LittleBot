@@ -201,3 +201,23 @@ async def test_a_lists_name_with_a_word_more_is_that_list(ls: Lists) -> None:
     assert items(ls, "camping") == ["tent"]
     await run(ls, "add_to_list", items=["bread"], list="shopping items")
     assert items(ls, "shopping") == ["bread"] and "shopping items" not in dict(ls.names())
+
+
+async def test_eggs_are_not_egg_noodles(ctx) -> None:
+    """ "Take the eggs off" took the egg noodles off when the eggs were gone already."""
+    skill = Lists(ctx)
+    await skill.run("add_to_list", {"items": ["egg noodles", "2% milk", "bread, whole wheat", "a bag of rice"],
+                                    "list": "shopping"})
+    said = await skill.run("remove_from_list", {"items": ["eggs"], "list": "shopping"})
+    assert "could be egg noodles" in said and "ask" in said and len(skill.items("shopping")) == 4
+    for item in ("milk", "bread", "rice", "noodles"):
+        assert "took" in await skill.run("remove_from_list", {"items": [item], "list": "shopping"}), item
+    await skill.run("add_to_list", {"items": ["egg noodles", "brown eggs"], "list": "shopping"})
+    assert "took brown eggs off" in await skill.run("remove_from_list", {"items": ["eggs"], "list": "shopping"})
+
+
+def test_an_oil_change_is_not_bought() -> None:
+    for item in ("oil change", "water bill", "garbage day", "fish tank"):
+        assert guess_list([item]) != "shopping", item
+    for item in ("olive oil", "cake for the party", "water", "eggs", "trash bags", "milk for Zayn"):
+        assert guess_list([item]) == "shopping", item
