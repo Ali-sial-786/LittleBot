@@ -1989,6 +1989,7 @@ async def test_its_own_answers_have_a_face_too(said: str, face: str, words: tupl
         await _wait(lambda: not svc.status()["active"])
         assert " ".join(tts.said).rstrip(".!") in {w.rstrip("!") for w in words}
         assert faces[0] == face and asked.questions == []
+        await _wait(lambda: svc.ctx.state.state == (RobotState.SLEEPING if face == "sleepy" else RobotState.IDLE))
         assert ended == ([] if said == "Thank you!" else [1])  # goodbye: a riddle nobody finished ends, too
     finally:
         await svc.stop()

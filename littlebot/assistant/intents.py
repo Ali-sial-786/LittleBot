@@ -49,8 +49,11 @@ STOP = _whole(rf"(?:(?:{_STOP_LEAD})[\s,.!]+)*(?:{_STOP_CORE})(?:[\s,.!]+(?:and[
 STOP_ONLY = _whole(r"stop(?: it| that| now)?|cancel(?: that)?|close(?: it)?|leave(?: it)?|finish|end")
 THANKS = _whole(r"thanks?(?: you)?(?: so much| very much| a lot)?|cheers|perfect|great(?:,? thanks?)?|awesome|"
                 r"got it|cool|nice|good job|well done|appreciate it")
-BYE = _whole(r"(?:good)?bye(?: bye)?|see you(?: later)?|talk (?:to you )?later|good ?night|go to sleep|"
-             r"bye little ?bot")
+BYE = _whole(r"(?:good)?bye(?: bye)?|see you(?: later| tomorrow)?|talk (?:to you )?later|bye little ?bot")
+# "Good night" and "go to sleep": a good night, and then it sleeps (it said "Bye for now!" and stayed wide awake).
+# "Sleep" alone may be the answer to a question (the baby log's), "time to sleep" is for a child: the brain's.
+NIGHT = _whole(r"(?:good ?|nighty ?|night ?)night(?: night)?(?: (?:sleep (?:tight|well)|sweet dreams))?|sweet dreams")
+GO_TO_SLEEP = _whole(r"(?:you can |now )?go (?:back )?to (?:sleep|bed)(?: now)?")
 # "Turn the volume down a bit." and "A little louder, please." went to the brain, which looked the volume up
 # before changing it, 2-2.3 s to the first word (the robot, 2026-10-31): "a bit", "a little" ... are taken here too.
 _ASK = r"(?:(?:can|could|would|will) you (?:please )?|please )?"
@@ -225,7 +228,6 @@ def _speaker_volume(box: Any) -> float | None:
 ACK_THANKS = ("You're welcome!", "Anytime!", "Happy to help!", "My pleasure!")
 ACK_BYE = ("Bye for now!", "See you!", "Talk soon!")
 ACK_NIGHT = ("Good night!", "Good night, sleep tight!", "Sweet dreams!")
-_NIGHT = re.compile(r"\bnight\b|\bgo to sleep\b", re.I)
 ACK_OK = ("Okay.", "Sure.", "Done.")
 
 
@@ -332,8 +334,10 @@ def match(text: str, *, media_on: bool = False, recording_on: bool = False, call
         return Intent("stop", "", end=True)
     if WHAT_CAN_YOU_DO.match(t):
         return Intent("ideas")
+    if NIGHT.match(t) or GO_TO_SLEEP.match(t):
+        return Intent("night", random.choice(ACK_NIGHT), end=True, args={"told": bool(GO_TO_SLEEP.match(t))})
     if BYE.match(t):
-        return Intent("bye", random.choice(ACK_NIGHT if _NIGHT.search(t) else ACK_BYE), end=True)
+        return Intent("bye", random.choice(ACK_BYE), end=True)
     if THANKS.match(t):
         return Intent("thanks", random.choice(ACK_THANKS), end=True)
     if LOUDER.match(t):
@@ -360,9 +364,20 @@ def match(text: str, *, media_on: bool = False, recording_on: bool = False, call
     return None
 
 
+def _watching(ctx: Any) -> bool:
+    """The baby camera, a home or door camera or a mirrored phone is on the screen: falling asleep would close it, and
+    "good night" doesn't ask for that."""
+    return any(getattr(getattr(ctx, name, None), "active", False) is True
+               for name in ("nanit", "homecams", "doorcam", "mirror"))
+
+
 async def run(intent: Intent, box: Any, ctx: Any) -> str:
     """Do it with LittleBot's toolbox; returns what to say (``intent.say`` unless the action says otherwise)."""
     name = intent.name
+    if name == "night":
+        if intent.args.get("told") or not _watching(ctx):
+            await box.run("go_to_sleep", {})  # (once it has said good night: RobotToolbox defers it)
+        return intent.say
     if name == "ideas":
         from littlebot.assistant import ideas  # noqa: PLC0415
 

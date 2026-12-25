@@ -1196,7 +1196,7 @@ class VoiceSession:
                 said_by, words, end = local
                 done.extend(_intent_done(said_by, words))
                 for i, s in enumerate(_sentences(words)):
-                    say(s if i or s.expression else dataclasses.replace(s, expression=_face_for(said_by, words)))
+                    say(s if i or s.expression else dataclasses.replace(s, expression=_FACES.get(said_by)))
                 if end:
                     self._end_after = said_by
             else:
@@ -1362,7 +1362,7 @@ class VoiceSession:
                     done, sentence = False, "I couldn't reach Spotify just now."
                 return f"intent:{hit.name}", "" if done else str(sentence or ""), hit.end
             words = await intents.run(hit, box, self.ctx)
-            if hit.name in ("stop", "bye"):
+            if hit.name in ("stop", "bye", "night"):
                 self._end_voice_game()  # a riddle nobody finished took "play baby shark" for a guess, hours later
             if hit.name == "stop":
                 return "stop", "", True
@@ -2692,12 +2692,8 @@ def _intent_done(said_by: str, words: str) -> list[str]:
 
 
 # The face that goes with an answer LittleBot gives by itself (the brain picks its own).
-_FACES = {"intent:thanks": "affectionate", "intent:bye": "happy", "intent:ideas": "happy", "intent:photo": "excited",
-          "meeting": "happy"}
-
-
-def _face_for(said_by: str, words: str) -> str | None:
-    return "sleepy" if words in intents.ACK_NIGHT else _FACES.get(said_by)
+_FACES = {"intent:thanks": "affectionate", "intent:bye": "happy", "intent:night": "sleepy", "intent:ideas": "happy",
+          "intent:photo": "excited", "meeting": "happy"}
 
 
 def _sentences(text: str) -> list[Sentence]:

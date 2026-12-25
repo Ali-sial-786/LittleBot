@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from littlebot.assistant import intents
 from littlebot.chatgpt.tools import RobotToolbox
+from littlebot.core.state import RobotState
 from littlebot.skills.base import Skill
 from littlebot.testing import make_test_context
 
@@ -19,7 +22,9 @@ from littlebot.testing import make_test_context
     # told to stop in whatever words: the call ends without a word (the robot, 2026-10-31)
     ("Hey LittleBot, stop talking", "stop"), ("stop, stop", "stop"), ("no stop", "stop"), ("I said stop", "stop"),
     ("can you stop talking", "stop"), ("could you please be quiet", "stop"), ("stop stop stop", "stop"),
-    ("alright that's enough", "stop"), ("good night", "bye"), ("see you later", "bye"),
+    ("alright that's enough", "stop"), ("good night", "night"), ("see you later", "bye"),
+    ("Good night, LittleBot.", "night"), ("Night night!", "night"), ("Go to sleep.", "night"), ("Sweet dreams!", "night"),
+    ("See you tomorrow!", "bye"),
     # speech-to-text often ends a sentence after the first word (the robot, 2026-10-31)
     ("Thanks. Bye.", "bye"), ("Thanks! Bye!", "bye"), ("Okay. Stop talking.", "stop"), ("Okay. Thanks.", "thanks"),
     ("Hey. Little bot. Stop.", "stop"),
@@ -34,6 +39,8 @@ def test_matches(text: str, name: str) -> None:
 @pytest.mark.parametrize("text", [
     "stop the war in my head and tell me a story", "what time is it in Tokyo", "thanks, and what's the weather",
     "can you play some jazz", "pause", "skip", "how loud can you go", "",
+    # somebody else's sleep, and the answer to "what shall I log?"
+    "Zayn won't go to sleep", "help him go to sleep", "sleep", "time to sleep", "good night everyone", "good night moon",
 ])
 def test_not_instant(text: str) -> None:
     assert intents.match(text) is None
@@ -64,6 +71,23 @@ def test_media_words_only_with_media() -> None:
     assert intents.match("next song", media_on=True).name == "skip"
     assert intents.match("stop the music", media_on=True).name == "stop_media"
     assert intents.match("keep playing", media_on=True).name == "resume"
+
+
+@pytest.mark.parametrize("said, showing, sleeps", [
+    ("Good night.", None, True), ("Go to sleep.", None, True),
+    ("Good night.", "nanit", False), ("Sweet dreams!", "doorcam", False), ("Good night.", "mirror", False),
+    ("Go to sleep.", "nanit", True)])
+async def test_good_night_puts_it_to_sleep_but_keeps_the_baby_camera(said: str, showing: str | None,
+                                                                     sleeps: bool) -> None:
+    """It said "Bye for now!" and stayed awake. Falling asleep closes a camera: only "go to sleep" asks for that."""
+    ctx = make_test_context()
+    if showing:
+        setattr(ctx, showing, SimpleNamespace(active=True))
+    box = RobotToolbox(ctx, mode="chat")
+    assert await intents.run(intents.match(said), box, ctx) in intents.ACK_NIGHT
+    assert ctx.state.state == RobotState.IDLE  # (not before it has said good night)
+    await box.run_pending()
+    assert (ctx.state.state == RobotState.SLEEPING) is sleeps
 
 
 async def test_run_volume_and_time() -> None:
